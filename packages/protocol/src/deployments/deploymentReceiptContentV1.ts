@@ -188,7 +188,7 @@ export const DeploymentMachineResultV1Schema = z.strictObject({
 });
 export type DeploymentMachineResultV1 = z.infer<typeof DeploymentMachineResultV1Schema>;
 /** The existing native serialized arm retains its exact builder/member/image proofs. */
-export const DeploymentOwnServerContentV1Schema = z.strictObject({
+const ownServerContent = z.strictObject({
     actor: z.optional(ActionActorV1Schema),
     sourceIntent: ownServerSourceIntentV1Schema,
     /** Exact, private source bytes staged by a separate builder for this candidate's runtime Machines. */
@@ -212,7 +212,9 @@ export const DeploymentOwnServerContentV1Schema = z.strictObject({
     sourceRepository: z.optional(ProjectSourceRepositorySelectorV1Schema),
     teardown: z.optional(DeploymentTeardownContentV1Schema),
     platform: z.optional(z.never()),
-}).check(z.refine(content => new Set(content.machines).size === content.machines.length
+});
+const exactMachineEvidence = z.refine<z.output<typeof ownServerContent>>(content =>
+    new Set(content.machines).size === content.machines.length
     && (content.ingress?.kind !== 'edgeCaddy' || content.machines.length > 1)
     && (!content.folderSnapshot || content.sourceIntent.kind === 'folder'
         && content.folderSnapshot.holder.machineId === content.buildMachineId)
@@ -222,7 +224,8 @@ export const DeploymentOwnServerContentV1Schema = z.strictObject({
     && (content.ownServer?.imageArchives ?? []).every(archive => content.images.some(image =>
         image.service === archive.image.service && image.platform === archive.image.platform
         && image.configDigest === archive.image.configDigest && image.manifestDigest === archive.image.manifestDigest)),
-{ message: 'Receipt Machines and service/platform images must have one exact identity.' }));
+{ message: 'Receipt Machines and service/platform images must have one exact identity.' });
+export const DeploymentOwnServerContentV1Schema = ownServerContent.check(exactMachineEvidence);
 export type DeploymentOwnServerContentV1 = z.infer<typeof DeploymentOwnServerContentV1Schema>;
 
 /** Protected invocation coordinates and the exact provider observation, never server columns. */
@@ -275,11 +278,35 @@ export const DeploymentContentV1Schema = z.union([DeploymentOwnServerContentV1Sc
     DeploymentDataTeardownContentV1Schema, DeploymentProviderTeardownContentV1Schema]);
 export type DeploymentContentV1 = z.infer<typeof DeploymentContentV1Schema>;
 
+// Fields belonging to another known arm must still be refused before accepting extensions.
+const nativeFieldsAbsent = {
+    folderSnapshot: z.optional(z.never()),
+    servingFolderSnapshot: z.optional(z.never()),
+    previewDomain: z.optional(z.never()),
+    domainUrlFacts: z.optional(z.never()),
+    secretMark: z.optional(z.never()),
+    sourceRepository: z.optional(z.never()),
+};
+export const DeploymentOwnServerContentStoredReadV1Schema: z.ZodMiniType<DeploymentOwnServerContentV1> = z.looseObject({
+    ...ownServerContent.shape, reason: z.optional(z.never()),
+}).check(exactMachineEvidence);
+export const DeploymentPlatformContentStoredReadV1Schema: z.ZodMiniType<DeploymentPlatformContentV1> = z.looseObject({
+    ...DeploymentPlatformContentV1Schema.shape, ...nativeFieldsAbsent,
+});
+export const DeploymentDataTeardownContentStoredReadV1Schema: z.ZodMiniType<DeploymentDataTeardownContentV1> = z.looseObject({
+    ...DeploymentDataTeardownContentV1Schema.shape, ...nativeFieldsAbsent,
+});
+export const DeploymentProviderTeardownContentStoredReadV1Schema: z.ZodMiniType<DeploymentProviderTeardownContentV1> = z.looseObject({
+    ...DeploymentProviderTeardownContentV1Schema.shape, ...nativeFieldsAbsent,
+});
+export const DeploymentContentStoredReadV1Schema = z.union([DeploymentOwnServerContentStoredReadV1Schema,
+    DeploymentPlatformContentStoredReadV1Schema, DeploymentDataTeardownContentStoredReadV1Schema, DeploymentProviderTeardownContentStoredReadV1Schema]);
+
 export function readDeploymentReceiptArtifactV1(reference: DeploymentArtifactContentReferenceV1, artifact: DeploymentArtifactDocumentV1 | null): DeploymentArtifactReadResultV1<z.infer<typeof DeploymentContentV1Schema>> {
-    return readDeploymentArtifactContentV1(reference, artifact, DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, DeploymentContentV1Schema);
+    return readDeploymentArtifactContentV1(reference, artifact, DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, DeploymentContentStoredReadV1Schema);
 }
 
-export const DeploymentStoredContentV1Schema = lazyZodSchema(() => deploymentStoredContentV1Schema(DeploymentContentV1Schema));
+export const DeploymentStoredContentV1Schema = lazyZodSchema(() => deploymentStoredContentV1Schema(DeploymentContentStoredReadV1Schema));
 export type DeploymentStoredContentV1 = z.infer<typeof DeploymentStoredContentV1Schema>;
 export const DeploymentV1Schema = lazyZodSchema(() => z.extend(DeploymentReceiptMetadataV1Schema, {
     content: DeploymentStoredContentV1Schema,

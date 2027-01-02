@@ -16,7 +16,7 @@ import { ARTIFACT_PLAIN_DATA_KEY_MARKER, decodePlainArtifactStoredContent, encod
 import { createDeploymentEnvironmentDetailV1, createDeploymentReceiptDetailV1 } from '@happier-dev/deployments/testing/v1';
 import { createDeploymentReceiptHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
 import { createDeploymentSecretVariableBindingV1, createDeploymentVariableBindingV1 } from '@happier-dev/deployment-protocol/testing/v1';
-import { DeploymentOwnServerContentV1Schema, type DeploymentOwnServerContentV1, type DeploymentEnvironmentDetailV1, type DeploymentImageV1, type EnvironmentSecretBindingV1 } from '@happier-dev/deployments/contracts/v1';
+import { DeploymentOwnServerContentV1Schema, DeploymentOwnServerContentStoredReadV1Schema, type DeploymentOwnServerContentV1, type DeploymentEnvironmentDetailV1, type DeploymentImageV1, type EnvironmentSecretBindingV1 } from '@happier-dev/deployments/contracts/v1';
 import type { OpenedDeploymentEnvironmentDetailV1 } from '../../readEnvironmentForHost';
 import {
     DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol';
@@ -139,7 +139,7 @@ export async function withOwnServerBuildChildHttpFixture(run: (value: Readonly<{
                 if (!opened || typeof opened !== 'object' || !('body' in opened) || typeof opened.body !== 'string') {
                     throw new Error('Expected plain build publication');
                 }
-                receipt.content = DeploymentOwnServerContentV1Schema.parse(JSON.parse(opened.body));
+                receipt.content = DeploymentOwnServerContentStoredReadV1Schema.parse(JSON.parse(opened.body));
                 receipt.deployment.revision++;
                 receipt.deployment.state = transition.state;
                 receipt.deployment.contentHeaderVersion += Number(mutation.header !== undefined);
@@ -547,7 +547,7 @@ export async function withOwnServerBuildFixture(run: (value: Readonly<{
             async writeTransition(input) { boundaryActivity.transitions++;
                 if (input.expectedRevision !== receipt.deployment.revision) return { ok: false,
                     errorCode: 'deployment_conflict', error: 'deployment_conflict' };
-                receipt.content = DeploymentOwnServerContentV1Schema.parse(input.content);
+                receipt.content = DeploymentOwnServerContentStoredReadV1Schema.parse(input.content);
                 receipt.deployment.revision++; receipt.deployment.state = input.state;
                 return { ok: true, environmentId: environment.environment.id, revision: environment.environment.revision,
                     deploymentId: receipt.deployment.id, deploymentRevision: receipt.deployment.revision, state: input.state }; },

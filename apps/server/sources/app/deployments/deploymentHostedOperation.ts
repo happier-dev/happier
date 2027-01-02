@@ -13,6 +13,7 @@ import {
 } from '@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1';
 import { DeploymentHostedCredentialPinV1Schema,
     type DeploymentHostedDeployAdmissionInputV1, type DeploymentHostedRollbackAdmissionInputV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { DeploymentTargetLinkProviderProjectionV1Schema } from '@happier-dev/protocol/deployments/deploymentTargetLinkContentV1';
 import { requiresPrivateBrokerDeploymentCustodyV1 } from '@happier-dev/protocol/deployments/vercelDeploymentIdentityV1';
 import { DeploymentIdentifierV1Schema, DeploymentTimestampV1Schema, isPrivateBrokerCredentialResourceId } from '@happier-dev/protocol/deployments/deploymentIdentifiersV1';
 import { SignedPrivateBrokerEffectV1Schema, type SignedPrivateBrokerEffectV1 } from '@happier-dev/protocol/deployments/deploymentBrokerEffectV1';
@@ -302,7 +303,7 @@ export async function admitHostedDeploymentInTx(tx: Tx, requesterAccountId: stri
             }),
         ...(!rollback && input.reason !== undefined ? { reason: input.reason } : {}),
         machines: [], images: [], machineResults: [], steps: [],
-        platform: { ...claim, targetLinkRevision: link.revision,
+        platform: { ...DeploymentTargetLinkProviderProjectionV1Schema.parse(claim), targetLinkRevision: link.revision,
             observation: { v: 1 as const, state: 'queued' as const, observedAtMs: (await readTransactionDatabaseTime(tx)).getTime() } },
     };
     const reviewed = authoredContent ?? candidate?.content;
@@ -385,7 +386,7 @@ export async function createRefusedBrokerHostedDeploymentInTx(tx: Tx, requesterA
     const authoredContent = {
         sourceMethod: 'gitIntegration' as const, sourceIntent,
         machines: [], images: [], machineResults: [], steps: [],
-        platform: { ...claim, targetLinkRevision: link.revision,
+        platform: { ...DeploymentTargetLinkProviderProjectionV1Schema.parse(claim), targetLinkRevision: link.revision,
             observation: { v: 1 as const, state: 'failed' as const, observedAtMs } },
     };
     const receipt = hostedReceipt.safeParse({ target, operation, credential: input.hostedCredential,

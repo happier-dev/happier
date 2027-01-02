@@ -1063,6 +1063,7 @@ it('[R3]: overlaps platform link artifact read with environment read and overlap
             purpose: { consumer: { ...service, localId: 'projects-link' }, purpose: 'deploy' as const },
             target: { kind: 'account' as const, account: { service, accountId: 'token' } },
         },
+        futureTargetLinkField: { settings: ['keep', null] },
         ownedVariables: [] as Array<{ key: string; providerId: string; desiredRevision: number }>,
     };
 
@@ -1082,6 +1083,7 @@ it('[R3]: overlaps platform link artifact read with environment read and overlap
     let secondCreateStartedWhileFirstPending = false;
     const firstCreateGate = new Promise<void>(resolve => { releaseFirstCreate = resolve; });
     let createSeq = 0;
+    let savedLink: unknown;
 
     const accountArtifacts = {
         async read(id: string) {
@@ -1110,7 +1112,8 @@ it('[R3]: overlaps platform link artifact read with environment read and overlap
             }
             throw new Error(`unexpected artifact read: ${id}`);
         },
-        async create(req: { header: { kind: string } }) {
+        async create(req: { header: { kind: string }; body: string }) {
+            if (req.header.kind === DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1) savedLink = JSON.parse(req.body);
             const seq = ++createSeq;
             if (seq === 1) {
                 firstCreatePending = true;
@@ -1134,8 +1137,8 @@ it('[R3]: overlaps platform link artifact read with environment read and overlap
         serverHttpBaseUrl: 'http://127.0.0.1:1',
         machineId: 'machine-1',
         resolveRequestHeaders: () => ({ Authorization: 'Bearer test-token' }),
-        preparePlatformBindings: async () => ({
-            linkContent: { ...linkContent, ownedVariables: [{ key: 'APP_URL', providerId: 'env_app_url', desiredRevision: 2 }] },
+        preparePlatformBindings: async ({ linkContent: opened }) => ({
+            linkContent: { ...opened, ownedVariables: [{ key: 'APP_URL', providerId: 'env_app_url', desiredRevision: 2 }] },
             providerVariables: { v: 1, variables: [{ key: 'APP_URL', providerId: 'env_app_url', present: true, secret: false, owned: true, drift: 'current' }], failures: [], persisted: false },
         }),
     });
@@ -1163,6 +1166,8 @@ it('[R3]: overlaps platform link artifact read with environment read and overlap
     expect(prepared, JSON.stringify(prepared)).not.toHaveProperty('errorCode');
     expect(linkReadStartedWhileEnvPending).toBe(true);
     expect(secondCreateStartedWhileFirstPending).toBe(true);
+    expect(savedLink).toMatchObject({ futureTargetLinkField: linkContent.futureTargetLinkField,
+        ownedVariables: [{ key: 'APP_URL', providerId: 'env_app_url', desiredRevision: 2 }] });
 });
 
 it('allows a PAT with admitted accountArtifacts to prepare non-secret bindings without borrowing daemon Saved Secret custody, while refusing secret bindings with client_required', async () => {

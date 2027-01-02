@@ -452,16 +452,11 @@ describe('deployment native typed reason', () => {
                 }],
             },
         });
-        const stripped = stripDurableDeploymentReceiptTextExcerpts({
-            ...rawReceipt,
-            cleanupFailure: {
-                code: 'native_failed',
-                phase: 'cleanup',
-                nativeCompose: { subcommand: 'down', exitStatus: 2, stderrTail: 'opaque-cleanup-compose-secret' },
-            },
-        });
+        const cleanupFailure = { code: 'future', phase: 'cleanup',
+            nativeCompose: { subcommand: 'down', exitStatus: 2, stderrTail: 'future evidence' } };
+        const stripped = stripDurableDeploymentReceiptTextExcerpts({ ...rawReceipt, cleanupFailure });
         expect(stripped.failure?.nativeCompose).toEqual({ subcommand: 'up', exitStatus: 1 });
-        expect(stripped.cleanupFailure?.nativeCompose).toEqual({ subcommand: 'down', exitStatus: 2 });
+        expect(stripped.cleanupFailure).toEqual(cleanupFailure);
         expect(stripped.ownServer?.stageLogs).toEqual([{
             machineId: 'machine-a',
             installationId: 'inst-a',
@@ -470,7 +465,6 @@ describe('deployment native typed reason', () => {
         }]);
         const serialized = JSON.stringify(stripped);
         expect(serialized).not.toContain(secret);
-        expect(serialized).not.toContain('opaque-cleanup-compose-secret');
         expect(serialized).not.toContain('legacy-stage-log-secret');
     });
 });

@@ -35,7 +35,7 @@ import { isAgentCaller } from '@happier-dev/protocol/actions/executor/callerCont
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { resolveDeploymentTelemetryCapabilitiesV1 } from '@happier-dev/protocol/deployments/deploymentTelemetryV1';
 import { DeploymentPostgresBackupScopeV1Schema, type DeploymentPostgresBackupScopeV1 } from '@happier-dev/protocol/deployments/deploymentBackupActionsV1';
-import { DeploymentOwnServerContentV1Schema } from '@happier-dev/deployments/contracts/v1';
+import { DeploymentOwnServerContentStoredReadV1Schema } from '@happier-dev/deployments/contracts/v1';
 import { readDeploymentEnvironmentArtifactV1, selectDeploymentRuntimeTargetLinkV1 } from '@happier-dev/deployments';
 import { resolvePluginContributionHostAccessRequestsV2 } from '@happier-dev/protocol/plugins/manifest/v2';
 import { projectConnectedAccountHostAccessScopes } from '@happier-dev/cli-common/connectedAccounts';
@@ -448,7 +448,7 @@ export function createDeploymentDatabasesServiceForHost(input: DeploymentDatabas
                 ...admission.host,
                 readReceipt: async req => {
                     const receipt = await admission.host.readReceipt(req);
-                    return { ...receipt, content: DeploymentOwnServerContentV1Schema.parse(receipt.content) };
+                    return { ...receipt, content: DeploymentOwnServerContentStoredReadV1Schema.parse(receipt.content) };
                 },
             }, {
                 environmentId: admission.detail.environment.id, targetLinkId: runtime.id, deploymentId: runtime.activeDeploymentId,
@@ -791,7 +791,7 @@ export function createDeploymentDatabasesServiceForHost(input: DeploymentDatabas
                         const mounted = await acquireOwnServerMountedDataServiceForHost({ ...host, ensureServiceObservations: input.ensureEnvironmentServices,
                             readReceipt: async req => {
                                 const receipt = await host.readReceipt(req);
-                                return { ...receipt, content: DeploymentOwnServerContentV1Schema.parse(receipt.content) };
+                                return { ...receipt, content: DeploymentOwnServerContentStoredReadV1Schema.parse(receipt.content) };
                             } },
                             { ...target.environment, expectedRevision: detail.environment.revision, targetLinkId: target.targetLinkId,
                                 deploymentId: target.deploymentId, service: target.serviceId, machineId: host.machineId,
@@ -822,7 +822,7 @@ export function createDeploymentDatabasesServiceForHost(input: DeploymentDatabas
                     ensureServiceObservations: input.ensureEnvironmentServices,
                     readReceipt: async (req: Parameters<AttachmentHost['readReceipt']>[0]) => {
                         const receipt = await admission.host.readReceipt(req);
-                        return { ...receipt, content: DeploymentOwnServerContentV1Schema.parse(receipt.content) };
+                        return { ...receipt, content: DeploymentOwnServerContentStoredReadV1Schema.parse(receipt.content) };
                     },
                 };
                 const connection = await openOwnServerDatabaseConnectionForHost({ host, target,

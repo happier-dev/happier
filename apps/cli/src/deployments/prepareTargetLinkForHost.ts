@@ -15,6 +15,7 @@ import { normalizeServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/clie
 import { createDeploymentArtifactForHost } from './createArtifactForHost';
 import { resolveDeploymentTeamPublisher } from './teamPublisherForHost';
 import type { StoredCredentials } from '@/persistence';
+import { DeploymentTargetLinkContentV1Schema } from '@happier-dev/protocol/deployments/deploymentTargetLinkContentV1';
 import { readDeploymentTargetLinkForHost } from './readTargetLinkForHost';
 import { readDeploymentEnvironmentContentForHost } from './readEnvironmentForHost';
 import { readDeploymentManagedPreviewRuntimeV1, vercelDeploymentPreviewBranchScopeV1 } from '@happier-dev/protocol/deployments/deploymentPreviewProvenanceV1';
@@ -144,11 +145,13 @@ export async function prepareTargetLinkForHost(request: Readonly<{ input: LinkIn
                     authorizationHeaders: host.artifactAuthorization(context) })), context,
                 { id: input.environmentId, owner: current.environment.owner });
             if (!opened.ok) throw createActionExecuteFailureError({ ok: false, errorCode: opened.error, error: opened.error });
-            if (opened.content.providerResourceOrigin === undefined) {
+            const prepared = DeploymentTargetLinkContentV1Schema.safeParse(opened.content);
+            if (!prepared.success) throw createActionExecuteFailureError({ ok: false, errorCode: 'deployment_content_unavailable', error: 'deployment_content_unavailable' });
+            if (prepared.data.providerResourceOrigin === undefined) {
                 await carryShares(input.contentArtifactId);
                 return input;
             }
-            content = normalizeDeploymentTargetLinkOriginV1(opened.content);
+            content = normalizeDeploymentTargetLinkOriginV1(prepared.data);
             title = opened.title;
         }
         if (input.provider !== undefined) {

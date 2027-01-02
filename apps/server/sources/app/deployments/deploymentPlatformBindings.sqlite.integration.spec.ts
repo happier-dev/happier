@@ -21,6 +21,7 @@ import { encodeEnvironmentMachineSecretGrantEnvelope } from '@happier-dev/protoc
 import { artifactKeyFields, sealEnrolledRecipientKey } from './deploymentAccountRecipient.testkit';
 import { createDeploymentEnvironmentInTx } from './deploymentEnvironmentService';
 import { linkDeploymentTargetInTx } from './deploymentTargetLinkService';
+import { readPlainDeploymentTargetLinkContentInTx } from './deploymentStoredContent';
 import { syncEnvironmentSecretGrantsInTx, readEnvironmentMachineSecretGrantsInTx } from './environmentSecretGrantRepository';
 
 const serverId = `srv_${'7'.repeat(32)}`;
@@ -74,7 +75,8 @@ it.each([
         target: { kind: 'account', account: { service: { pluginId: 'happier.machine.vercel', localId: 'vercel-account' }, accountId: 'selected' } } },
         providerIdentity: { providerAccountId: 'team_selected', providerResourceId: 'prj_selected', providerEnvironment: 'production' },
         providerEnvironment: { kind: 'native', selection: { kind: 'production' } } };
-    const linkArtifact = await artifact('deployment-target-link.v1', linkContent);
+    const futureTargetLinkField = { generation: 1 };
+    const linkArtifact = await artifact('deployment-target-link.v1', { ...linkContent, futureTargetLinkField });
     const linked = await inTx(tx => linkDeploymentTargetInTx(tx, owner.id, {
         serverId, environmentId: created.environmentId, expectedRevision: 1, requestKey: crypto.randomUUID(),
         role: 'runtime', targetId: `${pluginId}:runtime`, targetKind,
@@ -118,7 +120,7 @@ it.each([
         issuer, grants: [registryGrant] }));
     const content = await artifact('deployment-environment.v1', { ...initialMixed, bindings: [registry,
         { purpose: 'variable', phase: 'build', name: 'MODE', source: { kind: 'value', value: 'release' } } ] });
-    const nextLink = { ...linkContent,
+    const nextLink = { ...linkContent, futureTargetLinkField,
         ownedVariables: [{ key: 'MODE', providerId: 'env_mode', desiredRevision: linked.revision + 1 }],
         ...(targetKind === 'cloudflare-workers' ? { ownedTelemetryDestinations: [
             { type: 'traces', slug: 'owned-traces' }, { type: 'logs', slug: 'owned-logs' },
@@ -154,13 +156,24 @@ it.each([
                 providerIdentity: { ...nextLink.providerIdentity, providerResourceId: 'other-worker' } });
             const refused = await save({ ...input, targetLinkContent: { ...input.targetLinkContent, ...unrelated } });
             expect(refused.statusCode, refused.body).toBe(409);
+            const changedField = await artifact('deployment-target-link.v1', { ...nextLink, futureTargetLinkField: { generation: 2 } });
+            const changed = await save({ ...input, targetLinkContent: { ...input.targetLinkContent, ...changedField } });
+            expect(changed.statusCode, changed.body).toBe(409);
+            expect(changed.json()).toMatchObject({ ok: false, error: 'deployment_conflict' });
         }
         const saved = await save(input);
         expect(saved.statusCode, saved.body).toBe(200);
         expect(saved.json()).toMatchObject({ ok: true, revision: linked.revision + 1 });
-        expect(await db.deploymentTargetLink.findUniqueOrThrow({ where: { id: link.id } })).toMatchObject({
+        const savedLink = await db.deploymentTargetLink.findUniqueOrThrow({ where: { id: link.id } });
+        expect(savedLink).toMatchObject({
             ...linkCandidate, id: link.id, revision: link.revision + 1, activeDeploymentId: link.activeDeploymentId,
             createdByAccountId: link.createdByAccountId });
+        if (mode === 'plain' && targetKind === 'cloudflare-workers') {
+            const reopened = await inTx(tx => readPlainDeploymentTargetLinkContentInTx(tx, owner.id,
+                { kind: 'account', accountId: owner.id }, savedLink, {}));
+            expect(reopened).toMatchObject({ ok: true, content: { futureTargetLinkField,
+                ownedVariables: nextLink.ownedVariables, ownedTelemetryDestinations: nextLink.ownedTelemetryDestinations } });
+        }
         expect(await inTx(tx => readEnvironmentMachineSecretGrantsInTx(tx, { environmentId: created.environmentId }))).toEqual([registryGrant]);
         const repeated = await save(input);
         expect(repeated.statusCode, repeated.body).toBe(409);

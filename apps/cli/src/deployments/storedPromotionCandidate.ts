@@ -1,6 +1,6 @@
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { DEPLOYMENT_PROMOTE_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
-import { isNativeDeploymentPromotionSourceV1, isDeploymentProductionPromotionPairV1, resolveDeploymentStoredDefinitionRevisionV1, DeploymentOwnServerContentV1Schema, type DeploymentContentV1, type DeploymentEnvironmentDetailV1, type DeploymentReceiptDetailV1, type DeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/contracts/v1';
+import { isNativeDeploymentPromotionSourceV1, isDeploymentProductionPromotionPairV1, resolveDeploymentStoredDefinitionRevisionV1, DeploymentOwnServerContentV1Schema, DeploymentOwnServerContentStoredReadV1Schema, type DeploymentContentV1, type DeploymentEnvironmentDetailV1, type DeploymentReceiptDetailV1, type DeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/contracts/v1';
 import { selectDeploymentRuntimeTargetLinkV1 } from '@happier-dev/deployments';
 import type { ActionExecutorContext, DeploymentPromoteActionInputV1 } from '@happier-dev/protocol';
 import type { OwnServerDeploymentTargetHostInput } from './targets/ownServer/ownServerDeploymentTarget';
@@ -67,7 +67,7 @@ export function usesCapturedPromotionImages(actionId: string, destinationProtect
 /** Native image promotion derives its snapshot from the selected Receipt. */
 export function prepareStoredPromotionForHost(selection: Awaited<ReturnType<typeof readPromotionSelectionForHost>>) {
     const { sourceEnvironment, destination, link } = selection;
-    const sourceReceipt = { ...selection.sourceReceipt, content: DeploymentOwnServerContentV1Schema.parse(selection.sourceReceipt.content) };
+    const sourceReceipt = { ...selection.sourceReceipt, content: DeploymentOwnServerContentStoredReadV1Schema.parse(selection.sourceReceipt.content) };
     const intent = sourceReceipt.content.sourceIntent;
     if ((intent.kind !== 'stored' && destination.environment.protection !== 'production')
         || (intent.kind === 'repository' && intent.projectSourceId !== sourceEnvironment.projectSourceId)) {

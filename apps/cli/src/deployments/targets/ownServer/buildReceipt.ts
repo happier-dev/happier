@@ -2,7 +2,7 @@ import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/a
 import { isDeepStrictEqual } from 'node:util';
 import { projectDeploymentFailure, projectDeploymentReceiptFailure } from '../../deploymentFailure';
 import { configuration } from '@/configuration';
-import { DeploymentOwnServerContentV1Schema, type DeploymentEnvironmentDetailV1, type DeploymentOwnServerContentV1, type DeploymentImageV1, type OwnServerDeploymentDetailsV1 } from '@happier-dev/deployments/contracts/v1';
+import { DeploymentOwnServerContentStoredReadV1Schema, type DeploymentEnvironmentDetailV1, type DeploymentOwnServerContentV1, type DeploymentImageV1, type OwnServerDeploymentDetailsV1 } from '@happier-dev/deployments/contracts/v1';
 import { createNativeComposeLifecycle } from '@/daemon/local/services/launch/nativeComposeLifecycle';
 import { nativeComposeActivationPhases, planNativeComposeActivationSteps, settleRunningDeploymentSteps } from '@/daemon/local/services/launch/nativeComposeProgress';
 import { nativeRailpackBuildVariableAliases } from '@/daemon/local/services/launch/nativeComposeRailpack';
@@ -103,7 +103,7 @@ export async function buildOwnServerDeploymentReceipt(host: OwnServerDeploymentT
             if (request.context.operationAcceptance?.operationId !== receipt.deployment.actionOperationId) refuse('operation_unavailable');
             if (request.actionId === 'deployments.rollback') refuse('unsupported_action');
             admitOwnServerDeploymentTargetLink(link, host.machineId, host.machineId);
-            const content = DeploymentOwnServerContentV1Schema.parse(receipt.content);
+            const content = DeploymentOwnServerContentStoredReadV1Schema.parse(receipt.content);
             let retainedSourceIntent: DeploymentOwnServerContentV1['sourceIntent'] | undefined;
             let retainedFolderReceipt: OwnServerDeploymentReceipt | undefined;
             if (usesCapturedPromotionSource(request.actionId, environment.environment.protection)) {
@@ -199,7 +199,7 @@ export async function buildOwnServerDeploymentReceipt(host: OwnServerDeploymentT
                 const sourceProvenance = await captureOwnServerDeploymentSource({ source, admission: runtime.source });
                 const commitSubject = readDeploymentSourceCommitSubjectForHost(source);
                 const imagePhase = initial.basis.buildServices?.length ? 'build' : 'pull';
-                const admittedContent = DeploymentOwnServerContentV1Schema.parse(captureOwnServerDeploymentStageLog({ ...initial.content,
+                const admittedContent = DeploymentOwnServerContentStoredReadV1Schema.parse(captureOwnServerDeploymentStageLog({ ...initial.content,
                     steps: planNativeComposeActivationSteps(initial.content.steps, imagePhase, 'running'),
                     ...(commitSubject === undefined ? {} : { commitSubject }), ownServer: {
                     ...initial.content.ownServer,
@@ -293,7 +293,7 @@ export async function buildOwnServerDeploymentReceipt(host: OwnServerDeploymentT
                         return { images, imageArchives, railpackBuilds };
                     });
                     const steps = settleRunningDeploymentSteps(initial.content.steps, 'succeeded');
-                    const content = DeploymentOwnServerContentV1Schema.parse({ ...initial.content, steps, images, ownServer: {
+                    const content = DeploymentOwnServerContentStoredReadV1Schema.parse({ ...initial.content, steps, images, ownServer: {
                         ...initial.content.ownServer, imageArchives, buildSecretRevisions: revisions,
                         ...(railpackBuilds === undefined ? {} : { railpackBuilds }),
                         ...(referenceAddresses.length ? { referenceAddresses } : {}) } });

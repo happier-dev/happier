@@ -133,9 +133,12 @@ files carry only the fields selected by those flows.
 
 A failed Deploy receipt can carry an optional `savedContentKind` in its failure
 facts. This lets History name the Domain or Environment and show how to recover.
-Current readers accept older receipts without the field. Earlier strict 0.3
-development readers reject receipts that carry it. Use matching App, Home and
-daemon builds to read new receipts. No data migration is needed.
+Current App, daemon and Home readers accept unknown top-level fields on stored
+deploy receipts and target links. Updates to the same record retain those fields.
+Receipt variants still follow the known evidence, and nested evidence, provider
+requests and newly authored records use their exact schemas. Earlier strict 0.3
+development readers require an update to open a record with additional fields.
+No data migration is needed.
 
 ## Email replies to native permission prompts (unreleased 0.3)
 

@@ -140,7 +140,7 @@ import { createDaemonApprovalExecutionOriginCurrentness } from '../../../../cli/
 import { createArtifact } from '@/app/artifacts/artifactWriteService';
 import { readArtifactForCallerInTx } from '@/app/artifacts/artifactAccessService';
 import { recordAdmittedBrokerHostedPush } from '@/app/deployments/deploymentService';
-import { createHostedDeploymentStoredContentInTx, readPlainDeploymentEnvironmentContentInTx } from '@/app/deployments/deploymentStoredContent';
+import { createHostedDeploymentStoredContentInTx, readPlainDeploymentEnvironmentContentInTx, readPlainDeploymentTargetLinkContentInTx } from '@/app/deployments/deploymentStoredContent';
 import { DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 import { encodeSensitiveContentForAtRestStorage } from '@/app/encryption/sensitiveContentAtRestStorage';
 import { countAccountManagedServersInTx } from '@/app/plans/accountPlanEntitlement';
@@ -565,8 +565,21 @@ describe('hosted deployment admission', () => {
             const { targetLinkId, revision: linkedRevision } = linked.json<{ targetLinkId: string; revision: number }>();
             revision = linkedRevision;
             const environmentOwner = { kind: 'account', accountId: account.id } as const;
-            if (mode === 'plain') await seedFuturePlainEnvironmentField(account.id, environmentOwner,
-                await db.deploymentEnvironment.findUniqueOrThrow({ where: { id: environment.environmentId } }));
+            const futureTargetLinkField = { schedules: [null, { enabled: true }] };
+            const authentication = {};
+            if (mode === 'plain') {
+                await seedFuturePlainEnvironmentField(account.id, environmentOwner,
+                    await db.deploymentEnvironment.findUniqueOrThrow({ where: { id: environment.environmentId } }));
+                const link = await db.deploymentTargetLink.findUniqueOrThrow({ where: { id: targetLinkId } });
+                const opened = await inTx(tx => readPlainDeploymentTargetLinkContentInTx(tx, account.id, environmentOwner, link, authentication));
+                if (!opened.ok || !opened.content || !link.contentArtifactId) throw new Error('Expected the plain target link fixture');
+                const body = storePlainArtifactDbBytes({ owner: environmentOwner, artifactId: link.contentArtifactId, field: 'body',
+                    content: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ body: JSON.stringify({
+                        ...opened.content, futureTargetLinkField,
+                    }) })) });
+                if (!body) throw new Error('Expected the stored target link body');
+                await db.artifact.update({ where: { id: link.contentArtifactId }, data: { body } });
+            }
             expect(await db.machine.count()).toBe(0);
 
             const vendorWrites: string[] = [];
@@ -689,6 +702,9 @@ describe('hosted deployment admission', () => {
             expect(await inTx(tx => readPlainDeploymentEnvironmentContentInTx(tx, account.id, environmentOwner, savedEnvironment)))
                 .toMatchObject({ ok: true, content: { bindings: expect.arrayContaining([expect.objectContaining({ name })]),
                     futureSettings: futureEnvironmentSettings } });
+            const savedLink = await db.deploymentTargetLink.findUniqueOrThrow({ where: { id: targetLinkId } });
+            expect(await inTx(tx => readPlainDeploymentTargetLinkContentInTx(tx, account.id, environmentOwner, savedLink, authentication)))
+                .toMatchObject({ ok: true, content: { futureTargetLinkField, ownedVariables: [expect.objectContaining({ key: name })] } });
             const observed = await actions.readObservation({ environmentId: environment.environmentId, targetLinkId, variables: true });
             expect(observed).toMatchObject({ ok: true, providerVariables: { variables: [
                 expect.objectContaining({ key: name, present: true, owned: true }),

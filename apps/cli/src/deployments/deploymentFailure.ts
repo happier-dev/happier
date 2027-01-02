@@ -105,26 +105,21 @@ function stripReceiptFailureTextExcerpts(failure: DeploymentReceiptFailureV1): D
 }
 
 /** Single durable Receipt write choke point: strip subprocess stderr tails and legacy Stage Log excerpts. */
-export function stripDurableDeploymentReceiptTextExcerpts<
-    T extends DeploymentContentV1 & Readonly<{ cleanupFailure?: DeploymentReceiptFailureV1 }>,
->(content: T): T {
+export function stripDurableDeploymentReceiptTextExcerpts<T extends DeploymentContentV1>(content: T): T {
     const failure = content.failure ? stripReceiptFailureTextExcerpts(content.failure) : content.failure;
-    const cleanupFailure = content.cleanupFailure
-        ? stripReceiptFailureTextExcerpts(content.cleanupFailure) : content.cleanupFailure;
     const ownServer = content.ownServer?.stageLogs?.some(log => 'excerpt' in log)
         ? { ...content.ownServer, stageLogs: stripDeploymentStageLogExcerpts(content.ownServer.stageLogs) }
         : content.ownServer;
     const platform = content.platform?.stageLogs?.some(log => 'excerpt' in log)
         ? { ...content.platform, stageLogs: stripDeploymentStageLogExcerpts(content.platform.stageLogs) }
         : content.platform;
-    if (failure === content.failure && cleanupFailure === content.cleanupFailure
+    if (failure === content.failure
         && ownServer === content.ownServer && platform === content.platform) {
         return content;
     }
     return {
         ...content,
         ...(failure !== undefined ? { failure } : {}),
-        ...(cleanupFailure !== undefined ? { cleanupFailure } : {}),
         ...(ownServer !== undefined ? { ownServer } : {}),
         ...(platform !== undefined ? { platform } : {}),
     } as T;

@@ -2480,7 +2480,9 @@ describe('installed deployment storage and target composition', () => {
                 body: encodePlainArtifactStoredContent({ body: JSON.stringify(content) }), headerVersion: 1, bodyVersion: 1,
                 seq: 1, createdAt: 1, updatedAt: 1 });
             put(environment.environment.contentArtifactId, DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, environment.content);
-            put(row.targetLink.contentArtifactId, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, row.content);
+            const futureTargetLinkField = { generation: 1 };
+            put(row.targetLink.contentArtifactId, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1,
+                retainedTraffic || workerAllocation ? { ...row.content, futureTargetLinkField } : row.content);
             if (publicTelemetrySync) put(collectorContent.contentArtifactId, 'deployment-domain.v1', {
                 hostname: 'collector.example.test', target: { kind: 'telemetry' } });
             let nativeReads = 0;
@@ -3220,8 +3222,10 @@ describe('installed deployment storage and target composition', () => {
                         if (!contentReference) throw new Error('Expected the telemetry link content reference');
                         const candidate = documents.get(contentReference.contentArtifactId);
                         const content = decodePlainArtifactStoredContent(String(candidate?.body));
-                        expect(content).toMatchObject({ body: expect.stringContaining(
-                            '"ownedTelemetryDestinations":[{"type":"traces","slug":"provider-assigned-traces"},{"type":"logs","slug":"provider-assigned-logs"}]') });
+                        const opened = z.object({ body: z.string() }).parse(content);
+                        expect(JSON.parse(opened.body)).toMatchObject({ futureTargetLinkField, ownedTelemetryDestinations: [
+                            { type: 'traces', slug: 'provider-assigned-traces' }, { type: 'logs', slug: 'provider-assigned-logs' },
+                        ] });
                         expect(JSON.stringify(content)).not.toContain(collectorBearer);
                         providerOrdering.push('home-link-cas');
                         return refuseLinkCas ? { status: 409, data: { ok: false, error: 'deployment_conflict' } }
@@ -3293,14 +3297,14 @@ describe('installed deployment storage and target composition', () => {
                     if (vercelTelemetryRefused) {
                         expect(result, JSON.stringify(result)).toMatchObject({
                             ok: false,
-                            errorCode: 'provider_request_failed',
+                            errorCode: 'deployment_platform_key_refused',
                             details: {
                                 revision: initialRevision + 1,
                                 providerVariables: {
                                     persisted: true,
                                     failures: expect.arrayContaining([
-                                        expect.objectContaining({ key: 'OTEL_EXPORTER_OTLP_ENDPOINT', code: 'provider_request_failed' }),
-                                        expect.objectContaining({ key: 'OTEL_EXPORTER_OTLP_HEADERS', code: 'provider_request_failed' }),
+                                        expect.objectContaining({ key: 'OTEL_EXPORTER_OTLP_ENDPOINT', code: 'deployment_platform_key_refused' }),
+                                        expect.objectContaining({ key: 'OTEL_EXPORTER_OTLP_HEADERS', code: 'deployment_platform_key_refused' }),
                                     ]),
                                 },
                             },
@@ -3660,11 +3664,13 @@ describe('installed deployment storage and target composition', () => {
                 receipt.state = 'succeeded';
                 environment.content.definition = { kind: 'repository', ref: 'main' };
                 put(environment.environment.contentArtifactId, DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, environment.content);
-                put(receipt.contentArtifactId, DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, DeploymentPlatformContentV1Schema.parse({
+                const retainedContent = DeploymentPlatformContentV1Schema.parse({
                     ...platformCandidate, sourceIntent: rootSourceIntent,
                     platform: { ...platformCandidate.platform, observation: { v: 1, state: 'succeeded',
                         providerDeploymentId: 'existing-provider-deployment', observedAtMs: 1 } },
-                }));
+                });
+                put(receipt.contentArtifactId, DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1,
+                    { ...retainedContent, futureReceiptField: { phases: ['deploy', null] } });
                 const readHttp = vi.mocked(axios.request).getMockImplementation()!;
                 const servingSource = { ...rootSourceIntent, sha: 'b'.repeat(40) };
                 const serving = { ...receipt, id: 'serving-deployment', contentArtifactId: 'serving-content' };
@@ -3714,6 +3720,7 @@ describe('installed deployment storage and target composition', () => {
                     } });
                 }
                 const stored = decodePlainArtifactStoredContent(String(documents.get(prepared.input.contentArtifactId)!.body));
+                // Parsing the freshly written body also checks that no retained extension leaked into it.
                 const content = DeploymentPlatformContentV1Schema.parse(JSON.parse(z.object({ body: z.string() }).parse(stored).body));
                 expect(content).toMatchObject({ sourceIntent: rootSourceIntent, sourceMethod: 'upload', machines: [], images: [],
                     platform: { targetLinkRevision: row.targetLink.revision,
@@ -5802,7 +5809,8 @@ describe('installed deployment storage and target composition', () => {
             put(destination.environment.contentArtifactId, DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, destination.content);
             put(destination.targetLinks[0].targetLink.contentArtifactId, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, {});
             put(source.targetLinks[0].targetLink.contentArtifactId, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, {});
-            put(receipt.deployment.contentArtifactId, DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, receipt.content);
+            put(receipt.deployment.contentArtifactId, DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, { ...receipt.content,
+                newerReceiptField: { retained: 'promotion source' } });
             put(servingDestination.deployment.contentArtifactId, DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, servingDestination.content);
             put('caller-candidate', DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, { ...receipt.content,
                 sourceIntent: source.content.definition, images: [newerImage] });
@@ -6005,11 +6013,23 @@ describe('installed deployment storage and target composition', () => {
                 replaces: { deploymentId: servingDestination.deployment.id, revision: { kind: 'stored', contentRevision: 3 } },
             } });
             if (form === 'simple') {
-                const receiptCandidate = { ...documents.get(prepared.input.contentArtifactId) };
+                const receiptId = prepared.input.contentArtifactId;
+                const fresh = await deps.readPreparedDeploymentContent({ input: prepared.input, context: reviewContext });
+                if (!fresh.ok) throw new Error(fresh.errorCode);
+                expect(fresh.content).not.toHaveProperty('newerReceiptField');
+                const reopenInput = mode === 'plain'
+                    ? { ...prepared.input, contentBodyVersion: prepared.input.contentBodyVersion + 1 } : prepared.input;
+                if (mode === 'plain') {
+                    const row = documents.get(receiptId)!;
+                    documents.set(receiptId, { ...row, bodyVersion: reopenInput.contentBodyVersion,
+                        body: encode({ body: JSON.stringify({ ...fresh.content,
+                            newerReceiptField: { retained: 'reviewed promotion' } }) }) });
+                }
+                const receiptCandidate = { ...documents.get(receiptId) };
                 const destinationCandidate = { ...candidateRow };
                 const reopened = await deps.prepareDeploymentAction({ actionId: 'deployments.promote', context: reviewContext,
-                    input: prepared.input });
-                expect(reopened).toEqual(prepared);
+                    input: reopenInput });
+                expect(reopened).toEqual({ ...prepared, input: reopenInput });
                 expect(createdIds.size).toBe(2);
                 expect(documents.get(prepared.input.contentArtifactId)).toEqual(receiptCandidate);
                 expect(documents.get(prepared.input.destinationContent.contentArtifactId)).toEqual(destinationCandidate);
@@ -6421,7 +6441,8 @@ describe('installed deployment storage and target composition', () => {
                 sourceIntent: { ...receipt.content.sourceIntent, sha: git('rev-parse', 'HEAD') }, images: [previousImage] });
             if (!teamReceiptHistory) {
                 if (!hasDeploymentArtifactContentV1(historical.deployment)) throw new Error('Expected historical Deployment fixture content');
-                put(historical.deployment.contentArtifactId, DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, historical.content);
+                put(historical.deployment.contentArtifactId, DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, rollbackSelection
+                    ? { ...historical.content, newerReceiptField: { retained: 'rollback source' } } : historical.content);
             }
             const boundaryFailures: unknown[] = [];
             const triggerDeployRequests: unknown[] = [];
@@ -7693,12 +7714,15 @@ describe('installed deployment storage and target composition', () => {
             const reviewedCandidate = DeploymentContentV1Schema.parse(JSON.parse(retained.body));
             expect(reviewedCandidate).toMatchObject({ sourceIntent: receipt.content.sourceIntent, images: [image],
                 ...(selectedServices ? { services: selectedServices } : {}) });
-            if (selection.startsWith('retained rollback intent')) {
+            if (rollbackSelection) {
                 expect(prepared.input.contentArtifactId).not.toBe(historical.deployment.contentArtifactId);
+                expect(reviewedContent.content).not.toHaveProperty('newerReceiptField');
+                expect(documents.get(historical.deployment.contentArtifactId)).toEqual(retainedBeforePreparation);
+            }
+            if (selection.startsWith('retained rollback intent')) {
                 expect(reviewedCandidate).toMatchObject({ machineResults: [], steps: [], ownServer: { approvedInputBasis: {
                     environmentRevision: environment.environment.revision, targetLinkId: currentTargetLinkId,
                     targetLinkRevision: environment.targetLinks[0].targetLink.revision } } });
-                expect(documents.get(historical.deployment.contentArtifactId)).toEqual(retainedBeforePreparation);
             }
             const cancelled = new AbortController(); cancelled.abort();
             await expect(deps.readPreparedDeploymentContent({ input: prepared.input, context: { signal: cancelled.signal } }))

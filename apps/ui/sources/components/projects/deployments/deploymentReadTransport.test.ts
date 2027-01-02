@@ -90,9 +90,10 @@ describe('deployment scoped read transport', () => {
         const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
         const account = await captureLazyActionAccountContext(serverId);
         const fixture = createDeploymentReceiptDetailV1();
+        const content = { ...fixture.content, futureReceiptField: { phases: ['build', null] } };
         const artifactId = fixture.deployment.contentArtifactId!;
         await account.createArtifactDocument({ artifactId, header: { kind: DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, title: 'Build' },
-            body: JSON.stringify(fixture.content) });
+            body: JSON.stringify(content) });
         let deployment = { ...fixture.deployment, state: 'running' as const, settledAtMs: undefined };
         let denied = false;
         const path = `/v1/deployments/receipts/${deployment.id}`;
@@ -111,11 +112,13 @@ describe('deployment scoped read transport', () => {
             expect(await transport.listHistory(scope, deployment.environmentId, { attemptsOnly: true, headersOnly: true }, options))
                 .toMatchObject({ ok: true, value: { items: [{ id: deployment.id, startedAtMs: deployment.startedAtMs, state: 'running' }], nextCursor: null } });
             expect(artifactRequests() - before).toBe(0);
-            expect(await read()).toMatchObject({ ok: true, value: { content: fixture.content, deployment: { revision: 1 } } });
+            expect(await transport.listHistory(scope, deployment.environmentId, { attemptsOnly: true }, options))
+                .toMatchObject({ ok: true, value: { items: [{ id: deployment.id, title: 'aaaaaaa' }] } });
+            expect(await read()).toMatchObject({ ok: true, value: { content, deployment: { revision: 1 } } });
             for (const revision of [2, 3, 4]) {
                 deployment = { ...deployment, revision };
                 expect(await read()).toMatchObject({ ok: true, value: { cancellable: false, deployment: { revision },
-                    content: fixture.content } });
+                    content } });
             }
             expect(requestsTo(path)).toBe(4);
             expect(artifactRequests() - before).toBe(1);

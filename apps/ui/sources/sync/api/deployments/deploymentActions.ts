@@ -8,7 +8,7 @@ import { readProjectSourceRepositoryIdentityV1 } from '@happier-dev/protocol/pro
 import { normalizeScmHostingRepositoryIdentity, sameScmHostingRepositoryIdentity } from '@happier-dev/protocol/scm/hostingRepositoryIdentity';
 import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import { DeploymentEnvironmentCreateInputV1Schema } from '@happier-dev/protocol/deployments/deploymentEnvironmentCreateV1';
-import { DeploymentTargetLinkProviderContentV1Schema } from '@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1';
+import { DeploymentTargetLinkProviderProjectionV1Schema } from '@happier-dev/protocol/deployments/deploymentTargetLinkContentV1';
 import { applyEnvironmentSecretBindingsPatchV1, captureDeploymentBindingSavedSecretRevisionsV1, keepsAuthoredDeploymentVariableBindingV1, type DeploymentBindingsPatchInputV1 } from '@happier-dev/protocol/deployments/deploymentBindingPatchV1';
 import { readDeploymentTargetLinkArtifactV1 } from '@happier-dev/protocol/deployments/deploymentTargetLinkContentV1';
 import { readSavedSecretContentsInContext } from '@/sync/api/account/apiSavedSecretCatalog';
@@ -909,8 +909,7 @@ export function createUiDeploymentActionDeps(account: LazyActionAccountContext,
         }
         const opened = readDeploymentTargetLinkArtifactV1(link, artifact);
         if (!opened.ok) return failure(opened.error);
-        const { nativeOrigin: _native, ...provider } = opened.content;
-        const parsed = DeploymentTargetLinkProviderContentV1Schema.safeParse(provider);
+        const parsed = DeploymentTargetLinkProviderProjectionV1Schema.safeParse(opened.content);
         if (!parsed.success) return failure('unsupported_action');
         const claim = parsed.data;
         const principal = claim.credentialPrincipal;

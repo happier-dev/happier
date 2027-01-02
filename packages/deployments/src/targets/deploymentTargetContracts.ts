@@ -93,6 +93,7 @@ export {
     DeploymentOwnServerTargetLinkContentV1Schema,
     type DeploymentOwnServerTargetLinkContentV1,
     DeploymentTargetLinkContentV1Schema,
+    DeploymentTargetLinkContentStoredReadV1Schema,
     type DeploymentTargetLinkContentV1,
     DeploymentTargetLinkStoredContentV1Schema,
     DeploymentTargetLinkV1Schema,

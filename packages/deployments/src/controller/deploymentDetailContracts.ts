@@ -5,8 +5,8 @@ import { ArtifactDocumentV1Schema } from '@happier-dev/protocol/artifacts/artifa
 import { ActionActorV1Schema } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 
 import { DeploymentEnvironmentContentStoredReadV1Schema, DeploymentEnvironmentHeaderV1Schema } from '../artifacts/deploymentEnvironmentContent.js';
-import { DeploymentTargetLinkContentV1Schema, DeploymentTargetLinkHeaderV1Schema } from '../targets/deploymentTargetContracts.js';
-import { DeploymentContentV1Schema, DeploymentReceiptHeaderV1Schema, DeploymentStepV1Schema, type DeploymentContentV1 } from '../artifacts/deploymentReceiptRecord.js';
+import { DeploymentTargetLinkContentStoredReadV1Schema, DeploymentTargetLinkHeaderV1Schema } from '../targets/deploymentTargetContracts.js';
+import { DeploymentContentStoredReadV1Schema, DeploymentReceiptHeaderV1Schema, DeploymentStepV1Schema, type DeploymentContentV1 } from '../artifacts/deploymentReceiptRecord.js';
 import { DeploymentIdentifierV1Schema } from '../artifacts/deploymentIdentity.js';
 import { DeploymentEnvironmentHealthAggregateV1Schema } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
 import { DeploymentReviewRevisionV1Schema, projectDeploymentReviewRevisionV1 } from '@happier-dev/protocol/deployments/deploymentReviewV1';
@@ -113,7 +113,7 @@ export const DeploymentEnvironmentDetailV1Schema = z.strictObject({
     targetLinks: z.array(z.strictObject({
         targetLink: DeploymentTargetLinkHeaderV1Schema,
         // Custody headers remain available without demanding private link bodies.
-        content: z.optional(DeploymentTargetLinkContentV1Schema),
+        content: z.optional(DeploymentTargetLinkContentStoredReadV1Schema),
         /** How the opened link shows which Environment it was saved for. Never part of the link's own content. */
         savedFor: z.optional(z.strictObject({ secretMark: z.optional(z.string()), ownAccount: z.optional(z.literal(true)) })),
     })),
@@ -132,7 +132,7 @@ export type DeploymentEnvironmentDetailV1 = z.infer<typeof DeploymentEnvironment
 
 export const DeploymentReceiptDetailV1Schema = z.strictObject({
     deployment: z.safeExtend(DeploymentReceiptHeaderV1Schema, { contentArtifactId: DeploymentIdentifierV1Schema }),
-    content: DeploymentContentV1Schema,
+    content: DeploymentContentStoredReadV1Schema,
     /** The admitted receipt's permission, narrowed by any private provider Stop requirements. */
     cancellable: z.optional(z.boolean()),
     cancellationConsequence: z.optional(DeploymentCancellationConsequenceV1Schema),

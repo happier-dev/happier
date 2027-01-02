@@ -12,7 +12,7 @@ import { readHostAdmittedReviewedChildHttpProofV1 } from '@happier-dev/protocol/
 import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { join } from 'node:path';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
-import { DeploymentOwnServerContentV1Schema, OwnServerDeploymentInputBasisV1Schema, getDeploymentTargetLinkCustodyLineageV1, getDeploymentTargetLinkLineageV1, environmentSecretBindingIdentityV1, hasNativeDeploymentCommitStartedV1, isDeploymentSettledV1, OWN_SERVER_DATABASE_RESTORE_STEP_ID_V1, OWN_SERVER_MIGRATION_BACKUP_STEP_ID_V1 } from '@happier-dev/deployments/contracts/v1';
+import { DeploymentOwnServerContentStoredReadV1Schema, OwnServerDeploymentInputBasisV1Schema, getDeploymentTargetLinkCustodyLineageV1, getDeploymentTargetLinkLineageV1, environmentSecretBindingIdentityV1, hasNativeDeploymentCommitStartedV1, isDeploymentSettledV1, OWN_SERVER_DATABASE_RESTORE_STEP_ID_V1, OWN_SERVER_MIGRATION_BACKUP_STEP_ID_V1 } from '@happier-dev/deployments/contracts/v1';
 import { projectDeploymentReceiptFactsV1, readDeploymentBackupMaintenanceFailureEvidenceV1 } from '@happier-dev/deployments';
 import { DeploymentMissingRequiredSecretsV1Schema, DeploymentReviewV1Schema } from '@happier-dev/protocol/deployments/deploymentReviewV1';
 import { createDeploymentServingReleaseVariablesRefusalV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
@@ -409,7 +409,7 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
             machineId: host.machineId, installationId: runtime.source.installationId, expected, onProvenance });
         try {
             if (expected) return { output, receipt };
-            const content = DeploymentOwnServerContentV1Schema.parse(captureOwnServerDeploymentStageLog(receipt.content, output));
+            const content = DeploymentOwnServerContentStoredReadV1Schema.parse(captureOwnServerDeploymentStageLog(receipt.content, output));
             const written = await host.writeTransition({ environmentId: receipt.deployment.environmentId,
                 deploymentId: receipt.deployment.id, receiptHeader: receipt.deployment, expectedRevision: receipt.deployment.revision, state: 'running',
                 content, context: request.context });
@@ -1377,7 +1377,7 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
     }
 
     async function reviewLocal(request: OwnServerDeploymentReviewRequest): Promise<OwnServerDeploymentReview> {
-        const content = DeploymentOwnServerContentV1Schema.parse(request.content);
+        const content = DeploymentOwnServerContentStoredReadV1Schema.parse(request.content);
         if (!host.dispatchMember && (content.machines.length !== 1 || content.machines[0] !== host.machineId || content.buildMachineId !== host.machineId)) refuse('unsupported');
         const candidateEnvironmentContent = request.candidateEnvironmentContent;
         if (candidateEnvironmentContent && request.actionId !== 'deployments.promote') refuse('invalid_parameters');

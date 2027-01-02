@@ -129,9 +129,12 @@ describe('admitted builder receipt production', () => {
     it('accepts an admitted queued build through real child HTTP composition', async () => {
         await withOwnServerBuildChildHttpFixture(async ({ build, receipt, reads, activity }) => {
             receipt.deployment.state = 'queued';
+            const futureReceiptField = { phases: ['build', null] };
+            Object.assign(receipt.content, { futureReceiptField });
             const result = await build();
             expect(result, JSON.stringify({ result, reads, activity })).toMatchObject({ ok: true, state: 'running' });
             expect(isOwnServerBuildReceiptComplete(receipt.content)).toBe(true);
+            expect(receipt.content).toMatchObject({ futureReceiptField });
         });
     });
     it('refuses an approved-input edit before publishing through real child HTTP composition', async () => {

@@ -2,7 +2,7 @@ import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/a
 import { refuseDeploymentArtifactRead } from '@/deployments/deploymentFailure';
 import type { ActionExecutorContext, DeploymentReceiptGetResultV1Schema } from '@happier-dev/protocol';
 import { readDeploymentReceiptArtifactV1 } from '@happier-dev/deployment-protocol';
-import { type DeploymentReceiptDetailV1, type DeploymentReceiptHeaderV1, type DeploymentOwnServerContentV1, DeploymentOwnServerContentV1Schema, isDeploymentSettledV1, projectDeploymentCancellationConsequenceV1 } from '@happier-dev/deployments/contracts/v1';
+import { type DeploymentReceiptDetailV1, type DeploymentReceiptHeaderV1, type DeploymentOwnServerContentV1, DeploymentOwnServerContentStoredReadV1Schema, isDeploymentSettledV1, projectDeploymentCancellationConsequenceV1 } from '@happier-dev/deployments/contracts/v1';
 import { type DeploymentArtifactDocumentV1 } from '@happier-dev/deployments';
 import { decodeDeploymentReceiptHistoryPageV1, hasDeploymentReceiptContentV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import type { OwnServerDeploymentReceipt } from './targets/ownServer/ownServerDeploymentTarget';
@@ -108,7 +108,7 @@ export async function* readOwnServerDeploymentReceiptHistoryForHost(input: Recei
                 }
             }
             const content: DeploymentOwnServerContentV1 = receipt.content.platform === undefined
-                ? receipt.content : DeploymentOwnServerContentV1Schema.parse(receipt.content);
+                ? receipt.content : DeploymentOwnServerContentStoredReadV1Schema.parse(receipt.content);
             yield { ...receipt, content };
         }
         if (stopped) return;

@@ -13,7 +13,7 @@ import { DEPLOYMENT_TEARDOWN_ACTION_ID_V1 } from '@happier-dev/protocol/deployme
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { readHostReviewedChildOperationV1 } from '@happier-dev/protocol/actions/actionExecutor';
 import { readDeploymentReceiptArtifactV1 } from '@happier-dev/deployment-protocol';
-import { DeploymentOwnServerContentV1Schema, type DeploymentContentV1 } from '@happier-dev/deployments/contracts/v1';
+import { DeploymentOwnServerContentStoredReadV1Schema, type DeploymentContentV1 } from '@happier-dev/deployments/contracts/v1';
 import { readDeploymentEnvironmentArtifactV1 } from '@happier-dev/deployments';
 import type { AccountArtifact } from '@/api/artifacts/accountArtifactStore';
 import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
@@ -210,7 +210,7 @@ export function createDaemonDeploymentChildExecutor(host: OwnServerDeploymentTar
                 if (job.actionId === 'deployments.promote' && (!deployment.acceptedExecution?.builder
                     || deployment.operation !== 'promote' || deployment.environmentId !== job.input.environmentId
                     || deployment.targetLinkId !== job.input.targetLinkId)) return failure('deployment_conflict');
-                const content = current.content.platform === undefined ? current.content : DeploymentOwnServerContentV1Schema.parse(current.content);
+                const content = current.content.platform === undefined ? current.content : DeploymentOwnServerContentStoredReadV1Schema.parse(current.content);
                 admitted = { environment, receipt: { deployment, content } };
                 if (job.kind === 'build') return await buildOwnServerDeploymentReceipt(host, request, admitted);
             }

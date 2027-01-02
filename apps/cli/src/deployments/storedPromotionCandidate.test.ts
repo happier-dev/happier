@@ -35,6 +35,7 @@ describe('stored promotion destination candidate', () => {
 
     it('promotes a deployment with its new Environment mark only when it was prepared for the Environment it comes from', async () => {
         const source = createDeploymentReceiptDetailV1();
+        Object.assign(source.content, { futureReceiptField: { revision: 2 } });
         source.content.sourceIntent = definition('{"services":{"app":{"image":"app:receipt"}}}', 1);
         const destination = createDeploymentEnvironmentDetailV1();
         destination.content.definition = definition('{"services":{"app":{"image":"app:old"}}}', 1);
@@ -50,6 +51,7 @@ describe('stored promotion destination candidate', () => {
                 async readEnvironment() { return destination; }, async readReceipt() { return source; },
                 async readSourceContent() { return sourceContent; }, async readProjectRepository() { return current; },
                 async createCandidate(_environment, content) {
+                    expect(content).not.toHaveProperty('futureReceiptField');
                     published.push('secretMark' in content ? content.secretMark : undefined);
                     return { contentArtifactId: 'candidate', contentHeaderVersion: 1, contentBodyVersion: 1 };
                 },

@@ -1,8 +1,9 @@
+import { DeploymentTargetLinkProviderProjectionV1Schema } from '@happier-dev/protocol/deployments/deploymentTargetLinkContentV1';
 import { randomUUID } from 'node:crypto';
 import { settleDeploymentCleanup } from '@/deployments/settleDeploymentCleanup';
 import { DeploymentTeardownDetachInputV1Schema, DeploymentTeardownInputV1Schema } from '@happier-dev/protocol/deployments/deploymentTeardownRequestV1';
 import type { ActionExecutorDeps, DeploymentTargetLinkHeaderV1 } from '@happier-dev/protocol';
-import { DeploymentProviderTeardownContentV1Schema, type DeploymentEnvironmentDetailV1, type DeploymentProviderTeardownContentV1, type DeploymentReceiptDetailV1 } from '@happier-dev/deployments/contracts/v1';
+import { DeploymentProviderTeardownContentV1Schema, DeploymentProviderTeardownContentStoredReadV1Schema, type DeploymentEnvironmentDetailV1, type DeploymentProviderTeardownContentV1, type DeploymentReceiptDetailV1 } from '@happier-dev/deployments/contracts/v1';
 import { DEPLOYMENT_TEARDOWN_STEPS_V1 } from '@happier-dev/protocol/deployments/deploymentTeardownContentV1';
 import { readDeploymentTargetDisplayNameV1, readPlatformResourceName, selectDeploymentTargetRemovalChoicesV1 } from '@happier-dev/deployments';
 import { DeploymentTargetDataInputV1Schema, DeploymentTargetDataRemovalResultV1Schema } from '@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1';
@@ -103,8 +104,8 @@ export function createDataProjectTeardownForHost(host: DataTeardownHost) {
                     }
                     const prior = !('contentArtifactId' in input) && input.requestKey ? await host.findReceipt({
                         environmentId: input.environmentId, targetLinkId: row.targetLink.id, requestKey: input.requestKey }, context) : null;
-                    const retained = prior ? DeploymentProviderTeardownContentV1Schema.safeParse(prior.content)
-                        : 'contentArtifactId' in input ? DeploymentProviderTeardownContentV1Schema.safeParse(
+                    const retained = prior ? DeploymentProviderTeardownContentStoredReadV1Schema.safeParse(prior.content)
+                        : 'contentArtifactId' in input ? DeploymentProviderTeardownContentStoredReadV1Schema.safeParse(
                             preloadedContent !== undefined ? preloadedContent : await host.readContent(input, context),
                         ) : null;
                     if (prior && (prior.deployment.operation !== 'teardown' || !retained?.success)) return failure('deployment_conflict');
@@ -112,7 +113,7 @@ export function createDataProjectTeardownForHost(host: DataTeardownHost) {
                     const content = retained?.success ? retained.data : DeploymentProviderTeardownContentV1Schema.parse({
                         machines: [], images: [], machineResults: [], steps: [], teardown: { reason: input.reason,
                             targetLinkRevision: row.targetLink.revision, machines: [], resources: [], proofs: [] },
-                        platform: { ...row.content, targetLinkRevision: row.targetLink.revision,
+                        platform: { ...DeploymentTargetLinkProviderProjectionV1Schema.parse(row.content), targetLinkRevision: row.targetLink.revision,
                             observation: { v: 1, state: 'queued', observedAtMs: Date.now() } } });
                     const custody = { serverId: input.serverId, environmentId: input.environmentId,
                         expectedRevision: 'expectedRevision' in input ? input.expectedRevision : environment.environment.revision,
@@ -161,7 +162,7 @@ export function createDataProjectTeardownForHost(host: DataTeardownHost) {
             } catch (error) { return projectDeploymentException(error, { signal: context.signal }); }
         },
         async executeProject(request: DeploymentReceiptDispatchV1, receipt: DeploymentReceiptDetailV1, link: Link, resumed = false) {
-            const parsed = DeploymentProviderTeardownContentV1Schema.safeParse(receipt.content);
+            const parsed = DeploymentProviderTeardownContentStoredReadV1Schema.safeParse(receipt.content);
             if (!parsed.success || request.actionId !== 'deployments.teardown' || link.role !== 'data') return failure('target_mismatch');
             const accepted = receipt.deployment.acceptedExecution;
             if (receipt.deployment.operation !== 'teardown' || receipt.deployment.targetLinkId !== request.input.targetLinkId

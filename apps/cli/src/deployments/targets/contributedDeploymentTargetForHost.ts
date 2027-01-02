@@ -12,7 +12,7 @@ import type { HostReviewedChildInvocationV1, HostReviewedChildrenPlanV1, HostRev
 import { createActionExecuteFailureError, isActionOutcomeUnknownErrorCodeV1,
     type ActionExecuteFailure, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { carryActionFailureDiagnostic } from '@happier-dev/protocol/actions/executor/resultProjection';
-import { deploymentInProgressStates, isDeploymentSettledV1, DeploymentProviderTeardownContentV1Schema, type DeploymentProviderTeardownContentV1, DeploymentPlatformContentV1Schema, resolveDeploymentSourceMethodV1, type DeploymentPlatformContentV1, type DeploymentContentV1, type DeploymentEnvironmentDetailV1, type DeploymentReceiptDetailV1, type DeploymentReceiptFailureV1 } from '@happier-dev/deployments/contracts/v1';
+import { deploymentInProgressStates, isDeploymentSettledV1, DeploymentProviderTeardownContentV1Schema, DeploymentProviderTeardownContentStoredReadV1Schema, type DeploymentProviderTeardownContentV1, DeploymentPlatformContentV1Schema, DeploymentPlatformContentStoredReadV1Schema, resolveDeploymentSourceMethodV1, type DeploymentPlatformContentV1, type DeploymentContentV1, type DeploymentEnvironmentDetailV1, type DeploymentReceiptDetailV1, type DeploymentReceiptFailureV1 } from '@happier-dev/deployments/contracts/v1';
 import { bindPlatformDeploymentReceipt, classifyAcceptedDeploymentObservationFailureV1, readPlatformDeploymentProgress } from '@happier-dev/deployments/platform';
 import { readProviderDeploymentCancellationIdV1 } from '@happier-dev/deployments/contracts/v1';
 import { DEPLOYMENT_PROMOTE_ACTION_ID_V1, DEPLOYMENT_ROLLBACK_ACTION_ID_V1,
@@ -75,8 +75,8 @@ function matchesObservedDeploymentId(receipt: DeploymentReceiptDetailV1['deploym
     return receipt.operation === 'teardown' || observedId === retainedId || (retainedId === undefined && canRecoverDeploymentId(receipt));
 }
 const readContributedReceiptContent = (content: unknown): ContributedReceiptContent => {
-    const teardown = DeploymentProviderTeardownContentV1Schema.safeParse(content);
-    return teardown.success ? teardown.data : DeploymentPlatformContentV1Schema.parse(content);
+    const teardown = DeploymentProviderTeardownContentStoredReadV1Schema.safeParse(content);
+    return teardown.success ? teardown.data : DeploymentPlatformContentStoredReadV1Schema.parse(content);
 };
 
 function classifyContributedObservationFailure(result: ActionExecuteFailure) {

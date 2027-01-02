@@ -1,7 +1,7 @@
 import { DeploymentTeardownInputV1Schema } from '@happier-dev/protocol/deployments/deploymentTeardownRequestV1';
 import type { ActionExecutorContext, ActionExecutorDeps, DeploymentTeardownInputV1, DeploymentReceiptResultV1 } from '@happier-dev/protocol';
 import type { HostReviewedChildrenPlanV1 } from '@happier-dev/protocol/actions/actionExecutor';
-import { DeploymentDataTeardownContentV1Schema, type DeploymentDataTeardownContentV1, type DeploymentContentV1, type DeploymentEnvironmentDetailV1, type DeploymentReceiptDetailV1 } from '@happier-dev/deployments/contracts/v1';
+import { DeploymentDataTeardownContentV1Schema, DeploymentDataTeardownContentStoredReadV1Schema, type DeploymentDataTeardownContentV1, type DeploymentContentV1, type DeploymentEnvironmentDetailV1, type DeploymentReceiptDetailV1 } from '@happier-dev/deployments/contracts/v1';
 import { DEPLOYMENT_TEARDOWN_STEPS_V1 } from '@happier-dev/protocol/deployments/deploymentTeardownContentV1';
 import { normalizeStrictJsonValue, sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { createActionExecuteFailureError, isActionOutcomeUnknownErrorCodeV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -21,7 +21,7 @@ import { readWorkflowDataCreationResult } from '../targets/workflowDataCreationR
 import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
 import { readResolvedActionContribution } from '@/plugins/projection/registry/actions';
 import { createDataProjectTeardownForHost } from './dataProjectTeardown';
-import { DeploymentProviderTeardownContentV1Schema, type DeploymentProviderTeardownContentV1 } from '@happier-dev/deployments/contracts/v1';
+import { DeploymentProviderTeardownContentStoredReadV1Schema, type DeploymentProviderTeardownContentV1 } from '@happier-dev/deployments/contracts/v1';
 
 const failure = (errorCode: string): ActionExecuteFailure => ({ ok: false, errorCode, error: errorCode });
 const refuse = (code: string): never => { throw createActionExecuteFailureError({ ok: false, errorCode: code, error: code }); };
@@ -60,7 +60,7 @@ function children(input: DeploymentTeardownInputV1, content: DeploymentDataTeard
 export function createDataTeardownForHost(host: DataTeardownHost) {
     const projectTeardown = createDataProjectTeardownForHost(host);
     const readPrepared = async (input: DeploymentTeardownInputV1, context: ActionExecutorContext) =>
-        DeploymentDataTeardownContentV1Schema.safeParse(await host.readContent(input, context));
+        DeploymentDataTeardownContentStoredReadV1Schema.safeParse(await host.readContent(input, context));
     return {
         ...projectTeardown,
         async prepare(request: Parameters<NonNullable<ActionExecutorDeps['prepareDeploymentTeardown']>>[0]) {
@@ -72,7 +72,7 @@ export function createDataTeardownForHost(host: DataTeardownHost) {
                 const readEnvironment = async () => cachedEnvironment ??= await host.readEnvironment({
                     environmentId: input.environmentId, targetLinkId: input.targetLinkId, context,
                 });
-                if (DeploymentProviderTeardownContentV1Schema.safeParse(preparedContent).success) {
+                if (DeploymentProviderTeardownContentStoredReadV1Schema.safeParse(preparedContent).success) {
                     const environment = await readEnvironment();
                     const prepared = await projectTeardown.prepareProject(request, environment, preparedContent);
                     if (prepared) return prepared;
@@ -81,8 +81,8 @@ export function createDataTeardownForHost(host: DataTeardownHost) {
                 const supplied = 'dataCreation' in input;
                 if (supplied && input.volumes !== undefined) return failure('deployment_invalid');
                 const prior = supplied ? await host.findReceipt(input, context) : null;
-                const existing = prior ? DeploymentDataTeardownContentV1Schema.safeParse(prior.content)
-                    : supplied ? null : DeploymentDataTeardownContentV1Schema.safeParse(preparedContent);
+                const existing = prior ? DeploymentDataTeardownContentStoredReadV1Schema.safeParse(prior.content)
+                    : supplied ? null : DeploymentDataTeardownContentStoredReadV1Schema.safeParse(preparedContent);
                 if (existing?.success && input.volumes !== undefined) return failure('deployment_invalid');
                 if (prior && (!existing?.success || prior.deployment.operation !== 'teardown'
                     || !sameStrictJsonValue(existing.data.platform.dataCreation.reference, 'dataCreation' in input ? input.dataCreation : undefined))) return failure('deployment_conflict');
@@ -160,7 +160,7 @@ export function createDataTeardownForHost(host: DataTeardownHost) {
         },
         async execute(request: DeploymentReceiptDispatchV1, receipt: DeploymentReceiptDetailV1): Promise<DeploymentReceiptResultV1 | ActionExecuteFailure> {
             if (request.actionId !== 'deployments.teardown') return failure('unsupported_action');
-            const parsed = DeploymentDataTeardownContentV1Schema.safeParse(receipt.content);
+            const parsed = DeploymentDataTeardownContentStoredReadV1Schema.safeParse(receipt.content);
             if (!parsed.success) return failure('target_mismatch');
             const accepted = receipt.deployment.acceptedExecution;
             if (receipt.deployment.operation !== 'teardown' || receipt.deployment.targetLinkId !== request.input.targetLinkId

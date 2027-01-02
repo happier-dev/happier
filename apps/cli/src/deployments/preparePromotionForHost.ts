@@ -1,3 +1,5 @@
+import { DeploymentTargetLinkProviderProjectionV1Schema } from '@happier-dev/protocol/deployments/deploymentTargetLinkContentV1';
+import { z } from '@happier-dev/protocol/zodRuntimePolicy';
 import { randomUUID } from 'node:crypto';
 import { buildDeploymentPromoteInputV1 } from '@happier-dev/protocol/deployments/promoteInput';
 import type { ActionExecutorContext, DeploymentPromoteIntentInputV1, DeploymentArtifactContentReferenceV1 } from '@happier-dev/protocol';
@@ -24,9 +26,9 @@ export async function preparePromotionForHost(request: Readonly<{
     let content: DeploymentContentV1;
     if (promotion) content = createStoredPromotionReceiptContentForHost(promotion, DEFAULT_OWN_SERVER_DEPLOYMENT_ON_FAILURE);
     else {
-        const { failure: _previousFailure, ...retained } = DeploymentPlatformContentV1Schema.parse(selected.sourceReceipt.content);
+        const { failure: _previousFailure, ...retained } = z.object(DeploymentPlatformContentV1Schema.shape).parse(selected.sourceReceipt.content);
         content = DeploymentPlatformContentV1Schema.parse({ ...retained, machineResults: [], steps: [],
-            platform: { ...selected.target.content, targetLinkRevision: link.revision,
+            platform: { ...DeploymentTargetLinkProviderProjectionV1Schema.parse(selected.target.content), targetLinkRevision: link.revision,
                 // The source deployment is carried separately as priorDeployment.
                 // A new promotion has no native effect to resume yet.
                 observation: { v: 1, state: 'queued', observedAtMs: Date.now() } } });

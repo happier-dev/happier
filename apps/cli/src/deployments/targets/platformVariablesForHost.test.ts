@@ -132,13 +132,14 @@ describe('createPlatformVariablesForHost ownCollector sampler preservation', () 
             },
         } as unknown as ActionExecutorContext;
 
-        await platformVariables.sync({
+        const newerLink = { ...detail.targetLinks[0]!.content!, futureTargetLinkField: { generation: 1 } };
+        const synced = await platformVariables.sync({
             environment: { ok: true, environment: detail.environment, targetLinks: [targetLink] },
             targetLink,
             previousContent,
             content: nextContent,
             linkContent: {
-                ...detail.targetLinks[0]!.content!,
+                ...newerLink,
                 ownedVariables: [{ key: 'OTEL_SERVICE_NAME', providerId: 'env_otel_service_name', desiredRevision: 1 }],
             },
             input: {
@@ -155,7 +156,9 @@ describe('createPlatformVariablesForHost ownCollector sampler preservation', () 
             context,
         });
 
+        expect(synced.linkContent).toMatchObject({ futureTargetLinkField: newerLink.futureTargetLinkField });
         expect(syncedInput).toBeDefined();
+        expect(syncedInput).not.toHaveProperty('futureTargetLinkField');
         const setNames = (syncedInput!.set as { name: string }[]).map(binding => binding.name);
         expect(setNames).toEqual(['MODE', 'OTEL_TRACES_SAMPLER', 'OTEL_TRACES_SAMPLER_ARG']);
         for (const exportKey of TELEMETRY_EXPORT_ENVIRONMENT_KEYS_V1) {

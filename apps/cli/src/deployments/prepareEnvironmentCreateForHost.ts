@@ -8,8 +8,8 @@ import { DeploymentEnvironmentCreateInputV1Schema,
 import { isLiveDeploymentContentRowV1, type LiveDeploymentContentRowV1 } from '@happier-dev/protocol/deployments/deploymentArtifactContentReferenceV1';
 import type { ActionExecutorContext, DeploymentTargetLinkHeaderV1 } from '@happier-dev/protocol';
 import type { DeploymentEnvironmentCreateIntentInputV1 } from '@happier-dev/protocol/deployments/deploymentTemplateInstantiationV1';
-import { DeploymentTargetLinkProviderContentV1Schema,
-    type DeploymentTargetLinkProviderContentV1 } from '@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1';
+import type { DeploymentTargetLinkProviderContentV1 } from '@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1';
+import { DeploymentTargetLinkProviderProjectionV1Schema } from '@happier-dev/protocol/deployments/deploymentTargetLinkContentV1';
 import { readDeploymentManagedPreviewRuntimeV1, type DeploymentPreviewProvenanceV1 } from '@happier-dev/protocol/deployments/deploymentPreviewProvenanceV1';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ProjectSourceOwnerV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
@@ -170,7 +170,7 @@ export async function resolveEnvironmentCreatePreviewForHost(
                 const targetLink = managedTargetLinks[index]!;
                 const opened = readDeploymentTargetLinkForHost(targetLink, readArtifacts[index] ?? null, context, template.environment);
                 if (!opened.ok) return refuseDeploymentArtifactRead(opened);
-                const provider = DeploymentTargetLinkProviderContentV1Schema.safeParse(opened.content);
+                const provider = DeploymentTargetLinkProviderProjectionV1Schema.safeParse(opened.content);
                 if (!provider.success) return refuse('deployment_content_unavailable');
                 dataTargetLinks.push({ targetLink, content: provider.data });
             }

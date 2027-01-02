@@ -94,7 +94,7 @@ import { readDeploymentReceiptArtifactV1,
     DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1,
     DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1,
 } from '@happier-dev/deployment-protocol';
-import { hasNativeDeploymentCommitStartedV1, readDeploymentReceiptActionFactsV1, type DeploymentEnvironmentDetailV1, type DeploymentReceiptDetailV1, type DeploymentContentV1, type DeploymentMachineResultV1, type DeploymentReceiptHeaderV1, type DeploymentSourceIntentV1, DeploymentContentV1Schema, DeploymentEnvironmentContentUpdateV1Schema, DeploymentDataTeardownContentV1Schema, DeploymentOwnServerContentV1Schema, DeploymentPlatformContentV1Schema, DeploymentProviderTeardownContentV1Schema, OwnServerDeploymentInputBasisV1Schema, getDeploymentTargetLinkCustodyLineageV1, getDeploymentTargetLinkLineageV1 } from '@happier-dev/deployments/contracts/v1';
+import { hasNativeDeploymentCommitStartedV1, readDeploymentReceiptActionFactsV1, type DeploymentEnvironmentDetailV1, type DeploymentReceiptDetailV1, type DeploymentContentV1, type DeploymentMachineResultV1, type DeploymentReceiptHeaderV1, type DeploymentSourceIntentV1, DeploymentContentV1Schema, DeploymentContentStoredReadV1Schema, DeploymentEnvironmentContentUpdateV1Schema, DeploymentDataTeardownContentStoredReadV1Schema, DeploymentOwnServerContentV1Schema, DeploymentOwnServerContentStoredReadV1Schema, DeploymentPlatformContentStoredReadV1Schema, DeploymentProviderTeardownContentStoredReadV1Schema, OwnServerDeploymentInputBasisV1Schema, getDeploymentTargetLinkCustodyLineageV1, getDeploymentTargetLinkLineageV1 } from '@happier-dev/deployments/contracts/v1';
 import { createDeploymentReceiptArtifactHeaderV1, resolveStatelessDeploymentMoveSourceV1 } from '@happier-dev/deployments';
 import { admitDeploymentSourceIntent } from './deploymentSourceAdmission';
 import { findExistingNativeComposeTargetLinkV1, isCurrentDeploymentTargetLinkV1, isCurrentManagedDataLinkV1, isManagedPostgresqlDataLinkV1,
@@ -219,7 +219,7 @@ import { readPendingDeploymentRecoveryOperation, readCompactPendingDeploymentRec
 import { createDeploymentArtifactForHost } from './createArtifactForHost';
 import { readArtifactProjectSourceV1 } from '@happier-dev/protocol/artifacts/artifactProjectSourceV1';
 import { newProjectSourceIdV1 } from '@happier-dev/protocol/projects/sources/projectSourceIdentityV1';
-import { prepareRollbackForHost } from './prepareRollbackForHost';
+import { DeploymentOwnServerKnownReceiptContentV1Schema, prepareRollbackForHost } from './prepareRollbackForHost';
 import { settleInterruptedDeploymentReceiptForHost } from './receiptRecovery';
 import type { PluginRuntimeRegistryLease } from '@/plugins/runtime/reload/controller';
 import { createContributedDeploymentTargetForHost, deploymentTeardownDetachPreview } from './targets/contributedDeploymentTargetForHost';
@@ -595,7 +595,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
         return detail;
     };
     const narrowNativeReceipt = (receipt: DeploymentReceiptDetailV1) => ({
-        ...receipt, content: DeploymentOwnServerContentV1Schema.parse(receipt.content),
+        ...receipt, content: DeploymentOwnServerContentStoredReadV1Schema.parse(receipt.content),
     });
     const targetHostReaders = {
         async readRetentionHeaders(request: Parameters<NonNullable<OwnServerDeploymentTargetHostInput['readRetentionHeaders']>>[0]) {
@@ -1208,7 +1208,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                     ? { expectedTargetLinkRevision: request.observedTargetLinkRevision ?? content.platform.targetLinkRevision }
                     : link?.source.kind === 'host' ? readDeploymentUniformTargetLinkRevisionV1({ deploymentId: receipt.id,
                         actionOperationId: receipt.actionOperationId,
-                        targetLink: link, content: DeploymentOwnServerContentV1Schema.parse(content) }) : undefined;
+                        targetLink: link, content: DeploymentOwnServerContentStoredReadV1Schema.parse(content) }) : undefined;
                 if (link && uniformProof == null) return failure('deployment_conflict');
                 const visitorVersions = request.state === 'succeeded' && observation?.deploymentId === request.deploymentId
                     ? observation.finish(releaseSha) : undefined;
@@ -1794,8 +1794,8 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                         ...(saved.failureCause ? { failureCause: saved.failureCause } : {}) };
                 }
             }
-            if (DeploymentDataTeardownContentV1Schema.safeParse(receipt.content).success) return dataTeardown.execute(request, receipt);
-            if (DeploymentProviderTeardownContentV1Schema.safeParse(receipt.content).success) providerTeardownReceipt = receipt;
+            if (DeploymentDataTeardownContentStoredReadV1Schema.safeParse(receipt.content).success) return dataTeardown.execute(request, receipt);
+            if (DeploymentProviderTeardownContentStoredReadV1Schema.safeParse(receipt.content).success) providerTeardownReceipt = receipt;
             admittedTeardownReceipt = receipt;
         }
         const environment = await readEnvironmentMetadata({ environmentId: request.input.environmentId, context: request.context });
@@ -1918,7 +1918,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
             });
             const link = environment.targetLinks.find(item => item.targetLink.id === input.targetLinkId)?.targetLink;
             const providerTeardown = link?.source.kind === 'plugin'
-                && DeploymentProviderTeardownContentV1Schema.safeParse(opened.content).success;
+                && DeploymentProviderTeardownContentStoredReadV1Schema.safeParse(opened.content).success;
             const retained = providerTeardown ? null : await findTeardownReceipt(input, context);
             const retainedIntent = retained?.deployment.operation === 'teardown'
                 && retained.deployment.contentArtifactId === input.contentArtifactId;
@@ -2307,7 +2307,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                     expectedTargetLinkRevision: link.revision }), request.context);
                 if (response && typeof response === 'object' && 'errorCode' in response && typeof response.errorCode === 'string') return failure(response.errorCode, response);
                 const candidate = z.object({ ok: z.literal(true), input: DeploymentDeployInputV1Schema,
-                    content: DeploymentContentV1Schema }).parse(response);
+                    content: DeploymentContentStoredReadV1Schema }).parse(response);
                 await assertCandidateCurrent();
                 if (candidate.input.serverId !== host.serverId || candidate.input.environmentId !== request.environmentId
                     || candidate.input.targetLinkId !== link.id || candidate.input.expectedRevision !== environment.environment.revision
@@ -4178,12 +4178,12 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                     }
                     if (request.actionId === 'deployments.deploy' && 'services' in request.input && request.input.services)
                         return failure('unsupported_action');
-                    const platform = DeploymentPlatformContentV1Schema.safeParse(candidate.content);
+                    const platform = DeploymentPlatformContentStoredReadV1Schema.safeParse(candidate.content);
                     if (!platform.success) return failure('invalid_parameters');
                     return await contributedTarget.prepareAction(request, platform.data, environment,
                         preparedCandidate !== undefined || Boolean(reviewedReentry), retainedSource, savedCommitOnly);
                 }
-                const nativeCandidate = DeploymentOwnServerContentV1Schema.parse(candidate.content);
+                const nativeCandidate = DeploymentOwnServerContentStoredReadV1Schema.parse(candidate.content);
                 if (savedCommitOnly) {
                     // Only the build computer holds the checkout that the saved ref is read from.
                     if (requireOwnServerDeploymentBuildMachine(environment.environment.buildMachineId) !== host.machineId) return failure('action_forbidden');
@@ -4204,7 +4204,10 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                 }
                 if (replayingDeployment && !nativeCandidate.ownServer) return failure('invalid_parameters');
                 let effectInput = request.input;
-                let content = nativeCandidate;
+                // A fresh receipt starts from known fields. An admitted receipt keeps its stored body.
+                const candidateBasis = nativeCandidate.ownServer ? nativeCandidate
+                    : DeploymentOwnServerKnownReceiptContentV1Schema.parse(nativeCandidate);
+                let content = candidateBasis;
                 let contentOwner: DeploymentEnvironmentDetailV1['environment']['owner'] | undefined = environment.environment.owner;
                 const contentEnvironmentRequest = { environmentId: request.input.environmentId, context: request.context };
                 const readContentOwner = async () => contentOwner ??= (await readEnvironmentMetadata(contentEnvironmentRequest)).environment.owner;
@@ -4234,14 +4237,16 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                         promotionReview = { artifact: 'rebuild',
                             sourceRevision: projectDeploymentReviewRevisionV1(sourceReceipt.content.sourceIntent, sourceReceipt.content.commitSubject) };
                     }
-                    const { ownServer: _review, ...unreviewed } = nativeCandidate;
                     content = createStoredPromotionReceiptContentForHost(promotion, nativeCandidate.onFailure);
                     // Only the preparation that checked where the deployment came from marks it for this Environment.
                     if (content.secretMark !== nativeCandidate.secretMark) return failure('target_mismatch');
                     if (nativeCandidate.ownServer) {
                         if (nativeCandidate.previewDomain) content = { ...content, previewDomain: nativeCandidate.previewDomain };
                         if (nativeCandidate.domainUrlFacts) content = { ...content, domainUrlFacts: nativeCandidate.domainUrlFacts };
-                        if (!isDeepStrictEqual(unreviewed, content)) return failure('target_mismatch');
+                        const { ownServer: _review, ...unreviewed } = DeploymentOwnServerKnownReceiptContentV1Schema.parse(nativeCandidate);
+                        if (!isDeepStrictEqual(unreviewed, DeploymentOwnServerKnownReceiptContentV1Schema.parse(content))) {
+                            return failure('target_mismatch');
+                        }
                         if (!isDeepStrictEqual(nativeCandidate.ownServer.imageArchives, sourceImageArchives)) return failure('target_mismatch');
                         if (capturedProduction) {
                             if (request.input.destinationContent.contentArtifactId !== destination.environment.contentArtifactId
@@ -4278,7 +4283,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                     candidateEnvironmentContent ?? requireOpenedDeploymentEnvironmentForHost(environment).content, request.actionId, metadata.environment.owner);
                     if (urlFacts.previewDomain || urlFacts.domainUrlFacts) content = { ...content, ...urlFacts };
                 }
-                if (!isDeepStrictEqual(content, candidate.content)) {
+                if (!isDeepStrictEqual(content, candidateBasis)) {
                     const durableContent = stripDurableDeploymentReceiptTextExcerpts(content);
                     const owner = await readContentOwner();
                     const receiptOf = await readReceiptOf(metadata.environment, selectedLink.contentArtifactId, request.context);

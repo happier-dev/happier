@@ -1,11 +1,14 @@
+import { z } from '@happier-dev/protocol/zodRuntimePolicy';
 import { randomUUID } from 'node:crypto';
 import { selectDeploymentRuntimeTargetLinkV1 } from '@happier-dev/deployments';
 import { DeploymentRollbackInputV1Schema } from '@happier-dev/protocol/deployments/deploymentDeployIntentV1';
 import type { ActionExecutorContext, DeploymentArtifactContentReferenceV1, DeploymentRollbackInputV1, DeploymentRollbackIntentInputV1 } from '@happier-dev/protocol';
-import { DeploymentContentV1Schema, DeploymentOwnServerContentV1Schema, type DeploymentContentV1, type DeploymentEnvironmentDetailV1, type DeploymentReceiptDetailV1 } from '@happier-dev/deployments/contracts/v1';
+import { DeploymentContentV1Schema, DeploymentOwnServerContentV1Schema, DeploymentOwnServerContentStoredReadV1Schema, DeploymentPlatformContentV1Schema, type DeploymentContentV1, type DeploymentEnvironmentDetailV1, type DeploymentReceiptDetailV1 } from '@happier-dev/deployments/contracts/v1';
 import type { readPromotionSelectionForHost } from './storedPromotionCandidate';
 import { deploymentUnavailableError } from './deploymentFailure';
 import { deploymentSecretMarkForEnvironment, requireDeploymentSavedForEnvironment } from './secrets/environmentSecretAnchor';
+
+export const DeploymentOwnServerKnownReceiptContentV1Schema = z.object(DeploymentOwnServerContentV1Schema.shape);
 
 /** The native preparation owner derives a fresh candidate from the selected retained receipt. */
 export async function prepareRollbackForHost(request: Readonly<{
@@ -26,10 +29,13 @@ export async function prepareRollbackForHost(request: Readonly<{
     const retained = retainedOutcome.value;
     // The whole retained receipt is checked here, once; the new one then belongs to this Environment.
     const secretAnchor = link.source.kind === 'plugin' ? undefined : environment.content?.secretAnchor;
-    if (secretAnchor) requireDeploymentSavedForEnvironment(secretAnchor, DeploymentOwnServerContentV1Schema.parse(retained.content));
+    if (secretAnchor) requireDeploymentSavedForEnvironment(secretAnchor, DeploymentOwnServerContentStoredReadV1Schema.parse(retained.content));
     // Keep provenance, not the previous approval, its person or observed outcomes: the new receipt names who rolled back. Native
     // review still proves this candidate against the selected retained content.
-    const { ownServer: _priorReview, actor: _priorActor, ...provenance } = retained.content;
+    const knownContent = retained.content.platform
+        ? z.object(DeploymentPlatformContentV1Schema.shape).parse(retained.content)
+        : DeploymentOwnServerKnownReceiptContentV1Schema.parse(retained.content);
+    const { ownServer: _priorReview, actor: _priorActor, ...provenance } = knownContent;
     if ('folderSnapshot' in provenance) delete provenance.folderSnapshot;
     if ('servingFolderSnapshot' in provenance) delete provenance.servingFolderSnapshot;
     const content = DeploymentContentV1Schema.parse({ ...provenance, ...deploymentSecretMarkForEnvironment(secretAnchor), machines: link.machines,

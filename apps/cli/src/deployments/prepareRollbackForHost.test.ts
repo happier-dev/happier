@@ -170,6 +170,7 @@ it('prepares deployments.rollback for a currently active retained stored image r
             ? { ...entry, targetLink: { ...entry.targetLink, activeDeploymentId: retained.deployment.id } }
             : entry),
     });
+    Object.assign(retained.content, { futureReceiptField: { revision: 2 } });
     const createCandidate = vi.fn(async (_env, _content) => ({
         contentArtifactId: 'candidate-artifact',
         contentHeaderVersion: 1,
@@ -196,4 +197,5 @@ it('prepares deployments.rollback for a currently active retained stored image r
     expect(candidateContent.images).toEqual([image]);
     // The deploy record takes its person from this rollback's own acceptance, never from the version it goes back to.
     expect(candidateContent.actor).toBeUndefined();
+    expect(candidateContent).not.toHaveProperty('futureReceiptField');
 });

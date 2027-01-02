@@ -10,7 +10,8 @@ import type { createActionExecutor } from '@happier-dev/protocol/actions/actionE
 import { DeploymentEnvironmentGetResultV1Schema, DeploymentEnvironmentListResultV1Schema,
     DeploymentDomainListResultV1Schema, hasDeploymentReceiptContentV1, type DeploymentEnvironmentListInputV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { WorkflowInvocationListResultV1Schema, WorkflowRunGetResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
-import { DeploymentTargetLinkProviderContentV1Schema, DeploymentTargetProviderNativeBranchV1Schema } from '@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1';
+import { DeploymentTargetProviderNativeBranchV1Schema } from '@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1';
+import { DeploymentTargetLinkProviderProjectionV1Schema } from '@happier-dev/protocol/deployments/deploymentTargetLinkContentV1';
 import { createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { readDeploymentTargetLinkForHost } from './readTargetLinkForHost';
@@ -142,7 +143,7 @@ export async function resolveDeploymentPreviewWorkflowSourceForHost(input: Pick<
             const opened = readDeploymentTargetLinkForHost(header, header.contentArtifactId === null ? null : await open(header.contentArtifactId, expectedOwner), context,
                 selectedTemplate.environment);
             if (!opened.ok) return refuseDeploymentArtifactRead(opened);
-            return { header, provider: DeploymentTargetLinkProviderContentV1Schema.parse(opened.content) };
+            return { header, provider: DeploymentTargetLinkProviderProjectionV1Schema.parse(opened.content) };
         },
         readTargetDeclaration: async source => readDeploymentTargetV1(source, input.contributes.deploymentTargets),
         readProviderPreviewBranch: async ({ actionId, input: operand }) => {
