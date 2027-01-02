@@ -171,7 +171,7 @@ export type PluginTestkitOptions = Readonly<{
 }>;
 
 export type PluginTestkitInvokeActionOptions = Readonly<Pick<PluginInvocationContext,
-    'requesterAccount' | 'chosenMachine' | 'agentCaller' | 'authority'> & {
+    'requesterAccount' | 'requesterSessionId' | 'requesterTurnId' | 'chosenMachine' | 'agentCaller' | 'authority'> & {
     /** Existing host-issued diagnostic identity, separate from independent Action identity. */
     requestId?: string;
     /** Explicitly stamp the test host's caller and an already-admitted settlement choice. */

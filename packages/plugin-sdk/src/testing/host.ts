@@ -115,7 +115,7 @@ type TestkitActionServiceSource = Readonly<{
 }>;
 
 type TestkitRegisteredActionInvocation = Readonly<Pick<PluginTestkitInvokeActionOptions,
-    'requesterAccount' | 'chosenMachine' | 'agentCaller' | 'authority'> & {
+    'requesterAccount' | 'requesterSessionId' | 'requesterTurnId' | 'chosenMachine' | 'agentCaller' | 'authority'> & {
     requestId?: string;
     localId: PluginContributionLocalId;
     input: unknown;
@@ -1367,6 +1367,8 @@ export async function createPluginTestkit(
                     ...commonContext,
                     invocationId: globalThis.crypto.randomUUID(),
                     ...(invocationOptions.requesterAccount ? { requesterAccount: Object.freeze({ ...invocationOptions.requesterAccount }) } : {}),
+                    ...(invocationOptions.requesterSessionId === undefined ? {} : { requesterSessionId: invocationOptions.requesterSessionId }),
+                    ...(invocationOptions.requesterTurnId === undefined ? {} : { requesterTurnId: invocationOptions.requesterTurnId }),
                     ...(invocationOptions.chosenMachine ? { chosenMachine: Object.freeze({ ...invocationOptions.chosenMachine }) } : {}),
                     ...(invocationOptions.agentCaller === undefined ? {} : { agentCaller: invocationOptions.agentCaller }),
                     ...(invocationOptions.authority ? { authority: invocationOptions.authority } : {}),

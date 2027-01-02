@@ -437,9 +437,17 @@ function unavailable(code: string, message: string): TargetActionInvocationResul
     });
 }
 
-function projectRequesterSession(approvalContext: InvokeTargetActionParams['approvalContext']): Pick<PluginInvocationContext, 'requesterSessionId'> {
+function projectRequesterSession(
+    approvalContext: InvokeTargetActionParams['approvalContext'],
+): Pick<PluginInvocationContext, 'requesterSessionId' | 'requesterTurnId'> {
     const caller = approvalContext?.actionCaller;
-    return caller?.kind === 'session' ? { requesterSessionId: caller.sessionId } : {};
+    if (caller?.kind !== 'session') return {};
+    const source = approvalContext?.sessionInputSource;
+    const turnId = source && typeof source === 'object'
+        && 'sourceSessionId' in source && source.sourceSessionId === caller.sessionId
+        && 'sourceTurnId' in source && typeof source.sourceTurnId === 'string' && source.sourceTurnId.trim()
+        ? source.sourceTurnId : undefined;
+    return { requesterSessionId: caller.sessionId, ...(turnId === undefined ? {} : { requesterTurnId: turnId }) };
 }
 
 export function createTargetActionInvocationRegistry(params: Readonly<{

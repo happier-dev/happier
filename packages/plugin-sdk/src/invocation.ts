@@ -158,6 +158,8 @@ export interface PluginInvocationContext {
     readonly requesterAccountSignInUnavailable?: true;
     /** Calling Session authenticated by the Action host, independent of invocation focus. */
     readonly requesterSessionId?: string;
+    /** Admitted Turn of that calling Session, including when its Action resumes after approval. */
+    readonly requesterTurnId?: string;
     /** Private operands captured before review, or at dispatch for an already allowed Action. */
     readonly actionPreparation?: JsonValue;
     /** Wording from the calling Session when its Allow admitted this conversation answer. */

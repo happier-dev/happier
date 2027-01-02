@@ -15435,6 +15435,12 @@ delivery intent because older strict request and response readers reject it.
 
 ## SDK protocol evolution
 
+In unreleased 0.3, the daemon may populate the optional SDK field
+`PluginInvocationContext.requesterTurnId` from the admitted Turn of the
+authenticated calling Session. Approval replay uses the original admitted Turn.
+Older daemons omit the field, so Office still reviews their changes individually.
+Existing Office change records can omit group metadata.
+
 In unreleased 0.3, the closed signed Shared Chart Check notice request accepts the
 retained metric crossing from a plain Account, or its period end from an encrypted
 Account. Older requests can omit both. A daemon with this change needs a matching

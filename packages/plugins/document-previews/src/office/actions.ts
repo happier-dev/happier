@@ -1,19 +1,19 @@
 import type { PluginActionDeclaration } from '@happier-dev/plugin-sdk/actions';
 import { OFFICE_ACTION_IDS } from './officeActionIds.js';
 import { betterOfficeDependencyId, betterOfficeWordReaderId } from './betterOffice.js';
-import { type OfficeChangeRecord, type OfficeEditResult, type OfficeInspectResult, OfficeEditInputSchema, OfficeEditResultSchema, OfficeInspectInputSchema, OfficeInspectResultSchema, OfficeSettleInputSchema } from './contracts.js';
+import { type OfficeChangeRecord, type OfficeInspectResult, OfficeEditInputSchema, OfficeEditResultSchema, OfficeInspectInputSchema, OfficeInspectResultSchema, OfficeSettleInputSchema, OfficeSettleResultSchema, type OfficeSettleResult } from './contracts.js';
 import { editOffice, inspectOffice, settleOffice } from './engine.js';
 import { withRefusalWords } from './refusal.js';
 
-export { OfficeChangeSchema, OfficeEditInputSchema, OfficeEditResultSchema, OfficeInspectInputSchema, OfficeInspectResultSchema } from './contracts.js';
+export { OfficeChangeSchema, OfficeEditInputSchema, OfficeEditResultSchema, OfficeInspectInputSchema, OfficeInspectResultSchema, OfficeSettleResultSchema } from './contracts.js';
 export type { OfficeChange, OfficeEditInput, OfficeEditResult, OfficeInspectInput, OfficeInspectResult } from './contracts.js';
 
 export { OFFICE_ACTION_IDS, OFFICE_ACTION_REFS } from './officeActionIds.js';
 
-function publicOfficeResult<T extends OfficeInspectResult | OfficeEditResult>(result: T): T {
+function publicOfficeResult<T extends OfficeInspectResult | OfficeSettleResult>(result: T): T {
     if (!('change' in result) || !result.change) return result;
     const record: OfficeChangeRecord = result.change;
-    const { previousPictureParts: _localParts, ...change } = record;
+    const { previousPictureParts: _localParts, groupOrder: _groupOrder, ...change } = record;
     return { ...result, change };
 }
 
@@ -115,7 +115,7 @@ export const officeActions = {
         confirmation: { title: { key: 'plugins.documentPreviews.office.confirmEdit', fallback: 'Make this change in the file?' } },
         hostAccess: [writeAccess, stagedAccess, processAccess],
         inputSchema: OfficeSettleInputSchema,
-        resultSchema: OfficeEditResultSchema,
+        resultSchema: OfficeSettleResultSchema,
         run: withRefusalWords(async (...args: Parameters<typeof settleOffice>) => publicOfficeResult(await settleOffice(...args))),
     },
 } as const;

@@ -213,6 +213,25 @@ describe('target action invocation registry', () => {
         } finally { registry.dispose(); }
     });
 
+    it('projects only the admitted Turn of the authenticated calling Session', async () => {
+        const registry = createRegistry({ actions: [{ ...action(), handler: async (_input, context) => ({ echoed: JSON.stringify({
+            sessionId: context.requesterSessionId, turnId: context.requesterTurnId,
+        }) }) }] });
+        const actionCaller = { kind: 'session' as const, sessionId: 'asking-session', starterDepth: 0, turnDepth: 0 };
+        const invocation = { pluginId: 'acme.alpha', localId: 'run', surface: 'cli' as const,
+            input: { value: JSON.stringify({ requesterTurnId: 'a-turn-from-the-input' }) } };
+        try {
+            await expect(registry.invoke({ ...invocation, approvalContext: {
+                actionCaller, sessionInputSource: { sourceSessionId: actionCaller.sessionId, sourceTurnId: 'admitted-turn', via: 'action' },
+            } })).resolves.toMatchObject({ status: 'executed', value: { echoed: JSON.stringify({
+                sessionId: actionCaller.sessionId, turnId: 'admitted-turn',
+            }) } });
+            await expect(registry.invoke({ ...invocation, approvalContext: {
+                actionCaller, sessionInputSource: { sourceSessionId: 'another-session', sourceTurnId: 'another-turn', via: 'action' },
+            } })).resolves.toMatchObject({ status: 'executed', value: { echoed: JSON.stringify({ sessionId: actionCaller.sessionId }) } });
+        } finally { registry.dispose(); }
+    });
+
     it('preserves requester Account custody in the invocation services seed', async () => {
         const requesterAccount = { marker: 'requester-account' } as unknown as import('@/settings/secrets/savedSecretOperationContext').SavedSecretOperationContextV1;
         let captured: { requesterAccount?: unknown } | undefined;

@@ -79,20 +79,24 @@ it('keeps synthetic authenticated host identity separate from Action input', asy
     identity: { title: 'Identity', surfaces: ['cli'], execution: { target: 'daemon' },
       run: async (_input, context) => ({ account: context.requesterAccount ?? null,
         machine: context.chosenMachine ?? null, agentCaller: context.agentCaller ?? null,
+        sessionId: context.requesterSessionId ?? null, turnId: context.requesterTurnId ?? null,
         authority: context.authority ?? null }),
     },
   } });
   const kit = await createPluginTestkit({ manifest: plugin.manifest, module: plugin });
-  const input = { requesterAccount: { accountId: 'other-account' }, chosenMachine: { machineId: 'other-machine', installationId: 'other-installation' } };
+  const input = { requesterAccount: { accountId: 'other-account' },
+    chosenMachine: { machineId: 'other-machine', installationId: 'other-installation' },
+    requesterSessionId: 'other-session', requesterTurnId: 'other-turn' };
   try {
     for (const authority of ['present_user', 'account_automation'] as const) {
       await expect(kit.invokeAction('identity', input, { requesterAccount: { accountId: 'alice' },
-        chosenMachine: { machineId: 'machine', installationId: 'installation' }, agentCaller: false, authority,
+        chosenMachine: { machineId: 'machine', installationId: 'installation' }, agentCaller: true, authority,
+        requesterSessionId: 'session', requesterTurnId: 'turn',
       })).resolves.toEqual({ account: { accountId: 'alice' }, machine: { machineId: 'machine', installationId: 'installation' },
-        agentCaller: false, authority });
+        sessionId: 'session', turnId: 'turn', agentCaller: true, authority });
     }
     await expect(kit.invokeAction('identity', input)).resolves.toEqual({ account: null, machine: null,
-      agentCaller: null, authority: null });
+      sessionId: null, turnId: null, agentCaller: null, authority: null });
   } finally { await kit.dispose(); }
 });
 

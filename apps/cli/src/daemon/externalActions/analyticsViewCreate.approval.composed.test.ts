@@ -97,6 +97,72 @@ it('creates an Analytics View from its approved development Action with the imme
     }
 });
 
+it('replays an approved write with the requesting Session Turn after the Session has moved on', async () => {
+    const approvalId = 'turn-approval';
+    const action = { pluginId: 'acme.turn-custody', localId: 'write' };
+    const sessionId = 'requesting-session';
+    const askingTurn = 'asking-turn';
+    const laterTurn = 'later-turn';
+    const origin = (sourceTurnId: string) => ({ sourceSessionId: sessionId, sourceTurnId, via: 'action' as const });
+    const requester = { kind: 'session' as const, sessionId, starterDepth: 0, turnDepth: 0 };
+    const handled: Array<{ sessionId?: string; turnId?: string }> = [];
+    const runtime = createExternalActionRuntime('global', action.pluginId, async context => {
+        handled.push({ sessionId: context.requesterSessionId, turnId: context.requesterTurnId });
+    }, undefined, undefined, undefined, undefined, 'writesRemote', undefined, {
+        localId: action.localId, surfaces: ['agent', 'cli', 'plugin'], sourceCustody: { kind: 'development', registeredRootId: 'turn-custody-fixture' },
+    });
+    const acquireRuntimeRegistryLease = async (): Promise<PluginRuntimeRegistryLease> => ({
+        registry: runtime, source: 'ephemeral', durableRevision: -1, release: async () => {},
+    });
+    let stored: TargetActionApprovalRequestV1 | null = null;
+    const read = async () => stored;
+    const executor = createActionExecutor({
+        approvalsGet: read,
+        invokeContributedAction: createDaemonExternalActionContributedInvoker({ acquireRuntimeRegistryLease,
+            requestCurrentIntent: createTargetActionCurrentIntentAdapter({
+                create: async request => { stored = TargetActionApprovalRequestV1Schema.parse(request); return { artifactId: approvalId }; },
+                read,
+            }),
+        }),
+        targetActionApprovalReplay: createDaemonExternalActionContributedApprovalReplay({
+            credentials: { token: 'fixture', encryption: null }, acquireRuntimeRegistryLease,
+            isApprovalExecutionOriginCurrent: async () => true,
+            readInstallationIdentity: () => null,
+            targetActionApprovals: {
+                targetActionApprovalsGet: read,
+                targetActionApprovalsUpdate: async ({ request }) => {
+                    stored = TargetActionApprovalRequestV1Schema.parse(request);
+                    return { ok: true };
+                },
+            },
+        }),
+    });
+    try {
+        const requested = await executor.execute('action.invoke', { action, input: {} }, {
+            surface: 'agent', authority: 'account_automation', actionCaller: requester, defaultSessionId: sessionId,
+            defaultSessionMachineId: 'machine-local', callerPermissionMode: 'default',
+            sessionInputSource: origin(askingTurn), runtimeAccountId: 'account-1',
+            serverId: 'server-external', serverIdentityId: 'srv_home', executionRunTargetMachineId: 'machine-local',
+        });
+        expect(requested, JSON.stringify(requested)).toMatchObject({
+            ok: true, result: { kind: 'approval_request_created', artifactId: approvalId },
+        });
+        expect(await read()).toMatchObject({ status: 'open', executionOriginV1: { caller: requester, sessionInputSource: origin(askingTurn) } });
+        expect(handled).toEqual([]);
+
+        const approved = await executor.execute('approval.request.decide', { artifactId: approvalId, decision: 'approve' }, {
+            surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, runtimeAccountId: 'account-1',
+            defaultSessionId: sessionId, sessionInputSource: origin(laterTurn),
+        });
+        expect(approved, JSON.stringify({ approved, execution: (await read())?.execution })).toMatchObject({
+            ok: true, result: { status: 'executed' },
+        });
+        expect(handled).toEqual([{ sessionId, turnId: askingTurn }]);
+    } finally {
+        await runtime.dispose();
+    }
+});
+
 it.each(['agent', 'mcp'] as const)('saves the Analytics View from the one approval its waiting Account Action received (%s)', async surface => {
     const approvalId = 'analytics-view-live-approval';
     const artifactId = '801966f3-d5b5-48ed-ac17-4bdfb457dd53';

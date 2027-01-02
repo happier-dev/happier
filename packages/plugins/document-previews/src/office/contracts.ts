@@ -30,14 +30,18 @@ const delta = object({
     // The picture that was replaced, and the slides, counted from 1, that still show it.
     pictureBefore: object({ part: nonempty, slides: array(number({ integer: true, minimum: 1 }), { minItems: 1 }).optional() }, closed).optional(),
 }, closed);
+const groupId = OfficeHashSchema;
 const version = object({ sha256: OfficeHashSchema, revision: nonempty.optional() }, closed);
 
 const officeChange = {
     changeId, source: OfficeSourceSchema, before: version, after: version,
+    groupId: groupId.optional(),
     changes: array(delta), consequences: array(delta), notices: array(nonempty),
 };
 export const OfficeChangeSchema = object(officeChange, closed);
-export const OfficeChangeRecordSchema = object({ ...officeChange, previousPictureParts: array(nonempty).optional() }, closed);
+export const OfficeChangeRecordSchema = object({
+    ...officeChange, groupOrder: number().optional(), previousPictureParts: array(nonempty).optional(),
+}, closed);
 
 const previousPictureMayRemain = literal(true).optional();
 
@@ -56,6 +60,7 @@ const writtenText = union([writtenParagraph, writtenSlideText]);
 const writtenPicture = object({ ...writtenSlide, picture: nonempty }, closed);
 
 export const OfficeInspectInputSchema = union([
+    object({ groupId }, closed),
     object({ address: OfficeReadAddressSchema }, closed),
     object({ changeId }, closed),
     object({ changeId, copyPair: object({ afterSha256: OfficeHashSchema }, closed), source: WorkspaceOfficeSourceSchema.optional() }, closed),
@@ -63,6 +68,9 @@ export const OfficeInspectInputSchema = union([
     object({ source: OfficeSourceSchema, changeId: changeId.optional(), observedSha256: OfficeHashSchema.optional() }, closed),
 ]);
 export const OfficeInspectResultSchema = union([
+    object({ kind: literal('review_group'), changes: array(object({
+        changeId, source: OfficeSourceSchema, name: nonempty, place: OfficePlaceSchema, label: nonempty,
+    }, closed)), unreadableFileCount: number({ integer: true, minimum: 0 }) }, closed),
     object({ kind: literal('no_review'), notices: array(nonempty).optional(), trackedCopy: trackedCopy.optional(), previousPictureMayRemain }, closed),
     object({ kind: literal('docx_copy_pair'), beforeBase64: nonempty, afterBase64: nonempty }, closed),
     object({ kind: literal('picture_before'), contentType: nonempty, base64: nonempty }, closed),
@@ -112,6 +120,7 @@ export const OfficeEditInputSchema = object({
 }, closed);
 /** The person's answer to an open change or the warning carried to their typed edition. */
 export const OfficeSettleInputSchema = union([
+    object({ groupId, operation: object({ kind: union([literal('undo'), literal('keep')]) }, closed) }, closed),
     object({ changeId, source: WorkspaceOfficeSourceSchema.optional(),
         operation: object({ kind: union([literal('undo'), literal('applyAgain'), literal('keep')]) }, closed),
     }, closed),
@@ -125,12 +134,22 @@ export const OfficeEditResultSchema = union([
     object({ kind: literal('kept'), previousPictureMayRemain }, closed),
 ]);
 
+export const OfficeSettleResultSchema = union([
+    OfficeEditResultSchema,
+    object({ kind: literal('settled_group'), files: array(union([
+        object({ name: nonempty, status: literal('done'), previousPictureMayRemain }, closed),
+        object({ name: nonempty, status: literal('changed_meanwhile'), code: nonempty }, closed),
+        object({ name: nonempty.optional(), status: literal('not_reachable'), code: nonempty }, closed),
+    ])) }, closed),
+]);
+
 export type OfficeChange = ReturnType<typeof OfficeChangeSchema.parse>;
 export type OfficeChangeRecord = ReturnType<typeof OfficeChangeRecordSchema.parse>;
 export type OfficeInspectInput = ReturnType<typeof OfficeInspectInputSchema.parse>;
 export type OfficeInspectResult = ReturnType<typeof OfficeInspectResultSchema.parse>;
 export type OfficeEditInput = ReturnType<typeof OfficeEditInputSchema.parse>;
 export type OfficeSettleInput = ReturnType<typeof OfficeSettleInputSchema.parse>;
+export type OfficeSettleResult = ReturnType<typeof OfficeSettleResultSchema.parse>;
 export type OfficeEditResult = ReturnType<typeof OfficeEditResultSchema.parse>;
 /** An operation at the place the engine reads, counted from 0. */
 export type ReplaceTextOperation = Omit<ReturnType<typeof replaceText.parse>, 'place'>

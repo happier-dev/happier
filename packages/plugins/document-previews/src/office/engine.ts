@@ -1,15 +1,16 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import type { PluginInvocationContext, WorktreeEnvironmentServiceV1 } from '@happier-dev/plugin-sdk';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { encodeBase64, readArtifactBodyEditionFactsV1, type ArtifactBodyEditionFactsV1 } from '@happier-dev/plugin-sdk/protocol';
+import { hasResourceAccessLevelV1 } from '@happier-dev/plugin-sdk/resources';
 import type { OfficeAddress, OfficePlace, OfficeSource } from './address.js';
 import { hasWordArtifactRevision, readOfficeArtifactRevision, readWordArtifact, restoreWordArtifact, updateWordArtifact } from './artifactWord.js';
 import { acquireBetterOffice } from './betterOffice.js';
 import {
     OfficeChangeRecordSchema,
-    type OfficeChangeRecord as OfficeChange, type OfficeEditInput, type OfficeEditOperation, type OfficeEditResult, type OfficeInspectInput, type OfficeInspectResult, type OfficeSettleInput,
+    type OfficeChangeRecord as OfficeChange, type OfficeEditInput, type OfficeEditOperation, type OfficeEditResult, type OfficeInspectInput, type OfficeInspectResult, type OfficeSettleInput, type OfficeSettleResult,
 } from './contracts.js';
 import { editDocx, inspectDocx } from './docx.js';
 import { DOCX_TRACKED_MARKS_PRESENT, inspectDocxNotices } from './docxNotices.js';
@@ -17,6 +18,7 @@ import { rejectPassword } from './password.js';
 import { editPptx, inspectPptx, mergePptxChanges, namePictureSlides, type PptxOperation } from './pptx.js';
 import { exactPptxShape, inspectPptxPicture, type PptxPictureEdition } from './pptxPicture.js';
 import { otherPresentContent } from './refusal.js';
+import { answerReviewOrigin, listReviewGroup, readReviewGroup, settleReviewGroup } from './reviewGroup.js';
 import { compareXlsx, editXlsx, inspectXlsx, rejectMacros } from './xlsx.js';
 
 type WorkspaceSource = Extract<OfficeSource, { kind: 'workspaceFile' }>;
@@ -265,6 +267,7 @@ async function editKeptArtifact(
     base: string, source: Extract<OfficeSource, { kind: 'artifact' }>,
 ): Promise<OfficeEditResult> {
     const { format } = input.address.place;
+    const origin = answerReviewOrigin(context);
     const { joins } = input;
     const operations = placed(input.operations);
     const opened = await readWordArtifact(context, source.artifactId, source.revision);
@@ -278,7 +281,8 @@ async function editKeptArtifact(
     let previous: OfficeChange | undefined;
     if (joins) {
         const initial = await readChange(root);
-        if (initial.changes[0]?.place.format !== 'pptx' || !sameOfficeFile(initial.source, source)) {
+        if (initial.changes[0]?.place.format !== 'pptx' || !sameOfficeFile(initial.source, source)
+            || origin.groupId && initial.groupId !== origin.groupId) {
             throw new PluginError({ code: 'office_change_not_found' });
         }
         const edition = await reviewEdition(root, initial, input.address.sha256, { source, marker: opened.artifact.header.officeWordReview });
@@ -309,7 +313,7 @@ async function editKeptArtifact(
         if (previous && after.sha256 === input.address.sha256) return { kind: 'edited', change: previous };
         const deck = 'edition' in prepared ? prepared.edition : undefined;
         const change: OfficeChange = previous ? { ...joinDeckChange(previous, after, prepared), source } : {
-            changeId,
+            ...origin, changeId,
             source,
             before: { sha256: input.address.sha256, revision: source.revision },
             after,
@@ -374,19 +378,34 @@ async function recordArtifactChange(directory: string, change: OfficeChange) {
 
 async function settleKeptArtifact(
     input: Extract<OfficeSettleInput, { changeId: string }>, context: PluginInvocationContext, base: string, directory: string,
-    initial: OfficeChange, source: ArtifactSource,
+    initial: OfficeChange, source: ArtifactSource, group?: { file: OpenGroupArtifact; checkVersion: boolean },
 ): Promise<OfficeEditResult> {
     const { kind } = input.operation;
-    if (kind === 'keep' && initial.after.revision && initial.changes[0]?.place.format !== 'pptx') {
+    if (!group && kind === 'keep' && initial.after.revision && initial.changes[0]?.place.format !== 'pptx') {
         await rename(join(directory, 'change.json'), join(directory, 'kept.json'));
         await discardStage(context, join(directory, artifactAfter));
         await discardPassedArtifactDrafts(context, base, directory, source, initial.after.revision);
         return { kind: 'kept' };
     }
-    const current = await readWordArtifact(context, source.artifactId);
+    const current = group?.file.artifact ?? await readWordArtifact(context, source.artifactId);
     const currentSource = { ...source, revision: String(current.artifact.revision.bodyVersion) };
-    const hash = sha256(current.bytes);
-    const selected = await reviewEdition(directory, initial, hash, { source: currentSource, marker: current.artifact.header.officeWordReview });
+    const hash = group?.file.hash ?? sha256(current.bytes);
+    const marker = current.artifact.header.officeWordReview;
+    let selected = await reviewEdition(directory, initial, hash, { source: currentSource, marker });
+    if (group) {
+        if (!hasResourceAccessLevelV1(current.artifact.access, 'edit')) throw new PluginError({ code: 'access_denied' });
+        const restoredFrom = current.artifact.provenance?.restoredFromBodyVersion;
+        if (kind === 'undo' && hash === initial.before.sha256
+            && (initial.before.revision === currentSource.revision || initial.before.revision === String(restoredFrom))) {
+            await discardStage(context, directory);
+            return { kind: 'undone', change: { ...initial, source: currentSource } };
+        }
+        if (selected.state !== 'prepared' && restoredFrom !== undefined) {
+            const restored = await reviewEdition(directory, initial, hash, { source: { ...source, revision: String(restoredFrom) }, marker });
+            if (restored.state === 'prepared' && restored.change.after.revision === String(restoredFrom)) selected = restored;
+        }
+        if (group.checkVersion && selected.state !== 'prepared') throw new PluginError({ code: 'version_mismatch' });
+    }
     const { change, state } = selected;
     if (kind === 'keep') {
         if (!change.after.revision) {
@@ -608,7 +627,33 @@ async function findReview(base: string, source: OfficeSource, observedSha256: st
     return { change: newest?.change, state: newest?.state, kept: kept ?? keptWord ?? undefined };
 }
 
+type OpenGroupArtifact = { name: string; source: ArtifactSource; hash: string; artifact: Awaited<ReturnType<typeof readWordArtifact>> };
+type OpenGroupWorkspaceFile = { name: string; source: WorkspaceSource; hash: string };
+type OpenGroupFile = OpenGroupWorkspaceFile | OpenGroupArtifact;
+
+async function openGroupFile(context: PluginInvocationContext, source: OfficeSource): Promise<OpenGroupFile> {
+    if (source.kind === 'workspaceFile') {
+        const opened = await readFileVersion(await admit(context, source, 'read'), source.path);
+        return { source, name: basename(source.path) || source.path, hash: opened.sha256 };
+    }
+    const artifact = await readWordArtifact(context, source.artifactId);
+    const title = artifact.artifact.header.title;
+    return {
+        source: { ...source, revision: String(artifact.artifact.revision.bodyVersion) },
+        name: typeof title === 'string' && title ? title : source.artifactId,
+        hash: sha256(artifact.bytes),
+        artifact,
+    };
+}
+
 export async function inspectOffice(input: OfficeInspectInput, context: PluginInvocationContext): Promise<OfficeInspectResult> {
+    if ('groupId' in input) {
+        const reviews = await readReviewGroup(await requesterDirectory(context), input.groupId, context, readChange);
+        return listReviewGroup(reviews, context.signal, sameOfficeFile, source => openGroupFile(context, source), async ({ directory, change }, file) => {
+            const artifact = 'artifact' in file ? { source: file.source, marker: file.artifact.artifact.header.officeWordReview } : undefined;
+            return (await reviewEdition(directory, change, file.hash, artifact)).change;
+        });
+    }
     if (!('address' in input)) {
         if ('copyPair' in input) return readWordCopyPair(input, context);
         if ('pictureBefore' in input && (context.surface !== 'ui' || context.agentCaller)) {
@@ -754,8 +799,14 @@ export async function inspectOffice(input: OfficeInspectInput, context: PluginIn
     }
 }
 
-export async function settleOffice(input: OfficeSettleInput, context: PluginInvocationContext): Promise<OfficeEditResult> {
+export async function settleOffice(input: OfficeSettleInput, context: PluginInvocationContext): Promise<OfficeSettleResult> {
     const base = await requesterDirectory(context);
+    if ('groupId' in input) {
+        const reviews = await readReviewGroup(base, input.groupId, context, readChange);
+        return settleReviewGroup(reviews, input.operation.kind, context.signal, sameOfficeFile, source => openGroupFile(context, source),
+            ({ directory, change }, file, checkVersion) => settleChange({ changeId: change.changeId, operation: input.operation },
+                context, base, directory, { file, checkVersion }));
+    }
     if ('typedSave' in input) {
         const { source, typedSave: { fromSha256, toSha256 } } = input;
         await admit(context, source, 'read');
@@ -783,16 +834,28 @@ export async function settleOffice(input: OfficeSettleInput, context: PluginInvo
         }
         return { kind: 'kept', previousPictureMayRemain: true };
     }
-    const directory = join(base, input.changeId);
+    return settleChange(input, context, base, join(base, input.changeId));
+}
+
+async function settleChange(
+    input: Extract<OfficeSettleInput, { changeId: string }>, context: PluginInvocationContext, base: string, directory: string,
+    group?: { file: OpenGroupFile; checkVersion: boolean },
+): Promise<OfficeEditResult> {
     const initial = await readChange(directory);
-    if (initial.source.kind === 'artifact') return settleKeptArtifact(input, context, base, directory, initial, initial.source);
+    if (initial.source.kind === 'artifact') return settleKeptArtifact(input, context, base, directory, initial, initial.source,
+        group && 'artifact' in group.file ? { file: group.file, checkVersion: group.checkVersion } : undefined);
     const kind = input.operation.kind;
+    if (group && kind === 'keep') {
+        requireFileWriter(await admit(context, initial.source, 'write'));
+        const { change } = await reviewEdition(directory, initial, group.file.hash);
+        if (group.checkVersion && change.after.sha256 !== group.file.hash) throw new PluginError({ code: 'hash_mismatch' });
+    }
     if (kind === 'keep') {
         if (initial.changes[0]?.place.format === 'pptx') {
             const source = workspace(initial.source);
-            const opened = await readFileVersion(await admit(context, source, 'read'), source.path);
-            const { change } = await reviewEdition(directory, initial, opened.sha256);
-            const notice = openedDeckEdition({ change }, opened.sha256);
+            const hash = group?.file.hash ?? (await readFileVersion(await admit(context, source, 'read'), source.path)).sha256;
+            const { change } = await reviewEdition(directory, initial, hash);
+            const notice = openedDeckEdition({ change }, hash);
             if (notice.previousPictureMayRemain) {
                 await writeFile(join(directory, 'kept.json'), JSON.stringify(change), { mode: 0o600 });
                 await rm(join(directory, 'change.json'));
@@ -811,8 +874,13 @@ export async function settleOffice(input: OfficeSettleInput, context: PluginInvo
     const checkout = await admit(context, source, 'write');
     const undo = kind === 'undo';
     const format = initial.changes[0]?.place.format ?? 'xlsx';
-    const current = format === 'pptx' ? await readFileVersion(checkout, source.path) : undefined;
-    const selected = await reviewEdition(directory, initial, current?.sha256);
+    const hash = group?.file.hash ?? (format === 'pptx' ? (await readFileVersion(checkout, source.path)).sha256 : undefined);
+    if (group && undo && hash === initial.before.sha256) {
+        requireFileWriter(checkout);
+        await discardStage(context, directory);
+        return { kind: 'undone', change: initial };
+    }
+    const selected = await reviewEdition(directory, initial, hash);
     const { change } = selected;
     const bytes = await readFile(join(undo ? directory : selected.directory,
         `${undo ? 'before' : 'after'}.${versionExtension(format, source.path)}`));
@@ -831,6 +899,7 @@ export async function settleOffice(input: OfficeSettleInput, context: PluginInvo
 export async function editOffice(input: OfficeEditInput, context: PluginInvocationContext): Promise<OfficeEditResult> {
     const base = await requesterDirectory(context);
     const { address } = input;
+    const origin = answerReviewOrigin(context);
     const operations = placed(input.operations);
     if (address.source.kind === 'artifact') return editKeptArtifact(input, context, base, address.source);
     const source = address.source;
@@ -848,7 +917,8 @@ export async function editOffice(input: OfficeEditInput, context: PluginInvocati
     let previous: OfficeChange | undefined;
     if (joins) {
         const saved = await readChange(root);
-        if (format !== 'pptx' || saved.changes[0]?.place.format !== 'pptx' || !sameOfficeFile(saved.source, source)) {
+        if (format !== 'pptx' || saved.changes[0]?.place.format !== 'pptx' || !sameOfficeFile(saved.source, source)
+            || origin.groupId && saved.groupId !== origin.groupId) {
             throw new PluginError({ code: 'office_change_not_found' });
         }
         previous = (await reviewEdition(root, saved, opened.sha256)).change;
@@ -879,7 +949,7 @@ export async function editOffice(input: OfficeEditInput, context: PluginInvocati
         if (previous && after.sha256 === opened.sha256) return { kind: 'edited', change: previous };
         const deck = 'edition' in prepared ? prepared.edition : undefined;
         const change: OfficeChange = previous ? joinDeckChange(previous, after, prepared)
-            : { changeId, source, before: { sha256: opened.sha256 }, after, ...prepared.comparison, notices: prepared.notices,
+            : { ...origin, changeId, source, before: { sha256: opened.sha256 }, after, ...prepared.comparison, notices: prepared.notices,
                 ...(deck?.previousPictureParts ? { previousPictureParts: [...deck.previousPictureParts] } : {}) };
         await writeFile(join(directory, 'change.json'), JSON.stringify(change), { mode: 0o600 });
         if (joins) await rm(beforePath);

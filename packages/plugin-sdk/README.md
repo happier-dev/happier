@@ -922,6 +922,11 @@ identity, cancellation, bounded services, and optional presentation-only
 slash form; for the `echo` action declared above,
 `com.example.echo/actions/echo`.
 
+For a daemon Action requested by a Session, the host may also supply
+`context.requesterTurnId` alongside `context.requesterSessionId`. It identifies
+the original requesting Turn even if the Action runs after a later approval.
+Plugins should handle an absent Turn, including when running on an older daemon.
+
 `context.services.interactions` owns present-user requests and the canonical
 approval queue. Each author request has an explicit `kind`; host-generated
 results carry `requestId` and the matching `kind`:
