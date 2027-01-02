@@ -103,7 +103,10 @@ describe('workspace service log visibility', () => {
                     privateKey: nacl.sign.keyPair().secretKey, rootAdmitted: true });
                 if (!carrier) throw new Error('Custodian HTTP custody was not projected');
                 const custodian = reader('custodian');
-                const custodyContext = { ...context('custodian'), externalActionExecutionAuthorization: carrier };
+                const custodyContext = { ...context('custodian'),
+                    externalActionExecutionAuthorization: retainVerifiedExternalActionRequester({
+                        authorization: carrier, isCurrent: async () => await admitted?.isCustodyCurrent?.() === true,
+                    }) };
                 const approvalScope = { kind: 'machine' as const, machineId: target.machineId };
                 expect(await custodian.deps.machineServiceScope!({ actionId: MACHINE_SERVICE_LOGS_READ_ACTION_ID,
                     input, context: custodyContext })).toEqual(approvalScope);
