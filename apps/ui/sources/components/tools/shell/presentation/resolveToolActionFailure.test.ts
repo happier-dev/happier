@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { refuseExecutionRunSendV1 } from '@happier-dev/protocol/actions/actionRefusalDiagnostic';
 import { EXECUTION_RUN_SEND_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SUBAGENTS_DELEGATE_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { OTHER_PERSON_MACHINE_REACH_ERROR_V1, readAccountChangeRefusalV1, readCommitNameRefusalV1, readHostingAccountRefusalV1,
+    readOwnerAppRefusalV1, RUN_STEPS_CHANGE_REFUSAL_V1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { t } from '@/text';
 import type { ToolCall } from '@happier-dev/session-core/messages';
 
@@ -21,7 +23,37 @@ function actionCall(actionId: string, outcome: unknown): ToolCall {
     };
 }
 
+/** A guest's message in the owner's Session, as the host attributes the turn. */
+const guestTurn = { runtimeAccountId: 'owner', actionRequestAttributionV1: { requestRef: 'message',
+    requester: { serverId: 'home', accountId: 'guest' }, persona: { serverId: 'home', sessionId: 'shared' }, origin: null } };
+
 describe('resolveToolActionFailure', () => {
+    // Seen live 01-02: a guest read only "Refused · Permission denied", whatever the Agent had tried for them.
+    it.each([
+        ['account', 'action.invoke', readAccountChangeRefusalV1(guestTurn), /session owner’s account/],
+        ['hosting account', 'scm.pull_request.create', readHostingAccountRefusalV1(guestTurn), /session owner’s account/],
+        ['name on a commit', 'scm.commit', readCommitNameRefusalV1(guestTurn), /session owner’s name/],
+        ['open app', 'ui.open', readOwnerAppRefusalV1(guestTurn), /session owner’s open app/],
+        ['other computers', 'machines.terminal.write', { ok: false, errorCode: 'machine_reach_denied', error: OTHER_PERSON_MACHINE_REACH_ERROR_V1 }, /computer this session runs on/],
+        ['run', 'workflow.run.update', { ...RUN_STEPS_CHANGE_REFUSAL_V1, effectAttempted: false }, /steps of a run/],
+    ] as const)('says why an Action that needs the owner’s %s was refused to another person, and what to do', (_, actionId, refusal, reason) => {
+        if (!refusal) throw new Error('The owner of the refusal let another person through');
+        // The plugin host repeats the refusal inside its own error details.
+        const tool = actionCall(actionId, { ...refusal, requestId: 'request',
+            details: { name: 'PluginError', code: refusal.errorCode, message: refusal.error, actionHandlerInvocation: 'notStarted' } });
+        const failure = resolveToolActionFailure(tool);
+        expect(failure).toMatchObject({ outcome: 'refused', code: refusal.errorCode, message: null });
+        expect(failure?.summary).toMatch(reason);
+        expect(failure?.summary).toMatch(/owner can ask for it in this session\.$/);
+        expect(JSON.stringify(failure)).not.toContain(refusal.error);
+        expect(resolveToolErrorSummary(tool)).toBe(t('toolView.actionOutcome.refused'));
+    });
+
+    it('keeps the general words for a permission refusal with another cause', () => {
+        const summary = resolveToolActionFailure(actionCall('action.invoke', { ok: false, errorCode: 'permission_denied', error: 'permission_denied' }))?.summary;
+        expect(summary).toBe('Permission denied');
+    });
+
     it('says the Home could not be reached when the host never learned whether the feature is on', () => {
         const startWith = (featureDecision: Record<string, unknown>) => resolveToolActionFailure(actionCall('workflow.run.start', {
             ok: false, errorCode: 'action_disabled', error: 'Action is disabled',

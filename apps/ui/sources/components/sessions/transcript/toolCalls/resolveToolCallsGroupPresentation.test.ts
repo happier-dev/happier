@@ -6,6 +6,7 @@ import { ReviewFindingsV2Schema } from '@happier-dev/protocol/messages/structure
 import { resolveInactiveSessionToolCallFailure } from '@/components/tools/shell/permissions/resolveInactiveSessionToolCallFailure';
 import { resolveToolStatusIndicatorKind } from '@/components/tools/shell/presentation/resolveToolStatusIndicatorKind';
 import { deriveTranscriptInteractionFromSession } from '@/utils/sessions/deriveTranscriptInteraction';
+import { OTHER_PERSON_MACHINE_REACH_ERROR_V1, readOwnerAppRefusalV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import type { ToolCall } from '@happier-dev/session-core/messages';
 
 const groupStatus = (params: Parameters<typeof resolveToolCallsGroupSummary>[0]) => resolveToolCallsGroupSummary(params).status;
@@ -160,6 +161,16 @@ describe('hidden tool group presentation', () => {
         expect(shouldShowToolCallsGroupStatusIndicator({ showToolCalls: false, status: 'error' })).toBe(true);
         expect(shouldShowToolCallsGroupStatusIndicator({ showToolCalls: false, status: 'permission_denied' })).toBe(true);
         expect(shouldShowToolCallsGroupStatusIndicator({ showToolCalls: true, status: 'running' })).toBe(true);
+    });
+
+    it('counts an Action refused to another person as refused, whatever its code', () => {
+        const base = createToolCallMessageFixture();
+        const ownerApp = readOwnerAppRefusalV1({ runtimeAccountId: 'owner', actionRequestAttributionV1: { requestRef: 'message',
+            requester: { serverId: 'home', accountId: 'guest' }, persona: { serverId: 'home', sessionId: 'shared' }, origin: null } });
+        const toolMessages = [ownerApp, { ok: false, errorCode: 'machine_reach_denied', error: OTHER_PERSON_MACHINE_REACH_ERROR_V1 }]
+            .map((result, index) => createToolCallMessageFixture({ id: `refused-${index}`, tool: { ...base.tool,
+                name: 'mcp__happier__action_execute', state: 'completed', input: { actionId: 'action.invoke', input: {} }, result } }));
+        expect(resolveToolCallsGroupSummary({ toolMessages })).toMatchObject({ status: 'refused', refused: 2, failed: 0 });
     });
 
     it('summarises a group holding a call whose Action approval was declined as refused, not completed', () => {

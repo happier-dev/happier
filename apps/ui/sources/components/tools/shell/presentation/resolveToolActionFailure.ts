@@ -1,5 +1,6 @@
 import { isExecutionRunSendRefusalMessageV1 } from '@happier-dev/protocol/actions/actionRefusalDiagnostic';
 import { EXECUTION_RUN_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { readOtherPersonRefusalKindV1, type OtherPersonRefusalKindV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { WORKFLOW_OPERATION_PROBLEM_COPY_V1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import type { ToolCall } from '@happier-dev/session-core/messages';
@@ -56,6 +57,15 @@ const SCOPE_CAUSE_KIND: Readonly<Record<ScopeCause, 'outside' | 'unverified'>> =
     caller_identity_mismatch: 'unverified',
     subtree_observation_unavailable: 'unverified',
 };
+
+/** Read by the person who asked, the Session owner and everybody who may look on: each sentence names the owner, never "you". */
+const OTHER_PERSON_REFUSAL_COPY = {
+    account: 'toolView.actionOutcome.cause.ownerAccount',
+    computer: 'toolView.actionOutcome.cause.ownerComputer',
+    commitName: 'toolView.actionOutcome.cause.ownerCommitName',
+    openApp: 'toolView.actionOutcome.cause.ownerOpenApp',
+    runSteps: 'toolView.actionOutcome.cause.ownerRunSteps',
+} as const satisfies Record<OtherPersonRefusalKindV1, string>;
 
 function resolveCauseSummary(cause: string | null): string | null {
     if (cause === null) return null;
@@ -114,6 +124,12 @@ export function resolveToolActionFailure(
     if (keptTitle) return keptTitle;
     // Nobody refused when the host could not learn whether the feature is on.
     const undecided = FeatureDecisionSchema.safeParse(failure.featureDecision).data?.state === 'unknown';
+    // Refused only because somebody else than the Session owner asked. The stored words speak to the Agent, so they stay out.
+    const otherPersonRefusal = readOtherPersonRefusalKindV1(failure.message);
+    if (otherPersonRefusal) {
+        return { outcome: 'refused', code: failure.code, cause: failure.cause, message: null,
+            summary: t(OTHER_PERSON_REFUSAL_COPY[otherPersonRefusal]) };
+    }
     const refused = undecided ? false : failure.outcome === 'refused' || isActionApprovalDeclinedErrorCode(failure.code) || REFUSAL_CODES.has(failure.code) || (failure.cause !== null && REFUSAL_CAUSES.has(failure.cause));
     const featureSummary = failure.code === 'feature_disabled' && failure.featureId === 'workflows'
         ? t(WORKFLOW_OPERATION_PROBLEM_COPY_V1.feature_disabled.key) : null;

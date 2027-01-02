@@ -2,6 +2,7 @@ import * as React from 'react';
 import { afterEach, expect, it } from 'vitest';
 import type { ToolCall } from '@happier-dev/session-core/messages';
 import { ACCOUNT_API_TOKENS_CREATE_ACTION_ID_V1, SESSION_STOP_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACCOUNT_CHANGE_REFUSAL_V1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { resolveActionSurfaceAvailability } from '@happier-dev/protocol/actions/actionSurfaceAvailability';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
@@ -73,6 +74,18 @@ it.each([
     expect(screen.findAllByTestId('tool-details-failure-reason').length).toBeGreaterThan(0);
     expect(screen.findAllByTestId('approvals.unrepresentable-details')).toHaveLength(0);
     expect(screen.findAllByTestId('tool-details-approval-request')).toHaveLength(0);
+    await screen.unmount();
+});
+
+it('gives the person the reason of a refusal for another person, not the words meant for the Agent', async () => {
+    const tool: ToolCall = {
+        name: 'mcp__happier__action_execute', state: 'completed',
+        input: { actionId: 'session.archive', input: { sessionId: 'other' } },
+        createdAt: 1, startedAt: 1, completedAt: 2, description: null, result: ACCOUNT_CHANGE_REFUSAL_V1,
+    };
+    const screen = await renderScreen(<ToolCallDetailsSections tool={tool} />);
+    expect(screen.getTextContent()).toContain(t('toolView.actionOutcome.cause.ownerAccount'));
+    expect(screen.getTextContent()).not.toContain('Ask the Session owner');
     await screen.unmount();
 });
 

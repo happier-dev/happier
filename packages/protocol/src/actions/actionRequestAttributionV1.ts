@@ -178,20 +178,32 @@ export const OTHER_PERSON_MACHINE_REACH_ERROR_V1 = `${OTHER_PERSON_MACHINE_REACH
 /** A guest's Workflow without a Session has no folder of its own on a computer where people have separate users. */
 export const GUEST_WORKFLOW_FILE_SAVE_ERROR_V1 = "A guest's Workflow can't save files from this workspace in an Action step. Ask the computer's owner to save the file.";
 
-const OTHER_PERSON_CAUSES_V1 = new Map<unknown, string>([
-  [OTHER_PERSON_ACCOUNT_ERROR_V1, OTHER_PERSON_ACCOUNT_CAUSE_V1],
-  [OTHER_PERSON_HOSTING_ACCOUNT_ERROR_V1, OTHER_PERSON_HOSTING_ACCOUNT_CAUSE_V1],
-  [OTHER_PERSON_COMMIT_NAME_ERROR_V1, OTHER_PERSON_COMMIT_NAME_CAUSE_V1],
-  [OTHER_PERSON_MACHINE_REACH_ERROR_V1, OTHER_PERSON_MACHINE_REACH_CAUSE_V1],
-  [OTHER_PERSON_OWNER_APP_ERROR_V1, OTHER_PERSON_OWNER_APP_CAUSE_V1],
-  [OTHER_PERSON_RUN_STEPS_ERROR_V1, OTHER_PERSON_RUN_STEPS_CAUSE_V1],
-]);
+/** What another person's work would have used that only the Session owner can ask for. */
+export type OtherPersonRefusalKindV1 = 'account' | 'computer' | 'commitName' | 'openApp' | 'runSteps';
+const OTHER_PERSON_CAUSES_V1: readonly Readonly<{ cause: string; kind: OtherPersonRefusalKindV1 }>[] = [
+  { cause: OTHER_PERSON_ACCOUNT_CAUSE_V1, kind: 'account' },
+  { cause: OTHER_PERSON_HOSTING_ACCOUNT_CAUSE_V1, kind: 'account' },
+  { cause: OTHER_PERSON_COMMIT_NAME_CAUSE_V1, kind: 'commitName' },
+  { cause: OTHER_PERSON_MACHINE_REACH_CAUSE_V1, kind: 'computer' },
+  { cause: OTHER_PERSON_OWNER_APP_CAUSE_V1, kind: 'openApp' },
+  { cause: OTHER_PERSON_RUN_STEPS_CAUSE_V1, kind: 'runSteps' },
+];
+
+/** Every refusal opens with its cause. The advice to the Agent after it has changed, and stored results keep the older one. */
+function findOtherPersonCause(error: unknown) {
+  return typeof error === 'string' ? OTHER_PERSON_CAUSES_V1.find(({ cause }) => error.startsWith(cause)) : undefined;
+}
+
+/** Which of these refusals a stored or live failure is, for a view that says it in its own words. Null: another failure. */
+export function readOtherPersonRefusalKindV1(error: unknown): OtherPersonRefusalKindV1 | null {
+  return findOtherPersonCause(error)?.kind ?? null;
+}
 
 /** The refusal speaks to the Agent; this is what a view shows a person, usually the owner. Null: the failure is another one. */
 export function readOtherPersonRefusalForViewV1(error: unknown): string | null {
   // Already written for the person, and it names what to do next.
   if (error === GUEST_WORKFLOW_FILE_SAVE_ERROR_V1) return GUEST_WORKFLOW_FILE_SAVE_ERROR_V1;
-  const cause = OTHER_PERSON_CAUSES_V1.get(error);
+  const cause = findOtherPersonCause(error)?.cause;
   return cause ? `${cause} The Session owner can start this themselves.` : null;
 }
 

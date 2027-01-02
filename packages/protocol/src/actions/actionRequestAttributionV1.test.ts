@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { deriveActionActorV1, deriveActionRequestActorV1, deriveSessionInputActionRequestAttributionV1, materializeActionRequestAttributionV1 } from './actionRequestAttributionV1.js';
+import { deriveActionActorV1, deriveActionRequestActorV1, deriveSessionInputActionRequestAttributionV1, materializeActionRequestAttributionV1, OTHER_PERSON_MACHINE_REACH_ERROR_V1, readAccountChangeRefusalV1, readCommitNameRefusalV1,
+  readHostingAccountRefusalV1, readOtherPersonRefusalForViewV1, readOtherPersonRefusalKindV1, readOwnerAppRefusalV1, RUN_STEPS_CHANGE_REFUSAL_V1 } from './actionRequestAttributionV1.js';
 import { ExternalActionExecutionAuthorizationV1Schema } from './externalActionApi.js';
 import { ActionActorV1Schema } from './actionActorV1.js';
 import { DEPLOYMENT_DEPLOY_ACTION_ID_V1, DEPLOYMENT_ROLLBACK_ACTION_ID_V1 } from '../deployments/deploymentActionIdsV1.js';
@@ -219,5 +220,33 @@ describe('host request attribution custody', () => {
         v: 1, issuer: 'authenticatedAccount', actorAccountId: 'bot-owner', sessionRelationship: 'owner',
       } })).toThrow();
     expect(derive({ v: 1, issuer: 'authenticatedMachine' })?.requester?.accountId).toBe('bob');
+  });
+});
+
+describe('a refusal because another person asked', () => {
+  const guestTurn = { runtimeAccountId: 'owner', actionRequestAttributionV1: { requestRef: 'message',
+    requester: { serverId: 'home', accountId: 'guest' }, persona: { serverId: 'home', sessionId: 'shared' }, origin: null } };
+
+  it.each([
+    ['account', readAccountChangeRefusalV1(guestTurn)?.error],
+    ['account', readHostingAccountRefusalV1(guestTurn)?.error],
+    ['commitName', readCommitNameRefusalV1(guestTurn)?.error],
+    ['computer', OTHER_PERSON_MACHINE_REACH_ERROR_V1],
+    ['openApp', readOwnerAppRefusalV1(guestTurn)?.error],
+    ['runSteps', RUN_STEPS_CHANGE_REFUSAL_V1.error],
+  ] as const)('tells a view that it is about the %s', (kind, error) => {
+    expect(readOtherPersonRefusalKindV1(error)).toBe(kind);
+    expect(readOtherPersonRefusalForViewV1(error)).toEqual(expect.any(String));
+  });
+
+  it('knows a refusal stored before the advice to the Agent got longer', () => {
+    // As stored on 24 December 2026.
+    const stored = 'This reaches something that belongs to the Session owner\u2019s Account, such as their other Sessions, settings, sign-ins, lists from services they connected, sharing, Teams or Machines, so it runs only when the Session owner asks for it. Ask the Session owner to send this request. An ordinary message in the Session is enough.';
+    expect(readOtherPersonRefusalKindV1(stored)).toBe('account');
+    expect(readOtherPersonRefusalForViewV1(stored)).not.toContain('Ask the Session owner');
+  });
+
+  it.each([null, undefined, '', 'permission_denied', 'Ask the Session owner to send this request.'])('leaves another failure alone (%j)', error => {
+    expect(readOtherPersonRefusalKindV1(error)).toBeNull();
   });
 });
