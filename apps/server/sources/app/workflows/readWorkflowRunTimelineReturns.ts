@@ -1,4 +1,4 @@
-import { workflowRunWorkerUpdateLocalIdPartsV1 } from '@happier-dev/protocol/workflows/composeWorkflowRunWorkerUpdateV1';
+import { workflowRunWorkerUpdateLocalIdPartsV1 } from '@happier-dev/protocol/workflows/workflowIdsV1';
 import { HISTORICAL_IMPORT_TRANSCRIPT_OBSERVATION_PROVENANCE } from '@/app/session/sessionTranscriptWrite';
 import { resolveDbSqlDialect } from '@/config/databaseProvider';
 import { SCOPED_WORKFLOW_ORIGIN_REPORT_PROVENANCE } from './scopedWorkflowOriginReport';

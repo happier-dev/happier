@@ -26,6 +26,11 @@ export const WorkflowRunSeedAddressV1Schema = lazyZodSchema(() => z.strictObject
   sourceAttemptId: WorkflowInvocationRecordIdSchema,
 }));
 
+/** The committed Session card is addressed by the same parts as the delivery offer. */
+export function workflowRunWorkerUpdateLocalIdPartsV1<RunId, Revision>(runId: RunId, revision: Revision) {
+  return ['workflow-run:', runId, ':', revision] as const;
+}
+
 /** Lookup addresses only: the publication owner reopens these under the admitted requester. */
 export const WorkflowAcceptedInvocationAddressV1Schema = z.strictObject({
   runId: WorkflowRunIdV1Schema,

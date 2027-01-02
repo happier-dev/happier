@@ -4,11 +4,6 @@ import { projectWorkflowFinalResultDeliverableTextV1, projectWorkflowFinalResult
 import { EXECUTION_RUN_COMPLETION_SUMMARY_MAX_LENGTH } from '../execution/runs/completionInputV1.js';
 import type { WorkflowRunFollowEventV1 } from '../sessions/follow/sessionFollowInputV1.js';
 
-/** The committed Session card is addressed by the same parts as the delivery offer. */
-export function workflowRunWorkerUpdateLocalIdPartsV1<RunId, Revision>(runId: RunId, revision: Revision) {
-  return ['workflow-run:', runId, ':', revision] as const;
-}
-
 /** One projection of the current retained revision; hints and admission use the same source facts. */
 export function resolveWorkflowRunFollowEventV1(run: Pick<WorkflowRunSummaryV1, 'state' | 'attentionRequired'>): WorkflowRunFollowEventV1 | null {
   if (run.state === 'succeeded') return { kind: 'finished' };
