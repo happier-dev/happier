@@ -97,7 +97,7 @@ if (seats) {
           count: number.format(paid), price: usd(SEAT_MINOR),
           guests: number.format(paid * GUESTS_PER_SEAT),
         })
-      : substitute(copy.freeSeats, { count: number.format(FREE_SEATS) });
+      : substitute(copy.freeSeats, { count: number.format(FREE_SEATS), price: usd(people * SEAT_MINOR) });
     $('[data-seat-less]').disabled = people <= 1; $('[data-seat-more]').disabled = people >= 12;
     prevPeople = people;
   }

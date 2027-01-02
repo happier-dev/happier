@@ -70,6 +70,9 @@ it('shows a complete seat estimate when stepping from Team Free to paid', async 
   fewer.click();
   fewer.click();
   expect(bill.textContent).toBe(formatter.format(0));
+  // The same people cost their seats once the Team pays or outgrows Team Free with a guest.
+  expect(note.textContent).toContain(`${formatter.format(freeMaxMembers * seatPriceMinor / 100)} as a paid Team`);
+  expect(note.textContent).not.toMatch(/\{\w+\}/);
   more.click();
 
   expect(bill.textContent).toBe(formatter.format(paidSeats * seatPriceMinor / 100));

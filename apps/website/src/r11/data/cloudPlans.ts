@@ -218,7 +218,7 @@ export interface CloudPlanColumn {
   managedServers: number;
   /** Whether the website can advertise included voice minutes for this plan. */
   voiceIncluded: boolean;
-  /** Facts that are per member on a Team. */
+  /** Whether each paid seat adds its allowances to the Team. */
   perMember: boolean;
 }
 
@@ -318,6 +318,7 @@ const formatFacts = (analytics: CloudAnalyticsAllowances, copy: typeof PLANS_COP
   /** A hosted allowance: the number a plan runs for you, or "Self-host" where it runs none. */
   const hosted = (value: number | null | undefined): PlanFactValue => (planFactAllowance(value) > 0 ? { value: count(value!) } : selfHost);
   const perMonth = (value: number | null | undefined): PlanFactValue => (planFactAllowance(value) > 0 ? { value: substitute(copy.perMonth, { count: count(value!) }) } : selfHost);
+  /** The limits every paid seat adds to one pool (`pooled_per_seat` on the Home, and Cloud's machines). */
   const perMember = (c: CloudPlanColumn, fact: PlanFactValue): PlanFactValue => (c.perMember ? { ...fact, sub: copy.perMember } : fact);
 
   /**
@@ -327,7 +328,7 @@ const formatFacts = (analytics: CloudAnalyticsAllowances, copy: typeof PLANS_COP
    */
   return {
     history: { label: copy.sessionHistory, sub: copy.afterLastActivity, value: (c) => ({ value: history(c.limits.sessionRetentionDays) }) },
-    files: { label: copy.files, value: (c) => ({ value: files(c.limits.artifactStorageBytes) }) },
+    files: { label: copy.files, value: (c) => perMember(c, { value: files(c.limits.artifactStorageBytes) }) },
     pins: { label: copy.pins, value: (c) => ({ value: c.limits.pinnedSessions === null ? copy.noLimit : count(c.limits.pinnedSessions) }) },
     servers: {
       label: copy.managedServers,
@@ -366,7 +367,7 @@ const formatFacts = (analytics: CloudAnalyticsAllowances, copy: typeof PLANS_COP
     alwaysOnEvents: { label: copy.alwaysOnEvents, value: (c) => perMember(c, perMonth(c.limits.hostedIngressEventsPerMonth)) },
     monitors: { label: copy.serverMonitors, value: (c) => hosted(c.limits.includedServerMonitors) },
     voiceSessions: { label: copy.voiceAtOnce, value: (c) => c.voiceIncluded ? hosted(c.limits.voiceConcurrentSessions) : selfHost },
-    automationRuns: { label: copy.automationRunsAtOnce, value: (c) => hosted(c.limits.automationConcurrentRuns) },
+    automationRuns: { label: copy.automationRunsAtOnce, value: (c) => perMember(c, hosted(c.limits.automationConcurrentRuns)) },
     analytics: {
       label: copy.hostedProductAnalytics,
       value: (c) => {

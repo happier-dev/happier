@@ -85,6 +85,15 @@ describe('/plans reads the Happier Cloud catalog', () => {
     expect(price('team')).toBe(dollars(CATALOG.team.seatPriceMinor));
   });
 
+  it('says that what a paid seat adds is shared by the Team', () => {
+    const doc = page();
+    const sub = (plan: string, fact: string) => doc.querySelector(`[data-plan-col="${plan}"] [data-fact="${fact}"] small`)?.textContent;
+    for (const fact of ['files', 'machines', 'agents', 'alwaysOnEvents', 'automationRuns']) {
+      expect(sub('team', fact), fact).toBe(PLANS_COPY.perMember);
+      expect(sub('pro', fact), fact).toBeUndefined();
+    }
+  });
+
   it('gives the Team copy and the seat calculator the same catalog seat price and free members', () => {
     const doc = page();
     const seats = doc.querySelector<HTMLElement>('[data-seats]')!;

@@ -121,7 +121,7 @@ export default {
       type: 'custom',
       id: 'social-approval',
       title: 'One piece of news.<br>Eight ways to say&nbsp;it.',
-      lede: 'An agent reads your release and the rules of every network, and writes a post for each. You see all of them, change a word, and nothing goes out before you&nbsp;approve.',
+      lede: 'An agent reads your release and the rules of every network, and writes a post for each. You see all of them, change a word, and by default nothing goes out before you&nbsp;approve.',
       html: boards.html + facts([
         ['Exactly what goes out', 'You approve the account, the text, the images and their alt text. The agent looks up character limits, media rules and thread support before it writes.'],
         ['Made in Design', 'Make the image in Happier Design and press Send to Social. A new post opens with the image and its alt text.'],
@@ -183,7 +183,7 @@ export default {
           specs: [
             ['On a Machine', 'Local history with import and export; a deploy while it is offline is crawled when it is back'],
             ['On Happier Cloud', 'Home’s encrypted Growth store, with the remaining allowance and partial results shown'],
-            ['A Home you run yourself', 'Scheduled Search Console sync needs a private Broker'],
+            ['A Home you run yourself', 'Daily Search Console sync uses a sign-in you allow Home to read, or a private Broker'],
           ],
           pic: overview.PLACES,
           cap: 'Moving a site takes its history along.',
@@ -203,7 +203,7 @@ export default {
         {
           title: 'Accounts you connect',
           claim: 'Agents never see a key.',
-          body: 'Connect Bluesky with an app password, or X and LinkedIn with your own developer app. The sign-ins stay in Connected Accounts, and an agent only gets to propose a post.',
+          body: 'Connect Bluesky with an app password, or X and LinkedIn with your own developer app. The sign-ins stay in Connected Accounts, and an agent asks you before it posts, unless you allow it.',
           specs: [
             ['Networks', 'Bluesky, X, LinkedIn, Instagram, Facebook Pages, Threads, Mastodon and Dev.to'],
             ['Search', 'Google Search Console and Bing Webmaster; DataForSEO if you want volume and backlinks'],
@@ -218,7 +218,7 @@ export default {
           specs: [
             ['From a Machine', 'It has to be awake at the hour, or the post is shown as missed'],
             ['From Home', 'Runs the approved schedule while every machine is offline'],
-            ['Take it back', 'Delete the Home credential in Saved Secrets'],
+            ['Take it back', 'Cancel the scheduled post, and delete its Home credential in Saved Secrets if it has one'],
           ],
           code: { title: 'Growth from the command line', copy: 'happier actions search social', html: `<span class="c-dim"># Find the Actions: list, draft, schedule, cancel, reply</span>
 <span class="c-sun">$</span> happier actions search social
@@ -226,8 +226,8 @@ export default {
 <span class="c-dim"># Crawls, Search Console and keyword lists</span>
 <span class="c-sun">$</span> happier actions search seo
 
-<span class="c-dim"># Agents use the same Actions, and posting asks you first.</span>` },
-          cap: 'The same Actions in the app, the CLI and your agents.',
+<span class="c-dim"># Agents use the same Actions, and posting asks you first unless you allow it.</span>` },
+          cap: 'The same Actions in the app, the CLI and your agents. Posts through a private Broker need your press in the app.',
         },
       ],
     },
@@ -238,7 +238,7 @@ export default {
       items: [
         [
           'Where is my SEO crawl and Search Console history stored?',
-          'Machine-placed sites keep history in local SQLite on the chosen machine with import and export. Cloud-placed sites keep hosted crawl and consented Search Console history in Home’s encrypted Growth store, preserving history through moves so deploy-triggered crawls and Search Console sync keep running while your machines are offline, with remaining allowance and partial results shown clearly. On a Home you run yourself, private consent for scheduled Search Console sync needs a private Broker.',
+          'Machine-placed sites keep history in local SQLite on the chosen machine with import and export. Cloud-placed sites keep hosted crawl and consented Search Console history in Home’s encrypted Growth store, preserving history through moves so deploy-triggered crawls and Search Console sync keep running while your machines are offline, with remaining allowance and partial results shown clearly. On a Home you run yourself, daily Search Console sync uses a sign-in you allow Home to read, or a private Broker.',
         ],
         [
           'Which social platforms are supported and what credentials do they need?',
