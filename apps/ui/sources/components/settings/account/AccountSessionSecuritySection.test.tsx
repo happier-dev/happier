@@ -14,6 +14,7 @@ import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/
 import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { AppPresentationPlatformProvider } from '@/components/ui/presentation/AppPresentationPlatformProvider';
+import { createAccountEncryptionCurrentnessFixtureForCredentials } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { AccountSessionsSignOutEverywhereServerOutputV1Schema, ACCOUNT_SESSIONS_SIGN_OUT_EVERYWHERE_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/accountSessions';
 import { installSettingsViewCommonModuleMocks } from '../settingsViewTestHelpers';
 import { act } from 'react-test-renderer';
@@ -84,6 +85,22 @@ describe('Account session Security confirmation', () => {
         await act(async () => lifecycle.dismissSection?.());
         await vi.waitFor(() => expect(screen.findAllByTestId('web-modal-confirm')).toHaveLength(0));
         expect(homes.requestsFor(ACCOUNT_SESSIONS_SIGN_OUT_EVERYWHERE_HTTP_PATH_V1)).toHaveLength(0);
+    });
+
+    it('asks the person to have saved the recovery key this device removes', async () => {
+        const credentials = { token: account.credentials.token, secret: 'A'.repeat(43) };
+        await account.dispose();
+        homes.answer(homeId, '/v1/account/encryption/currentness', { body: createAccountEncryptionCurrentnessFixtureForCredentials(credentials) });
+        account = await restoreServerAccountForTest({ serverUrl: 'https://sign-out-home.example.test', accountId: 'account-a', request: homes.request, credentials });
+        storage.getState().activateProfileScope({ serverId: getActiveServerSnapshot().serverId, accountId: 'account-a' });
+        const screen = await openConfirmation();
+        expect(screen.getTextContent()).toContain('settingsAccount.deviceSignIns.logoutRemovesRecoveryKey');
+    });
+
+    it('names no key when this device holds none', async () => {
+        const screen = await openConfirmation();
+        expect(screen.findByTestId('web-modal-confirm')).not.toBeNull();
+        expect(screen.getTextContent()).not.toContain('settingsAccount.deviceSignIns.logoutRemoves');
     });
 
     it('keeps this device signed in when the person cancels after selecting API-token revocation', async () => {

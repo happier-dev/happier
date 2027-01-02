@@ -5,6 +5,8 @@ import { AccountSessionsSignOutEverywhereActionOutputV1Schema } from '@happier-d
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 
 import { useAuth } from '@/auth/context/AuthContext';
+import type { AuthCredentials } from '@/auth/storage/tokenStorage';
+import { describeRemovedAccountKey, readRemovedAccountKey } from '@/components/account/removedAccountKey';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { SectionButtonRow } from '@/components/ui/lists/SectionButtonRow';
 import { SettingAnchor, SettingRow } from '@/components/settings/shell/SettingRow';
@@ -32,14 +34,16 @@ import { getLinkedProvider, type Profile } from '@/sync/domains/profiles/profile
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { resolveHomeClientCertificateControlNative } from '@/sync/runtime/homeClientCertificates/runtime';
 
-export function confirmAccountSignOutEverywhere(signal?: AbortSignal, options?: Readonly<{ certificateLinked?: boolean }>) {
+export function confirmAccountSignOutEverywhere(signal?: AbortSignal, options?: Readonly<{ certificateLinked?: boolean; credentials?: AuthCredentials | null }>) {
     // A device that still holds a valid certificate can sign in again (Plan 2 U3 Lifecycle, lab as3 `out`).
     const body = options?.certificateLinked
         ? `${t('settingsApiTokens.signOutEverywhere.body')} ${t('settingsAccount.signOutEverywhereCertificate')}`
         : t('settingsApiTokens.signOutEverywhere.body');
+    // No other device stays signed in to approve this one, so only the saved recovery key opens encrypted content again.
+    const keyLoss = readRemovedAccountKey([options?.credentials ?? null]) ? describeRemovedAccountKey('recovery') : null;
     return Modal.confirm(
         t('settingsApiTokens.signOutEverywhere.title'),
-        body,
+        [body, keyLoss].filter(Boolean).join('\n\n'),
         {
             cancelText: t('common.cancel'),
             confirmText: t('settingsApiTokens.signOutEverywhere.confirm'),
@@ -110,7 +114,7 @@ export const AccountSignOutEverywhereButton = React.memo(function AccountSignOut
         try {
             let revokeApiTokens = false;
             const target = await confirmForCapturedAccount({ captureDestructiveTarget: () => lifetime }, async () => {
-                const decision = await confirmAccountSignOutEverywhere(signal, { certificateLinked });
+                const decision = await confirmAccountSignOutEverywhere(signal, { certificateLinked, credentials: auth.credentials });
                 revokeApiTokens = decision.checked;
                 return decision.confirmed;
             });
