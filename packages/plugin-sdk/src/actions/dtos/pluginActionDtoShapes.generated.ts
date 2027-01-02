@@ -47029,6 +47029,12 @@ export type ActionDtoShape_ac2893d9d8eebbf1 = [
 export type ActionDtoShape_ac42647c515009b9 = [
     Record<string, ActionDtoShape_0266ca5fbbbde0cb> | undefined
 ][0];
+export type ActionDtoShape_ac490c3d84943c77 = [
+    {
+        sessionId: string;
+        executionRunId?: string | undefined;
+    }
+][0];
 export type ActionDtoShape_ac4e7179cf5cb79b = [
     undefined | ActionDtoShape_63e045f8142d9af8
 ][0];
