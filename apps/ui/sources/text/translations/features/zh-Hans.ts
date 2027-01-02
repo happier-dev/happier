@@ -17312,6 +17312,7 @@ const zhHans: ReviewWalkthroughTranslations = {
           compare: {
             open: '比较',
             comparedWith: '与更改前比较',
+            unknownVersion: '版本未知',
             title: '更改前的应用',
             line: '会在那里重复相同的步骤，让你看到每一步更改前后的样子。',
             another: '使用其他地址',

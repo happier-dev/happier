@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import { ScrollView, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import type { ReviewTryItStepResultV1, ReviewTryItTargetV1 } from '@happier-dev/protocol/reviews/reviewTryItV1';
@@ -120,7 +121,9 @@ export function TryItCompareCard(props: Readonly<{
   // Where that app stands; which of its pages a step ended on is not recorded.
   const beforeAddress = comparison.link ? URL.parse(comparison.link.baseUrl)?.host ?? null : null;
   const base = comparison.read?.base;
-  const beforeDetail = base && 'revision' in base && base.revision ? formatCodeCommitShortOid(base.revision) : pictures.before.kind === 'without' ? beforeAddress : null;
+  const version = base && 'revision' in base ? base.revision ? formatCodeCommitShortOid(base.revision) : t('reviewWalkthrough.detail.tryIt.compare.unknownVersion') : null;
+  // A picture has the address in its window.
+  const beforeDetail = joinHappierFacts(version, base && 'revision' in base && base.revision || pictures.before.kind !== 'without' ? null : beforeAddress);
   const frame = (side: 'before' | 'after' | null, content: ImageCompareContent) => {
     const words = typeof content !== 'function';
     if (words && phone) return <View style={[styles.stageWords, styles.stageBleed]}>{content}</View>;
@@ -130,7 +133,7 @@ export function TryItCompareCard(props: Readonly<{
   const compare = <ImageCompare key="compare" testID="review-try-it:before-after" filePath={step.title} kind="image" alphaCapable={false} {...(phone ? { opensOn: 'swipe' } : { title: step.title })}
     before={pictures.before} after={pictures.after} beforePreviewInput={pictures.beforeInput} afterPreviewInput={pictures.afterInput}
     frame={frame} sides={{
-      // Its commit where that is known. A picture has the address in its window; without one, this is where it was tried.
+      // Its commit where that is known; an address alone doesn't prove one.
       before: { detail: beforeDetail ? <Text variant="meta" numberOfLines={1} style={styles.detail}>{beforeDetail}</Text> : null,
         action: comparison.settled && comparison.start ? <TryItCompareAgain comparison={comparison} /> : null,
         // Lab `player/cmpbase`: what was there, without a verdict. Only the change is judged.

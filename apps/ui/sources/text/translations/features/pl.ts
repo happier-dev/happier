@@ -17452,6 +17452,7 @@ const pl: ReviewWalkthroughTranslations = {
           compare: {
             open: 'Porównaj',
             comparedWith: 'Porównano ze stanem sprzed zmiany',
+            unknownVersion: 'Nieznana wersja',
             title: 'Aplikacja przed zmianą',
             line: 'Powtarzane są tam te same kroki, więc każdy zobaczysz przed zmianą i po niej.',
             another: 'Użyj innego adresu',

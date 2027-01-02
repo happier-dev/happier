@@ -17462,6 +17462,7 @@ const ru: ReviewWalkthroughTranslations = {
           compare: {
             open: 'Сравнить',
             comparedWith: 'Сравнение с версией до изменения',
+            unknownVersion: 'Версия неизвестна',
             title: 'Приложение до изменения',
             line: 'Там повторяются те же шаги, и каждый виден до и после.',
             another: 'Указать другой адрес',

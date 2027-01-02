@@ -17419,6 +17419,7 @@ const ca: ReviewWalkthroughTranslations = {
           compare: {
             open: 'Compara',
             comparedWith: 'Comparat amb abans',
+            unknownVersion: 'Versió desconeguda',
             title: 'L’aplicació abans del canvi',
             line: 'Allà es repeteixen els mateixos passos, perquè vegis cadascun abans i després.',
             another: 'Fes servir una altra adreça',

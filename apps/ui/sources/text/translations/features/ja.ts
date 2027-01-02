@@ -17372,6 +17372,7 @@ const ja: ReviewWalkthroughTranslations = {
           compare: {
             open: '比較',
             comparedWith: '変更前と比較中',
+            unknownVersion: 'バージョン不明',
             title: '変更前のアプリ',
             line: '同じ手順をそこで繰り返し、各ステップの前後を見比べられるようにします。',
             another: '別のアドレスを使う',

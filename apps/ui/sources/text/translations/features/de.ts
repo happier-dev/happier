@@ -17420,6 +17420,7 @@ const de: ReviewWalkthroughTranslations = {
           compare: {
             open: 'Vergleichen',
             comparedWith: 'Verglichen mit vorher',
+            unknownVersion: 'Unbekannte Version',
             title: 'Die App vor der Änderung',
             line: 'Dort werden dieselben Schritte wiederholt, damit du jeden vorher und nachher siehst.',
             another: 'Andere Adresse verwenden',

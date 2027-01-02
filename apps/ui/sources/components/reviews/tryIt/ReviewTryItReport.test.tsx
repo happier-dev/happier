@@ -1007,7 +1007,8 @@ it.each([['of a typed address', null], ['of a known commit', '4f2a91c07be1d2f3']
     const card = screen.findByTestId('review-try-it:before-after')!.findAll(node => typeof node.type === 'string').flatMap(node => node.children).filter((child): child is string => typeof child === 'string');
     const before = card.slice(card.indexOf(t('hunkReview.imageBefore')), card.indexOf(t('hunkReview.imageAfter')));
     // Its title line, then its window; nothing after that.
-    expect(before.slice(0, revision ? 3 : 2)).toEqual([t('hunkReview.imageBefore'), ...(revision ? ['4f2a91c'] : []), t('reviewWalkthrough.detail.tryIt.compare.another')]);
+    // An address alone never proves which version ran there.
+    expect(before.slice(0, 3)).toEqual([t('hunkReview.imageBefore'), revision ? '4f2a91c' : t('reviewWalkthrough.detail.tryIt.compare.unknownVersion'), t('reviewWalkthrough.detail.tryIt.compare.another')]);
     expect(before).toContain('localhost:5174');
     expect(before.join(' ')).not.toContain('All 1,284 transactions');
     expect(screen.getTextContent()).toContain(t('reviewWalkthrough.detail.tryIt.compare.comparedWith'));

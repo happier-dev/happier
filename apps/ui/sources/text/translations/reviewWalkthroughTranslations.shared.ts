@@ -308,6 +308,7 @@ export type ReviewWalkthroughTranslations = {
           compare: Readonly<{
             open: string;
             comparedWith: string;
+            unknownVersion: string;
             title: string;
             line: string;
             another: string;
@@ -921,6 +922,7 @@ export const en: ReviewWalkthroughTranslations = {
           compare: {
             open: 'Compare',
             comparedWith: 'Compared with before',
+            unknownVersion: 'Unknown version',
             title: 'The app before the change',
             line: 'The same steps are repeated there, so you see each one before and after.',
             another: 'Use another address',

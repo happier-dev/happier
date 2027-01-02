@@ -17318,6 +17318,7 @@ const es: ReviewWalkthroughTranslations = {
           compare: {
             open: 'Comparar',
             comparedWith: 'Comparado con antes',
+            unknownVersion: 'Versión desconocida',
             title: 'La aplicación antes del cambio',
             line: 'Allí se repiten los mismos pasos, para que veas cada uno antes y después.',
             another: 'Usar otra dirección',

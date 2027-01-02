@@ -17333,6 +17333,7 @@ const zhHant: ReviewWalkthroughTranslations = {
           compare: {
             open: '比較',
             comparedWith: '與變更前比較',
+            unknownVersion: '版本未知',
             title: '變更前的應用程式',
             line: '會在那裡重複相同的步驟，讓你看到每一步變更前後的樣子。',
             another: '使用其他位址',
