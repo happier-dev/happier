@@ -22,8 +22,8 @@ export type PluginCollectionSharingActionInputById = {
             limit?: number | undefined;
         };
         limit?: number | undefined;
-        projection?: 'identity' | undefined;
         sharedWithTeamId?: string | undefined;
+        projection?: 'identity' | undefined;
     } & {
         clientId?: string | undefined;
     };
@@ -54,6 +54,7 @@ export type PluginCollectionSharingActionInputById = {
         accessLevel: 'edit' | 'view';
         rowId: string;
         collectionRef: ActionDtoShape_0209542ace379966;
+        preserveHigherAccess?: true | undefined;
     } & {
         clientId?: string | undefined;
     };

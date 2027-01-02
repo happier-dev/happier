@@ -100,9 +100,9 @@ export type LocalDaemonServicesActionInputById = {
             deployerMode: 'chosen' | 'managers' | 'members';
             name: string;
             projectSourceId?: string | undefined;
-            newProject?: ActionDtoShape_bfdfac64cb816d2e;
-            deployerPrincipals?: ActionDtoShape_117dda1690097b36;
             buildMachineId?: string | undefined;
+            deployerPrincipals?: ActionDtoShape_117dda1690097b36;
+            newProject?: ActionDtoShape_bfdfac64cb816d2e;
             managedRetention?: 'keep' | 'until-delete' | undefined;
             controllerMachineId?: string | undefined;
             retainPreviousDeployments?: number | undefined;
@@ -258,6 +258,7 @@ export type LocalDaemonServicesActionResultById = {
         environmentId: string;
         revision: number;
         targetLinkId: string;
+        changed?: false | undefined;
         projectSourceId?: string | undefined;
     } | {
         kind: 'partial';

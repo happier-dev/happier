@@ -2311,8 +2311,6 @@ export type BundledPluginTranslationKey =
     | 'plugins.database.access.viewOnly'
     | 'plugins.database.actions.connections.read-personal-secret'
     | 'plugins.database.actions.connections.save-for-team'
-    | 'plugins.database.actions.connections.share-read-only'
-    | 'plugins.database.actions.connections.unshare'
     | 'plugins.database.actions.queries.connection-placement'
     | 'plugins.database.actions.queries.delete'
     | 'plugins.database.actions.queries.deprecate'
@@ -2473,6 +2471,10 @@ export type BundledPluginTranslationKey =
     | 'plugins.database.connect.footnote'
     | 'plugins.database.connect.footnoteTheirComputer'
     | 'plugins.database.connect.forget'
+    | 'plugins.database.connect.group'
+    | 'plugins.database.connect.groupGuests'
+    | 'plugins.database.connect.groupGuestsUnknown'
+    | 'plugins.database.connect.groupsUnavailable'
     | 'plugins.database.connect.keepSecret'
     | 'plugins.database.connect.machineDescription'
     | 'plugins.database.connect.name'
@@ -2486,6 +2488,10 @@ export type BundledPluginTranslationKey =
     | 'plugins.database.connect.pending'
     | 'plugins.database.connect.provisionReadOnlyBody'
     | 'plugins.database.connect.provisionReadOnlyTitle'
+    | 'plugins.database.connect.readOnlyShareAction'
+    | 'plugins.database.connect.readOnlyShareOnComputer'
+    | 'plugins.database.connect.readOnlyShareReviewBody'
+    | 'plugins.database.connect.readOnlyShareReviewTitle'
     | 'plugins.database.connect.remove'
     | 'plugins.database.connect.removeDetail'
     | 'plugins.database.connect.removedLoginWorks'
@@ -2496,8 +2502,8 @@ export type BundledPluginTranslationKey =
     | 'plugins.database.connect.sectionDescription'
     | 'plugins.database.connect.shareAgain'
     | 'plugins.database.connect.shareComputer'
-    | 'plugins.database.connect.shareReadOnlyBody'
-    | 'plugins.database.connect.shareReadOnlyTitle'
+    | 'plugins.database.connect.shareGroup'
+    | 'plugins.database.connect.shareWithGroup'
     | 'plugins.database.connect.shareWithTeam'
     | 'plugins.database.connect.sharedWith'
     | 'plugins.database.connect.source'
@@ -2507,7 +2513,10 @@ export type BundledPluginTranslationKey =
     | 'plugins.database.connect.sourceOnceDetail'
     | 'plugins.database.connect.sourceServer'
     | 'plugins.database.connect.sourceServerDetail'
-    | 'plugins.database.connect.stopSharingOnComputer'
+    | 'plugins.database.connect.stopSharingAccess'
+    | 'plugins.database.connect.stopSharingAccessOnComputer'
+    | 'plugins.database.connect.stopSharingAccessQuestion'
+    | 'plugins.database.connect.stopSharingAccessReviewBody'
     | 'plugins.database.connect.teamFullLogin'
     | 'plugins.database.connect.teamFullLoginDetail'
     | 'plugins.database.connect.teamGets'
@@ -2517,6 +2526,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.database.connect.teamReadOnlyUnavailable'
     | 'plugins.database.connect.test'
     | 'plugins.database.connect.unshare'
+    | 'plugins.database.connect.wholeTeam'
     | 'plugins.database.connection.unverifiedServer'
     | 'plugins.database.console.affected'
     | 'plugins.database.console.affectedOne'
@@ -3099,7 +3109,6 @@ export type BundledPluginTranslationKey =
     | 'plugins.database.time.minutesAgo'
     | 'plugins.databaseWorkbench.text.aCompletedDatabaseObservationContainsFindingEvidence'
     | 'plugins.databaseWorkbench.text.audience'
-    | 'plugins.databaseWorkbench.text.createAReadOnlyDatabaseLoginAndQuestion'
     | 'plugins.databaseWorkbench.text.database'
     | 'plugins.databaseWorkbench.text.databaseFindingObserved'
     | 'plugins.databaseWorkbench.text.databaseSize'
@@ -3111,11 +3120,8 @@ export type BundledPluginTranslationKey =
     | 'plugins.databaseWorkbench.text.saveThisQueryRevisionQuestion'
     | 'plugins.databaseWorkbench.text.shareTheDatabaseLoginAndItsCurrentQuestion'
     | 'plugins.databaseWorkbench.text.shareThisSavedQueryForViewingQuestion'
-    | 'plugins.databaseWorkbench.text.stopSharingThisConnectionWithTheTeamQuestion'
-    | 'plugins.databaseWorkbench.text.teamMembersLoseTheConnectionAndThe'
     | 'plugins.databaseWorkbench.text.theWorkbenchAccessLevelGovernsWhatYou'
     | 'plugins.databaseWorkbench.text.verifyThisQueryRevisionQuestion'
-    | 'plugins.databaseWorkbench.text.workbenchCreatesANewLoginThatThe'
     | 'plugins.deployRailway.text.cancelTheSelectedRailwayDeployment'
     | 'plugins.deployRailway.text.cancelThisRailwayDeploymentQuestion'
     | 'plugins.deployRailway.text.checkTheSelectedRailwayService'
@@ -15371,8 +15377,6 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.database.access.viewOnly",
   "plugins.database.actions.connections.read-personal-secret",
   "plugins.database.actions.connections.save-for-team",
-  "plugins.database.actions.connections.share-read-only",
-  "plugins.database.actions.connections.unshare",
   "plugins.database.actions.queries.connection-placement",
   "plugins.database.actions.queries.delete",
   "plugins.database.actions.queries.deprecate",
@@ -15533,6 +15537,10 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.database.connect.footnote",
   "plugins.database.connect.footnoteTheirComputer",
   "plugins.database.connect.forget",
+  "plugins.database.connect.group",
+  "plugins.database.connect.groupGuests",
+  "plugins.database.connect.groupGuestsUnknown",
+  "plugins.database.connect.groupsUnavailable",
   "plugins.database.connect.keepSecret",
   "plugins.database.connect.machineDescription",
   "plugins.database.connect.name",
@@ -15546,6 +15554,10 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.database.connect.pending",
   "plugins.database.connect.provisionReadOnlyBody",
   "plugins.database.connect.provisionReadOnlyTitle",
+  "plugins.database.connect.readOnlyShareAction",
+  "plugins.database.connect.readOnlyShareOnComputer",
+  "plugins.database.connect.readOnlyShareReviewBody",
+  "plugins.database.connect.readOnlyShareReviewTitle",
   "plugins.database.connect.remove",
   "plugins.database.connect.removeDetail",
   "plugins.database.connect.removedLoginWorks",
@@ -15556,8 +15568,8 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.database.connect.sectionDescription",
   "plugins.database.connect.shareAgain",
   "plugins.database.connect.shareComputer",
-  "plugins.database.connect.shareReadOnlyBody",
-  "plugins.database.connect.shareReadOnlyTitle",
+  "plugins.database.connect.shareGroup",
+  "plugins.database.connect.shareWithGroup",
   "plugins.database.connect.shareWithTeam",
   "plugins.database.connect.sharedWith",
   "plugins.database.connect.source",
@@ -15567,7 +15579,10 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.database.connect.sourceOnceDetail",
   "plugins.database.connect.sourceServer",
   "plugins.database.connect.sourceServerDetail",
-  "plugins.database.connect.stopSharingOnComputer",
+  "plugins.database.connect.stopSharingAccess",
+  "plugins.database.connect.stopSharingAccessOnComputer",
+  "plugins.database.connect.stopSharingAccessQuestion",
+  "plugins.database.connect.stopSharingAccessReviewBody",
   "plugins.database.connect.teamFullLogin",
   "plugins.database.connect.teamFullLoginDetail",
   "plugins.database.connect.teamGets",
@@ -15577,6 +15592,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.database.connect.teamReadOnlyUnavailable",
   "plugins.database.connect.test",
   "plugins.database.connect.unshare",
+  "plugins.database.connect.wholeTeam",
   "plugins.database.connection.unverifiedServer",
   "plugins.database.console.affected",
   "plugins.database.console.affectedOne",
@@ -16159,7 +16175,6 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.database.time.minutesAgo",
   "plugins.databaseWorkbench.text.aCompletedDatabaseObservationContainsFindingEvidence",
   "plugins.databaseWorkbench.text.audience",
-  "plugins.databaseWorkbench.text.createAReadOnlyDatabaseLoginAndQuestion",
   "plugins.databaseWorkbench.text.database",
   "plugins.databaseWorkbench.text.databaseFindingObserved",
   "plugins.databaseWorkbench.text.databaseSize",
@@ -16171,11 +16186,8 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.databaseWorkbench.text.saveThisQueryRevisionQuestion",
   "plugins.databaseWorkbench.text.shareTheDatabaseLoginAndItsCurrentQuestion",
   "plugins.databaseWorkbench.text.shareThisSavedQueryForViewingQuestion",
-  "plugins.databaseWorkbench.text.stopSharingThisConnectionWithTheTeamQuestion",
-  "plugins.databaseWorkbench.text.teamMembersLoseTheConnectionAndThe",
   "plugins.databaseWorkbench.text.theWorkbenchAccessLevelGovernsWhatYou",
   "plugins.databaseWorkbench.text.verifyThisQueryRevisionQuestion",
-  "plugins.databaseWorkbench.text.workbenchCreatesANewLoginThatThe",
   "plugins.deployRailway.text.cancelTheSelectedRailwayDeployment",
   "plugins.deployRailway.text.cancelThisRailwayDeploymentQuestion",
   "plugins.deployRailway.text.checkTheSelectedRailwayService",

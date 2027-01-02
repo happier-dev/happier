@@ -75,16 +75,16 @@ export type ProvidersActionInputById = {
             endpointOverrides?: ActionDtoShape_62ef66ea8ab71b8d;
         };
         deployment?: ActionDtoShape_8a38464082810d9b;
-        gatewayPlacement?: ActionDtoShape_8ca4a38154ecc653;
         roleModels?: Record<string, string> | null | undefined;
+        gatewayPlacement?: ActionDtoShape_8ca4a38154ecc653;
     };
     readonly "providers.connections.create_custom": {
         action: 'createCustom';
         connectionId: string;
         savedSecretId: null | string;
         template: ActionDtoShape_606eac3cdd2b56d4;
-        manualModels?: undefined | ActionDtoShape_171788ee781709df[];
         enable: boolean;
+        manualModels?: undefined | ActionDtoShape_171788ee781709df[];
         machineId?: string | undefined;
     };
     readonly "providers.connections.enable_detected": {
@@ -108,9 +108,9 @@ export type ProvidersActionInputById = {
         connectionId: string;
         deployment?: ActionDtoShape_8a38464082810d9b;
         template?: undefined | ActionDtoShape_606eac3cdd2b56d4;
+        roleModels?: Record<string, string> | null | undefined;
         displayNameMode?: 'automatic' | 'custom' | undefined;
         gatewayPlacement?: ActionDtoShape_8ca4a38154ecc653;
-        roleModels?: Record<string, string> | null | undefined;
         modelSettings?: Record<string, null | ActionDtoShape_f4cd9d89e29ec08e> | undefined;
         machineId?: string | undefined;
     };
@@ -161,8 +161,8 @@ export type ProvidersActionInputById = {
         connectedAccountTarget?: ActionDtoShape_d6cdae8f0954230c;
         application?: ActionDtoShape_60aff03e69a6ecab;
         agentTargetKey: string;
-        connectedServices?: ActionDtoShape_545fef31e0a5b41d;
         nativeSource?: ActionDtoShape_1e52173b2f5af9e7;
+        connectedServices?: ActionDtoShape_545fef31e0a5b41d;
         includeDirectMaterialization?: true | undefined;
         includeTeamCredentialRequestPolicySupport?: true | undefined;
         providerConnection?: ActionDtoShape_fb2da1a22384e4c3;

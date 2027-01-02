@@ -145,14 +145,14 @@ export type DiscoveryActionResultById = {
         composerOptionsInput?: undefined | {
             permissionMode?: string | undefined;
             permissionModeUpdatedAt?: number | undefined;
+            sessionModelsV1?: ActionDtoShape_75ad042638f7b271;
+            acpSessionModelsV1?: ActionDtoShape_75ad042638f7b271;
             modelSelectionIntentV1?: undefined | {
                 v: 1;
                 updatedAt: number;
                 selection: ActionDtoShape_23f3051d333a9a60;
             };
             modelSelectionIntentV2?: undefined | ActionDtoShape_8d25d810b0ed23e1;
-            acpSessionModelsV1?: ActionDtoShape_75ad042638f7b271;
-            sessionModelsV1?: ActionDtoShape_75ad042638f7b271;
             acpConfigOptionsV1?: ActionDtoShape_69beecacaba4a1ce;
             sessionConfigOptionsV1?: ActionDtoShape_69beecacaba4a1ce;
             modelOverrideV1?: undefined | {
