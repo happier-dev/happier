@@ -12,6 +12,8 @@ import {
 import { findActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { asksDespiteTypedCommandV1 } from '@happier-dev/protocol/actions/typedCommandActionIds';
 import { type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import type { ApprovalRequestDecideInputSchema } from '@happier-dev/protocol/actions/specs/approvals';
+import type { z } from 'zod';
 import { isRecord } from '@happier-dev/protocol/common/records';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
@@ -34,6 +36,14 @@ type VoiceReadoutEntry = Readonly<{ lookup?: true; shownApprovalRequest?: ShownA
 type VoiceReadout = Readonly<{ turn: number; entry: VoiceReadoutEntry }>;
 export type VoiceReadoutSnapshot = ReadonlyMap<string, VoiceReadoutEntry>;
 type VoiceSendRecipientQuestion = Readonly<{ personTurnSeq: number; sessionTitle?: string }>;
+
+export type SpokenApprovalDecisionResult = Promise<ActionExecuteResult & VoiceApprovalAsk>;
+type SpokenApprovalDecisionChoice = z.infer<typeof ApprovalRequestDecideInputSchema>['decision'];
+type SpokenApprovalDecision = Readonly<{
+  key: string;
+  decision: SpokenApprovalDecisionChoice;
+  result: SpokenApprovalDecisionResult;
+}>;
 
 export type VoiceSpokenDecisionLedger = Readonly<{
   /** Host-only: advances only when a new person utterance/text turn enters this conversation. */
@@ -69,6 +79,12 @@ export type VoiceSpokenDecisionLedger = Readonly<{
   canAnswerOnlyQuestionJustHeard(requestKey: string, personTurnSeq: number): boolean;
   canDecide(requestKey: string, turnOrigin: VoiceSpokenTurnOrigin | undefined, personTurnSeq: number | undefined): boolean;
   consumeDecision(requestKey: string, turnOrigin: VoiceSpokenTurnOrigin | undefined, personTurnSeq: number | undefined): boolean;
+  /** Shares the admitted decision with another caller for the same question and person turn. */
+  takeApprovalDecision(requestKey: string, turnOrigin: VoiceSpokenTurnOrigin | undefined, personTurnSeq: number | undefined,
+    decision: SpokenApprovalDecisionChoice, run: () => SpokenApprovalDecisionResult):
+    | Readonly<{ kind: 'new' | 'repeat'; result: SpokenApprovalDecisionResult }>
+    | Readonly<{ kind: 'conflict' }>
+    | null;
 }>;
 
 export function createVoiceSpokenDecisionLedger(): VoiceSpokenDecisionLedger {
@@ -82,7 +98,7 @@ export function createVoiceSpokenDecisionLedger(): VoiceSpokenDecisionLedger {
   /** From before a newer request: a yes now is for the newer one, until this one is asked again. */
   const superseded = new Map<string, VoiceReadout>();
   const heardToTheEnd = new Set<string>();
-  const consumedTurns = new Set<number>();
+  let consumedTurn: { seq: number; approval?: SpokenApprovalDecision } | undefined;
   /** Requests of the same reply (`together`) stay answerable beside each other. */
   const supersedeReadOut = (together?: VoiceReadoutSnapshot) => {
     for (const [key, request] of presentedAtTurn) {
@@ -131,16 +147,31 @@ export function createVoiceSpokenDecisionLedger(): VoiceSpokenDecisionLedger {
     personTurnSeq: number | undefined,
   ): boolean => {
     if (!requestKey || !isCurrentPersonTurn(turnOrigin, personTurnSeq)) return false;
-    if (consumedTurns.has(personTurnSeq)) return false;
+    if (consumedTurn?.seq === personTurnSeq) return false;
     if (pendingReadout.has(requestKey)) return false;
     const presentedAt = presentedAtTurn.get(requestKey);
     return presentedAt !== undefined && personTurnSeq > presentedAt.turn;
   };
 
-  return Object.freeze({
+  const consumeDecision: VoiceSpokenDecisionLedger['consumeDecision'] = (requestKey, turnOrigin, personTurnSeq) => {
+    if (!canDecide(requestKey, turnOrigin, personTurnSeq)) {
+      // A bare refusal supplies no question. Questions created in Voice can still be asked again.
+      const supersededReadout = superseded.get(requestKey);
+      if (supersededReadout && !supersededReadout.entry.lookup) {
+        superseded.delete(requestKey);
+        pendingReadout.set(requestKey, { ...supersededReadout, turn: currentTurnSeq });
+      }
+      return false;
+    }
+    consumedTurn = { seq: currentTurnSeq };
+    return true;
+  };
+
+  return Object.freeze<VoiceSpokenDecisionLedger>({
     beginPersonTurn() {
       sendRecipientRepair.complete();
       currentTurnSeq += 1;
+      consumedTurn = undefined;
       return currentTurnSeq;
     },
     currentPersonTurnSeq() {
@@ -249,18 +280,17 @@ export function createVoiceSpokenDecisionLedger(): VoiceSpokenDecisionLedger {
       && presentedAtTurn.get(requestKey)?.turn === personTurnSeq - 1
       && canDecide(requestKey, 'person', personTurnSeq),
     canDecide,
-    consumeDecision(requestKey, turnOrigin, personTurnSeq) {
-      if (!canDecide(requestKey, turnOrigin, personTurnSeq)) {
-        // A bare refusal supplies no question. Questions created in Voice can still be asked again.
-        const supersededReadout = superseded.get(requestKey);
-        if (supersededReadout && !supersededReadout.entry.lookup) {
-          superseded.delete(requestKey);
-          pendingReadout.set(requestKey, { ...supersededReadout, turn: currentTurnSeq });
-        }
-        return false;
+    consumeDecision,
+    takeApprovalDecision(requestKey, turnOrigin, personTurnSeq, decision, run) {
+      if (!isCurrentPersonTurn(turnOrigin, personTurnSeq)) return null;
+      const previous = consumedTurn?.approval;
+      if (consumedTurn?.seq === personTurnSeq && previous?.key === requestKey) {
+        return previous.decision === decision ? { kind: 'repeat', result: previous.result } : { kind: 'conflict' };
       }
-      consumedTurns.add(personTurnSeq!);
-      return true;
+      if (!consumeDecision(requestKey, turnOrigin, personTurnSeq)) return null;
+      const result = Promise.resolve().then(run);
+      consumedTurn = { seq: personTurnSeq, approval: { key: requestKey, decision, result } };
+      return { kind: 'new', result };
     },
   });
 }

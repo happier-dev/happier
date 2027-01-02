@@ -252,6 +252,7 @@ async function startCall(privacy: Partial<typeof settingsDefaults.voice.privacy>
     const modelSpeech: string[] = [];
     let speaksExactWords = false;
     let playContinuation = false;
+    let replyContinuations = 0;
     let duringReadBack: { spoken?: () => void; lastWords?: () => void } = {};
     // The voice service says the App's exact words and reports that as it does live.
     const exactWords = createOpenAiHostTextPlayback({
@@ -350,6 +351,7 @@ async function startCall(privacy: Partial<typeof settingsDefaults.voice.privacy>
             submitResults: async (_id, results) => { answer(results); },
             // The provider begins the next reply for the same person turn.
             continueResponse: async (_id, signal, turnOrigin, personTurnSeq, hostText, continueAfterReadout) => {
+                replyContinuations += 1;
                 if (hostText) continuationReadouts.push(hostText);
                 if (hostText && playContinuation) {
                     const { status } = await controller.playAppText(exactWords.play, { text: hostText, signal });
@@ -374,6 +376,7 @@ async function startCall(privacy: Partial<typeof settingsDefaults.voice.privacy>
     let machineSendRequests = 0;
     return {
         serverId, told, continuingReports, readBacks, continuationReadouts, modelSpeech, requests, sentMessages,
+        replyContinuations: () => replyContinuations,
         timeOutReply: () => {
             const receipt = createDeferred<string>();
             onReplyTimeout = localId => receipt.resolve(localId);
@@ -384,6 +387,7 @@ async function startCall(privacy: Partial<typeof settingsDefaults.voice.privacy>
         pauseDecisionRead: (beforeRead: () => Promise<void>) => { beforeDecisionRead = beforeRead; },
         decisionSignal: () => decisionSignal,
         interruptReply: () => controller.stopActiveResponse({ replyOnly: true }),
+        interruptToolResponse: () => controller.stopActiveResponse(),
         stopWork: () => feature.controlSharedWork('stop'),
         async createSettingsRequest(value: number) {
             const result = await executeDefaultActionInCapturedAccount(account, 'approval.request.create', {
@@ -417,17 +421,17 @@ async function startCall(privacy: Partial<typeof settingsDefaults.voice.privacy>
         },
         computerInput,
         /** The person shares their screen, and Voice has a picture of it. */
-        async sharesScreen(access: 'see' | 'use' = 'use') {
+        async sharesScreen(access: 'see' | 'use' = 'use', allowUse = false) {
             if (!feature.available) throw new Error('Expected the installed visual feature');
             const share = await feature.reviewComputerShare({ source: { machineId: MACHINE, target: SCREEN.target, provider: SCREEN.provider }, processingDestination: 'Voice', access },
-                { sourceId: SCREEN.sourceId, signal: new AbortController().signal, accountLifetime: { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) } }).share();
+                { sourceId: SCREEN.sourceId, allowUse, signal: new AbortController().signal, accountLifetime: { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) } }).share();
             if (!('marks' in share)) throw new Error('Expected the shared screen');
             feature.presentComputerCapture(share, { ok: true, result: { ...SCREEN, status: 'captured', captureId: 'picture', frame: { mimeType: 'image/png', base64: 'CQ==' },
                 geometry: { captureWidth: 1, captureHeight: 1, nativeWidth: 1, nativeHeight: 1, scaleX: 1, scaleY: 1, originX: 0, originY: 0, crop: { x: 0, y: 0, width: 1, height: 1 } } } });
             deliver({ type: 'input_transcript_finished' });
             await new Promise(resolve => setTimeout(resolve, 0));
             await admitVoiceVisualTurn(ledger, ledger.currentPersonTurnSeq(), scope);
-            return { inputResult: () => feature.readComputerControlResult(share), stop: () => feature.controlSharedWork('stop') };
+            return { access: () => feature.readComputerShare()?.access, inputResult: () => feature.readComputerControlResult(share), stop: () => feature.controlSharedWork('stop') };
         },
         saved: () => version - 1,
         /** The Home takes its time with a save. */
@@ -438,6 +442,15 @@ async function startCall(privacy: Partial<typeof settingsDefaults.voice.privacy>
         /** The person starts to talk while the exact words are heard. */
         talkOver: () => { exactWords.observe({ type: 'input_audio_buffer.speech_started' }); },
         personSpeaks: () => { deliver({ type: 'input_transcript_finished' }); },
+        beginSpokenAnswer(text: string) {
+            const turn = ++spoken;
+            const itemId = `answer-${turn}`;
+            deliver({ type: 'input_audio_committed', itemId });
+            const events = protocol.decodeControl({ type: 'conversation.item.input_audio_transcription.completed', item_id: itemId,
+                event_id: `transcription-${turn}`, transcript: text });
+            for (const event of events) if (event.type !== 'transcript') deliver(event);
+            return () => { for (const event of events) if (event.type === 'transcript') deliver(event); };
+        },
         speaksAnswer(text: string) {
             const itemId = `answer-${++spoken}`;
             deliver({ type: 'input_audio_committed', itemId });
@@ -467,13 +480,15 @@ async function startCall(privacy: Partial<typeof settingsDefaults.voice.privacy>
             }, { signal }).finally(() => { bindings.unbind(conversationSessionId); });
         },
         /** The reply in which the model calls this tool, after a first word if it says one. The next reply says what came back. */
-        async calls(toolName: string, args: Record<string, unknown>, { word = false, playingReply }: { word?: boolean; playingReply?: string } = {}): Promise<Record<string, any>> { // Untyped tool-result JSON.
+        async calls(toolName: string, args: Record<string, unknown>, {
+            word = false, playingReply, continuation = true,
+        }: { word?: boolean; playingReply?: string; continuation?: boolean } = {}): Promise<Record<string, any>> { // Untyped tool-result JSON.
             const answered = new Promise<readonly VoiceRealtimeToolResultV1[]>(resolve => { answer = resolve; });
             const goesOn = new Promise<void>(resolve => { continued = resolve; });
             const responseId = issueTool(toolName, args, word, playingReply);
             const [result] = await answered;
             if (!playingReply) deliver({ type: 'response_finished', responseId });
-            await goesOn;
+            if (continuation) await goesOn;
             return result!;
         },
         async callsTogether(...tools: ReadonlyArray<readonly [string, Record<string, VoiceRealtimeJsonValue>]>) {
@@ -538,6 +553,8 @@ describe('What Voice asks aloud before it does something', () => {
     const showCard = () => { hideCard = registerVoiceGlancePresentation(() => {}); };
     const says = (artifactId: string, decision: 'approve' | 'reject' | 'cancel' = 'approve') =>
         call.calls('action_execute', { actionId: 'approval.request.decide', input: { artifactId, decision } });
+    const decidesHostedApproval = (artifactId: string, decision: 'approve' | 'reject' = 'approve', continuation = true) =>
+        call.calls('approval_request_decide', { artifactId, decision }, { continuation });
     beforeEach(async () => { await home.reset(); });
     afterEach(async () => {
         await call.end();
@@ -564,6 +581,34 @@ describe('What Voice asks aloud before it does something', () => {
         expect(call.waiting()).toEqual([]);
         expect(call.readBacks).toEqual([]);
         expect(screen.inputResult()).toBeNull();
+        expect(call.computerInput).not.toHaveBeenCalled();
+    });
+
+    it.each([
+        { words: 'Yes.', decision: 'approve', status: 'executed', access: 'use' },
+        { words: 'No.', decision: 'reject', status: 'rejected', access: 'see' },
+    ] as const)('continues the Hosted share-use reply after the App takes $words first', async ({ words, decision, status, access }) => {
+        call = await startCall({}, null, { asksFirst: 'computer.input' });
+        const screen = await call.sharesScreen('see', true);
+        const asked = await call.calls('action_execute', { actionId: 'computer.input', input: {
+            captureId: 'picture', operation: { kind: 'click', x: 0, y: 0 },
+        } });
+        expect(asked).toMatchObject({ status: 'success', output: { result: { kind: 'approval_request_created' } } });
+        const { artifactId } = asked.output.result;
+        expect(call.waiting()).toMatchObject([{ artifactId }]);
+        await call.reads({ text: asked.summary });
+        const beforeDecision = call.replyContinuations();
+
+        call.speaksAnswer(words);
+        await vi.waitFor(() => {
+            expect(call.waiting()).toEqual([]);
+            expect(screen.access()).toBe(access);
+        });
+        expect(await decidesHostedApproval(artifactId, decision, false)).toMatchObject({
+            status: 'success', output: { artifactId, status },
+        });
+        await vi.waitFor(() => expect(call.replyContinuations()).toBe(beforeDecision + 1));
+        expect(call.told).toEqual([]);
         expect(call.computerInput).not.toHaveBeenCalled();
     });
 
@@ -1613,6 +1658,111 @@ describe('What Voice asks aloud before it does something', () => {
         } finally { account.dispose(); }
     });
 
+    it.each(['transcript', 'tool'] as const)('reports one Hosted approval outcome when the %s arrives first', async first => {
+        await begin({}, SESSION, { boundSession: true });
+        const message = 'Ask about the mango.';
+        const asked = await call.calls('sendSessionMessage', { sessionTitle: null, message, reply: 'none' });
+        expect(asked).toMatchObject({ status: 'success', output: { kind: 'approval_request_created' } });
+        const { artifactId } = asked.output;
+        await call.reads({ text: asked.summary });
+        const beforeDecision = call.continuationReadouts.length;
+
+        const sending = createDeferred<void>();
+        const release = createDeferred<void>();
+        call.pauseSend(() => { sending.resolve(); return release.promise; });
+        const transcript = first === 'tool' ? call.beginSpokenAnswer('Yes.') : () => call.speaksAnswer('Yes.');
+        try {
+            if (first === 'transcript') {
+                transcript();
+                await sending.promise;
+            }
+            const answering = decidesHostedApproval(artifactId);
+            if (first === 'tool') {
+                await Promise.race([sending.promise, answering.then(result => { throw new Error(JSON.stringify(result)); })]);
+                transcript();
+            }
+            // Let the other input reach the App while the Machine has yet to finish the send.
+            await new Promise<void>(resolve => setImmediate(resolve));
+            expect(call.sentMessages).toEqual([]);
+            release.resolve();
+
+            const answer = await answering;
+            expect(answer).toMatchObject({ status: 'success', summary: t('voiceSurface.sessionSendQueued', {}) });
+            publishHomeAccountChange(call.serverId, [artifactId]);
+            await vi.waitFor(() => expect(call.waiting()).toEqual([]));
+            expect(call.requests()).toMatchObject([{ id: artifactId, status: 'executed' }]);
+            expect(call.sentMessages).toEqual([{ sessionId: SESSION, message, reply: 'none' }]);
+            expect([...call.continuationReadouts.slice(beforeDecision), ...call.readBacks, ...call.told]).toEqual([answer.summary]);
+        } finally {
+            release.resolve();
+        }
+    });
+
+    it('returns an already spoken Hosted approval result without starting another reply', async () => {
+        await begin({}, SESSION, { boundSession: true });
+        const asked = await call.calls('sendSessionMessage', { sessionTitle: null, message: 'Ask about the mango.', reply: 'none' });
+        const { artifactId } = asked.output;
+        await call.reads({ text: asked.summary });
+        const beforeDecision = call.replyContinuations();
+
+        call.speaksAnswer('Yes.');
+        await vi.waitFor(() => expect(call.requests()).toMatchObject([{ id: artifactId, status: 'executed' }]));
+        publishHomeAccountChange(call.serverId, [artifactId]);
+        await vi.waitFor(() => expect(call.told).toEqual([expect.stringContaining(t('voiceSurface.sessionSendQueued', {}))]));
+
+        const answer = await decidesHostedApproval(artifactId, 'approve', false);
+        expect(answer).toMatchObject({ status: 'success', summary: t('voiceSurface.sessionSendQueued', {}) });
+        expect(call.sentMessages).toHaveLength(1);
+        expect(call.replyContinuations()).toBe(beforeDecision);
+    });
+
+    it.each(['contrary', 'interrupted'] as const)('leaves the Hosted approval notice with the App for a %s tool response', async (kind) => {
+        await begin({}, SESSION, { boundSession: true });
+        const asked = await call.calls('sendSessionMessage', { sessionTitle: null, message: 'Ask about the mango.', reply: 'none' });
+        const { artifactId } = asked.output;
+        await call.reads({ text: asked.summary });
+        const beforeDecision = call.replyContinuations();
+
+        const sending = createDeferred<void>();
+        const release = createDeferred<void>();
+        call.pauseSend(() => { sending.resolve(); return release.promise; });
+        call.speaksAnswer('Yes.');
+        try {
+            await sending.promise;
+            if (kind === 'contrary') {
+                const answer = await decidesHostedApproval(artifactId, 'reject', false);
+                expect(answer).toMatchObject({ status: 'error', errorCode: 'approval_conflict' });
+            } else {
+                const answering = decidesHostedApproval(artifactId, 'approve', false);
+                await new Promise<void>(resolve => setImmediate(resolve));
+                call.interruptToolResponse();
+                release.resolve();
+                await answering;
+            }
+        } finally {
+            release.resolve();
+        }
+        await vi.waitFor(() => expect(call.requests()).toMatchObject([{ id: artifactId, status: 'executed' }]));
+        publishHomeAccountChange(call.serverId, [artifactId]);
+        await vi.waitFor(() => expect(call.told).toEqual([expect.stringContaining(t('voiceSurface.sessionSendQueued', {}))]));
+        expect(call.sentMessages).toHaveLength(1);
+        expect(call.replyContinuations()).toBe(beforeDecision);
+    });
+
+    it('returns the original Hosted approval refusal when the Machine changes the work', async () => {
+        await begin({ shareSessionSummary: true }, SESSION, { foreignMachine: true });
+        const asked = await call.calls('sendSessionMessage', { sessionTitle: null, message: 'Ask about the mango.', reply: 'none' });
+        const { artifactId } = asked.output;
+        await call.reads({ text: asked.summary });
+        await call.replaceRequestedMessage(artifactId, 'Ask about the avocado instead.');
+        call.speaksAnswer('Yes.');
+
+        const answer = await decidesHostedApproval(artifactId);
+        expect(answer).toMatchObject({ output: { status: 'failed',
+            execution: { ok: false, errorCode: 'approval_stale', effectAttempted: false } } });
+        expect(call.sentMessages).toEqual([]);
+    });
+
     it('reports the queued message once when return release fails after an approved send', async () => {
         await begin({}, SESSION, { boundSession: true });
         call.failReplyReturnRelease();
@@ -1627,6 +1777,37 @@ describe('What Voice asks aloud before it does something', () => {
         call.personSpeaks();
         const beforeDecision = call.continuationReadouts.length;
         const decision = await says(artifactId);
+
+        expect(call.requests()).toMatchObject([{ id: artifactId, status: 'failed',
+            execution: { errorCode: 'session_reply_return_unavailable', details: { admission: { status: 'accepted' } } } }]);
+        expect(decision.summary).toBe(t('voiceSurface.sessionSendQueued', {}));
+        publishHomeAccountChange(call.serverId, [artifactId]);
+        await vi.waitFor(() => expect(call.waiting()).toEqual([]));
+        expect([...call.continuationReadouts.slice(beforeDecision), ...call.readBacks, ...call.told]).toEqual([decision.summary]);
+        expect(call.sentMessages).toEqual([{ sessionId: SESSION, message, reply: 'return', returnToSessionId: SESSION }]);
+    });
+
+    it('shares a failed Hosted approval outcome once when return release fails', async () => {
+        await begin({}, SESSION, { boundSession: true });
+        call.failReplyReturnRelease();
+        const message = 'How is the review going?';
+        const send = { message, reply: 'return' };
+        const openSessionSend = { ...send, sessionTitle: null };
+        const sendSchema = getActionSpec('session.message.send').surfaceBindings!.voice!.inputSchema;
+        const asked = await call.calls('sendSessionMessage', sendSchema.safeParse(openSessionSend).success ? openSessionSend : send);
+        expect(asked.output).toMatchObject({ kind: 'approval_request_created' });
+        const { artifactId } = asked.output;
+        await call.reads({ text: asked.summary });
+        const sending = createDeferred<void>();
+        const release = createDeferred<void>();
+        call.pauseSend(() => { sending.resolve(); return release.promise; });
+        call.speaksAnswer('Yes.');
+        const beforeDecision = call.continuationReadouts.length;
+        await sending.promise;
+        const answering = decidesHostedApproval(artifactId);
+        await new Promise<void>(resolve => setImmediate(resolve));
+        release.resolve();
+        const decision = await answering;
 
         expect(call.requests()).toMatchObject([{ id: artifactId, status: 'failed',
             execution: { errorCode: 'session_reply_return_unavailable', details: { admission: { status: 'accepted' } } } }]);

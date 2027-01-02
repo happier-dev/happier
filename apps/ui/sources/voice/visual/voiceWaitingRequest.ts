@@ -74,7 +74,7 @@ export type VoiceWaitingRequests = Readonly<{
     readAsked(artifactId: unknown): (ActionExecuteResult & VoiceApprovalAsk) | null;
     readShownApprovalRequest(artifactId: unknown): ShownApprovalRequest | undefined;
     /** Voice decided this request itself. How it ended is the answer to that call, so it isn't told again. */
-    decided(artifactId: unknown, answer: Promise<ActionExecuteResult>): void;
+    decided(artifactId: unknown, answer: Promise<ActionExecuteResult>, stopSignal?: AbortSignal): boolean;
     decideLocal(artifactId: string, decision: LocalDecision): Promise<ActionExecuteResult> | undefined;
     /** Takes back one request, or, when the person stops the work, all of them. One that was already approved still ends as it does. Answers whether the one named was taken back. */
     withdraw(artifactId?: string): Promise<ActionExecuteResult | null>;
@@ -102,7 +102,7 @@ export function createVoiceWaitingRequests(host: Readonly<{
         answer: ActionExecuteResult & VoiceApprovalAsk;
         shownApprovalRequest: ShownApprovalRequest | undefined;
         decideLocal?(decision: LocalDecision, spoken: boolean): Promise<ActionExecuteResult>;
-        withdraw(): Promise<ActionExecuteResult>; decided(answer: Promise<ActionExecuteResult>): void;
+        withdraw(): Promise<ActionExecuteResult>; decided(answer: Promise<ActionExecuteResult>, stopSignal?: AbortSignal): boolean;
     }>>();
     let stops = 0;
     // Not `key`: the card draws an entry by spreading it, and React keeps that name for itself.
@@ -119,7 +119,7 @@ export function createVoiceWaitingRequests(host: Readonly<{
         },
         readAsked: artifactId => waiting.get(String(artifactId))?.answer ?? null,
         readShownApprovalRequest: artifactId => waiting.get(String(artifactId))?.shownApprovalRequest,
-        decided(artifactId, answer) { waiting.get(String(artifactId))?.decided(answer); },
+        decided: (artifactId, answer, stopSignal) => waiting.get(String(artifactId))?.decided(answer, stopSignal) ?? false,
         decideLocal: (artifactId, decision) => waiting.get(artifactId)?.decideLocal?.(decision, true),
         async withdraw(artifactId) {
             if (artifactId !== undefined) return await waiting.get(artifactId)?.withdraw() ?? null;
@@ -140,7 +140,7 @@ export function createVoiceWaitingRequests(host: Readonly<{
             let answered = false;
             let settleReply: ReturnType<typeof host.beginSessionReply>;
             let withdrawn: Promise<ActionExecuteResult> | undefined;
-            let decided: Promise<boolean> | undefined;
+            let decided: Readonly<{ answer: Promise<ActionExecuteResult>; isTold(): Promise<boolean> }> | undefined;
             /** Ends the request here: off the card, and nothing left that would take it back. */
             let forget = () => {};
             let stopRetrying = () => {};
@@ -149,8 +149,9 @@ export function createVoiceWaitingRequests(host: Readonly<{
                     const decideLocal = local ? (decision: LocalDecision, spoken: boolean) => {
                         if (!waiting.has(artifactId)) return Promise.resolve({ ok: false, errorCode: 'tool_cancelled', error: 'tool_cancelled' } as const);
                         forget();
-                        decided = Promise.resolve(spoken);
-                        return local.decide(decision);
+                        const answer = local.decide(decision);
+                        decided = { answer, isTold: async () => spoken };
+                        return answer;
                     } : undefined;
                     const withdraw = (): Promise<ActionExecuteResult> => withdrawn ??= takeBack();
                     const takeBack = () => {
@@ -191,10 +192,13 @@ export function createVoiceWaitingRequests(host: Readonly<{
                     const answer = { ok: true, result: { kind: 'approval_request_created', artifactId, actionId }, voiceApprovalGuidance: guidance,
                         ...(spokenQuestion ? { voiceApprovalQuestion: spokenQuestion.full } : {}) } as const;
                     const shownApprovalRequest = spokenQuestion?.request ? { artifactId, request: spokenQuestion.request } : undefined;
-                    waiting.set(artifactId, { actionId, input, target, once, answer, shownApprovalRequest, withdraw, decideLocal, decided(result) {
+                    waiting.set(artifactId, { actionId, input, target, once, answer, shownApprovalRequest, withdraw, decideLocal, decided(answer, stopSignal) {
+                        if (decided?.answer === answer || stopSignal?.aborted) return false;
                         // An approval that still runs ends later, and only then is there something to tell.
-                        decided = result.then(({ ok, ...decision }) => ok && 'result' in decision
-                            && !isVoiceActionApprovalPending(decision.result) && readRecord(decision.result).status !== 'approved', () => false);
+                        const told = answer.then(result => result.ok && !isVoiceActionApprovalPending(result.result)
+                            && readRecord(result.result).status !== 'approved', () => false);
+                        decided = { answer, isTold: async () => await told && !stopSignal?.aborted };
+                        return true;
                     } });
                     const lives = [subject, local ? stopSignal : undefined].filter(life => life !== undefined);
                     for (const life of lives) life.addEventListener('abort', endWith, { once: true });
@@ -222,7 +226,7 @@ export function createVoiceWaitingRequests(host: Readonly<{
                     const outcome = result.ok ? readVoiceActionNestedFailure(actionId, result.result) ?? result : result;
                     const end = { actionId, input, result: outcome, continues: () => outcome.ok && !withdrawn && stops === stopsBefore };
                     if (onEnd) onEnd(end);
-                    else if (!await decided) host.tell(end);
+                    else if (!await decided?.isTold()) host.tell(end);
                 };
                 run({ signal: call.signal, ask, isWanted: () => !withdrawn && !call.signal.aborted,
                     onSessionReplyAwaited: address => {

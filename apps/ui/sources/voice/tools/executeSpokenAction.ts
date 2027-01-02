@@ -13,6 +13,7 @@ import {
   recordVoiceSpokenDecisionRequestsFromResult,
   resolveVoiceSpokenDecisionRequestKey,
   isVoiceShareUseApprovalId,
+  type SpokenApprovalDecisionResult,
   type VoiceApprovalAsk,
   type VoiceApprovalGuidance,
   type VoiceSpokenDecisionLedger,
@@ -153,6 +154,13 @@ async function askOpenRequestAgain(input: unknown): Promise<(ActionExecuteResult
     : feature?.waitingRequests.readAsked(artifactId) ?? null;
 }
 
+type SpokenActionReply = Readonly<{
+  endInReply?: boolean;
+  stopFurtherEffects?: () => void;
+  stopSignal?: AbortSignal;
+  onApprovalDecision?: (disposition: 'new' | 'repeat' | 'conflict', result: SpokenApprovalDecisionResult) => void;
+}>;
+
 /** Consume shared admission facts; the live carrier owns only playback start. */
 export async function executeSpokenAction(
   execute: FrontDoorActionExecute,
@@ -162,7 +170,7 @@ export async function executeSpokenAction(
   turnOrigin?: SpokenActionTurnOrigin,
   playHostText?: VoiceHostTextPlayback,
   decisionTurn?: SpokenActionDecisionTurn,
-  reply?: Readonly<{ endInReply?: boolean; stopFurtherEffects?: () => void; stopSignal?: AbortSignal }>,
+  reply?: SpokenActionReply,
 ): Promise<ActionExecuteResult & VoiceApprovalAsk> {
   // A reply the App opened, such as the greeting or the report of a Session's answer, sends no message and starts no
   // Agent, Workflow or watch by itself: these run without an approval, so Voice asks and the person's next words decide.
@@ -173,6 +181,8 @@ export async function executeSpokenAction(
     return { ok: false, errorCode: 'voice_tool_requires_user_input', error: 'voice_tool_requires_user_input',
       details: { nextStep: 'Nothing was done, because the person did not ask for it now. If it fits what they wanted, ask them, for example "Shall I tell it to run the tests?", and call this again only after they say yes. Otherwise leave it.' } };
   }
+  const run = () => executeAdmittedSpokenAction(execute, actionId, input, context, turnOrigin, playHostText, decisionTurn, reply);
+  const decide = async () => await decideMountedReview(input) ?? run();
   const decisionKey = resolveVoiceSpokenDecisionRequestKey(actionId, input, context.serverId);
   const answeringReadQuestion = actionId === SESSION_USER_ACTION_ANSWER_ACTION_ID_V1
     && Array.isArray(readRecord(input).answers)
@@ -180,12 +190,24 @@ export async function executeSpokenAction(
   if (isVoiceSpokenDecisionAction(actionId, input) || answeringReadQuestion) {
     const waiting = actionId === APPROVAL_REQUEST_DECIDE_ACTION_ID_V1 && turnOrigin === 'person' ? await decideWaitingRequest(input) : null;
     if (waiting) return waiting;
-    if (actionId === APPROVAL_REQUEST_DECIDE_ACTION_ID_V1 && readRecord(input).decision === 'approve'
+    const approvalDecision = actionId === APPROVAL_REQUEST_DECIDE_ACTION_ID_V1 ? readRecord(input).decision : undefined;
+    if (approvalDecision === 'approve'
       && !selectVoiceCanApproveRequests(getStorage().getState().settings)) {
       return { ok: false, errorCode: 'present_user_required', error: 'present_user_required' };
     }
-    const admitted = !!decisionKey && !!decisionTurn?.ledger.consumeDecision(decisionKey, turnOrigin, decisionTurn.personTurnSeq);
-    const saidNo = !!decisionKey && actionId === APPROVAL_REQUEST_DECIDE_ACTION_ID_V1 && turnOrigin === 'person' && isNo(readRecord(input).decision);
+    const isApprovalDecision = approvalDecision === 'approve' || approvalDecision === 'reject' || approvalDecision === 'cancel';
+    const approval = isApprovalDecision && decisionKey && decisionTurn
+      ? decisionTurn.ledger.takeApprovalDecision(decisionKey, turnOrigin, decisionTurn.personTurnSeq, approvalDecision, decide)
+      : null;
+    if (approval) {
+      const result = approval.kind === 'conflict'
+        ? Promise.resolve({ ok: false, errorCode: 'approval_conflict', error: 'approval_conflict' } as const)
+        : approval.result;
+      reply?.onApprovalDecision?.(approval.kind, result);
+      return result;
+    }
+    const admitted = !isApprovalDecision && !!decisionKey && !!decisionTurn?.ledger.consumeDecision(decisionKey, turnOrigin, decisionTurn.personTurnSeq);
+    const saidNo = !!decisionKey && turnOrigin === 'person' && isNo(approvalDecision);
     if (!admitted && !saidNo) {
       const mayAsk = decisionKey && decisionTurn && turnOrigin === 'person';
       const asked = mayAsk && actionId === APPROVAL_REQUEST_DECIDE_ACTION_ID_V1 && !decisionTurn.ledger.needsFetchedApprovalReadout(decisionKey)
@@ -202,11 +224,25 @@ export async function executeSpokenAction(
       const errorCode = mayAsk ? 'spoken_decision_required' : 'present_user_required';
       return { ok: false, errorCode, error: errorCode, ...(nextStep ? { details: { nextStep } } : {}) };
     }
-    if (actionId === APPROVAL_REQUEST_DECIDE_ACTION_ID_V1) {
-      const reviewed = await decideMountedReview(input);
-      if (reviewed) return reviewed;
+    if (saidNo) {
+      const result = decide();
+      reply?.onApprovalDecision?.('new', result);
+      return result;
     }
   }
+  return run();
+}
+
+async function executeAdmittedSpokenAction(
+  execute: FrontDoorActionExecute,
+  actionId: ActionId,
+  input: unknown,
+  context: UiActionExecutorContext,
+  turnOrigin: SpokenActionTurnOrigin | undefined,
+  playHostText: VoiceHostTextPlayback | undefined,
+  decisionTurn: SpokenActionDecisionTurn | undefined,
+  reply: SpokenActionReply | undefined,
+): Promise<ActionExecuteResult & VoiceApprovalAsk> {
   const recordResult = async (result: ActionExecuteResult): Promise<ActionExecuteResult> => {
     if (actionId === VOICE_WATCH_START_ACTION_ID_V1 && result.ok) {
       const body = readRecord(result.result);

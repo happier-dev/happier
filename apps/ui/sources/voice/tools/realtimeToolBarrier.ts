@@ -56,6 +56,7 @@ type RetainedToolResult = Readonly<{
   redactionContext?: unknown;
   fresh?: boolean;
   onApprovalLookupDelivered?: (result: unknown) => void;
+  speech?: 'delegated_reply';
 }>;
 
 type RetainedBarrierResult = Readonly<{
@@ -81,7 +82,7 @@ type RealtimeToolBarrierDeps = Readonly<{
   canSubmitImage?: () => boolean;
   executeCall: (call: VoiceRealtimeToolCallV1, signal: AbortSignal, turnOrigin: SpokenActionTurnOrigin, responseSignal: AbortSignal,
     personTurnSeq?: number, attachImage?: AttachImage, stopSignal?: AbortSignal, stopFurtherEffects?: () => void, endInReply?: boolean, onSessionReplyAwaited?: (target: SessionAddress) => void, deferredReplyStopSignal?: AbortSignal,
-    onApprovalLookupDelivery?: (observe: (result: unknown) => void) => void) => Promise<unknown>;
+    onApprovalLookupDelivery?: (observe: (result: unknown) => void) => void, delegateOutcomeSpeech?: () => void) => Promise<unknown>;
   /** Immutable privacy preferences, compared by value; absent readers retain conservative re-redaction. */
   readRedactionContext?: () => unknown;
   redactResult: (value: unknown, call: VoiceRealtimeToolCallV1) => unknown;
@@ -135,8 +136,8 @@ function readHostText(
   const toldTexts: string[] = [];
   const dispositions = results.map(({ result, redactedFailure }) => readActionReadoutDisposition?.(
     result.status === 'success' ? result.output : redactedFailure));
-  for (const [index, { result, awaitingApproval }] of results.entries()) {
-    if (!result.summary) continue;
+  for (const [index, { result, awaitingApproval, speech }] of results.entries()) {
+    if (!result.summary || speech === 'delegated_reply') continue;
     if (awaitingApproval || (result.status !== 'success' && PERSON_NEEDED_CODES.has(result.errorCode))) {
       return [[...toldTexts, result.summary].join('\n')];
     }
@@ -145,7 +146,7 @@ function readHostText(
       const text = [...toldTexts, result.summary].join('\n');
       if (result.status !== 'success' || !isUnconfirmedVoiceSendResult(result.output)) return [text];
       const hasOtherTerminalResult = results.some((sibling, siblingIndex) => siblingIndex !== index
-        && sibling.result.summary
+        && sibling.speech !== 'delegated_reply' && sibling.result.summary
         && (sibling.awaitingApproval
           || (sibling.result.status !== 'success' && PERSON_NEEDED_CODES.has(sibling.result.errorCode))
           || dispositions[siblingIndex] === 'end'));
@@ -266,14 +267,14 @@ export function createRealtimeToolBarrier(deps: RealtimeToolBarrierDeps) {
       && retained.redactionContext === readRedactionContext()) return retained;
     const result = retained.result;
     if (result.status !== 'success') {
-      return redactFailure(call, result.status, retained.redactedFailure ?? {
+      return { ...redactFailure(call, result.status, retained.redactedFailure ?? {
         ok: false, errorCode: result.errorCode,
         ...(result.errorDetails === undefined ? {} : { details: result.errorDetails }),
-      });
+      }), speech: retained.speech };
     }
     try {
       return { ...projectSuccess(call, result.output), awaitingApproval: retained.awaitingApproval,
-        onApprovalLookupDelivered: retained.onApprovalLookupDelivered };
+        onApprovalLookupDelivered: retained.onApprovalLookupDelivered, speech: retained.speech };
     } catch {
       return terminalResult(call, 'error', 'redaction_failed');
     }
@@ -304,8 +305,8 @@ export function createRealtimeToolBarrier(deps: RealtimeToolBarrierDeps) {
       for (const { result, onApprovalLookupDelivered } of redactedResults) {
         if (result.status === 'success') onApprovalLookupDelivered?.(result.output);
       }
-      const speaksOwnAnswer = redactedResults.map(({ result }, index) => result.status === 'success'
-        && deps.doesToolSpeakItsOwnAnswer?.(result.output, record.calls[index]!) === true);
+      const speaksOwnAnswer = redactedResults.map(({ result, speech }, index) => speech === 'delegated_reply'
+        || (result.status === 'success' && deps.doesToolSpeakItsOwnAnswer?.(result.output, record.calls[index]!) === true));
       const answered = speaksOwnAnswer.length > 0 && speaksOwnAnswer.every(Boolean);
       if (!record.stopSignal?.aborted && !answered) {
         const [hostText, continueAfterReadout] = readHostText(
@@ -364,19 +365,20 @@ export function createRealtimeToolBarrier(deps: RealtimeToolBarrierDeps) {
     responseSignal.addEventListener('abort', abort, { once: true });
     try {
       const executeAndRedact = async (): Promise<RetainedToolResult> => {
+        let speech: RetainedToolResult['speech'];
         try {
           let allowsEffects = true;
           let onApprovalLookupDelivered: RetainedToolResult['onApprovalLookupDelivered'];
           const rawResult = await deps.executeCall(admittedCall, controller.signal, turnOrigin, responseSignal,
             personTurnSeq, attachImage, stopSignal, () => { allowsEffects = false; }, endInReply, onSessionReplyAwaited,
-            deferredReplyStopSignal, observe => { onApprovalLookupDelivered = observe; });
+            deferredReplyStopSignal, observe => { onApprovalLookupDelivered = observe; }, () => { speech = 'delegated_reply'; });
           try {
             if (rawResult !== null && typeof rawResult === 'object' && Reflect.get(rawResult, 'ok') === false) {
               const errorCode: unknown = Reflect.get(rawResult, 'errorCode');
-              return redactFailure(admittedCall, 'error', { ...rawResult,
-                errorCode: typeof errorCode === 'string' && errorCode ? errorCode : 'tool_failed' });
+              return { ...redactFailure(admittedCall, 'error', { ...rawResult,
+                errorCode: typeof errorCode === 'string' && errorCode ? errorCode : 'tool_failed' }), speech };
             }
-            const projected = projectSuccess(admittedCall, rawResult);
+            const projected = { ...projectSuccess(admittedCall, rawResult), speech };
             const result = onApprovalLookupDelivered ? { ...projected, onApprovalLookupDelivered } : projected;
             const settled = isVoiceActionApprovalPending(rawResult) ? { ...result, awaitingApproval: true as const } : result;
             return allowsEffects ? settled : { ...settled, permitsNextEffect: false };
@@ -388,7 +390,7 @@ export function createRealtimeToolBarrier(deps: RealtimeToolBarrierDeps) {
             return terminalResult(call, error.resultStatus, error.safeCode);
           }
           const failure = resolveVoiceToolExecutionFailure(error, effectClass !== 'read_only');
-          return redactFailure(admittedCall, 'error', failure);
+          return { ...redactFailure(admittedCall, 'error', failure), speech };
         }
       };
 

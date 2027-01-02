@@ -103,7 +103,7 @@ export function createRealtimeToolBarrierForVoiceHandlers(deps: VoiceHandlerBarr
       });
     },
     classifyCall: (call) => resolveVoiceToolEffectClass(call.toolName, call.arguments),
-    executeCall: async (call, signal, turnOrigin, _responseSignal, personTurnSeq, attachImage, stopSignal, stopFurtherEffects, endInReply, onSessionReplyAwaited, deferredReplyStopSignal, onApprovalLookupDelivery) => {
+    executeCall: async (call, signal, turnOrigin, _responseSignal, personTurnSeq, attachImage, stopSignal, stopFurtherEffects, endInReply, onSessionReplyAwaited, deferredReplyStopSignal, onApprovalLookupDelivery, delegateOutcomeSpeech) => {
       const handler = deps.handlers[call.toolName];
       if (!handler) throw new RealtimeToolExecutionError('error', 'unsupported_action');
       return parseHandlerResult(await handler(call.arguments, {
@@ -117,6 +117,7 @@ export function createRealtimeToolBarrierForVoiceHandlers(deps: VoiceHandlerBarr
         onSessionReplyAwaited,
         deferredReplyStopSignal,
         onApprovalLookupDelivery,
+        delegateOutcomeSpeech,
         ...(attachImage ? { attachImage } : {}),
       }));
     },

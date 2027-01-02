@@ -119,6 +119,8 @@ export type VoiceToolInvocationContext = Readonly<{
   stopFurtherEffects?: () => void;
   /** No model tool result carries this decision, so the waiting request reports its settlement. */
   reportApprovalSettlement?: true;
+  /** The result is delivered to the model while the existing answer owns speech. */
+  delegateOutcomeSpeech?: () => void;
   /** Registers a host observer for the approval result as disclosed to the model. */
   onApprovalLookupDelivery?: (observe: (result: unknown) => void) => void;
   endInReply?: boolean;
@@ -816,6 +818,7 @@ export function createVoiceToolHandlers(
     const memoryQuery = actionId === 'memory.search' ? asPlainObject(input?.query) : null;
     const actionRequestId = resolveVoiceActionRequestId(ctx);
     const decidesApproval = actionId === APPROVAL_REQUEST_DECIDE_ACTION_ID_V1;
+    const isShareUse = decidesApproval && isVoiceShareUseApprovalId(input?.artifactId);
     const readsApproval = actionId === APPROVAL_REQUEST_GET_ACTION_ID_V1;
     const lookupLedger = ctx?.onApprovalLookupDelivery && isVoiceApprovalLookup(actionId) ? resolveDecisionLedger() : undefined;
     const lookupTurn = lookupLedger?.currentPersonTurnSeq();
@@ -956,7 +959,14 @@ export function createVoiceToolHandlers(
         ...(actionRequestId ? { actionRequestId } : {}),
         ...(signal ? { signal } : {}),
       }, ctx?.turnOrigin, deps.playHostText, { ledger: resolveDecisionLedger(), personTurnSeq: ctx?.personTurnSeq,
-        ...(heldItem ? { reviewOnCard: true } : {}), ...(waitingRequests || ctx?.approvalStaysWithCaller ? {} : { unasked: true }) }, ctx);
+        ...(heldItem ? { reviewOnCard: true } : {}), ...(waitingRequests || ctx?.approvalStaysWithCaller ? {} : { unasked: true }) }, decidesApproval ? {
+        ...ctx,
+        onApprovalDecision(disposition, answer) {
+          if (ctx?.reportApprovalSettlement) return;
+          const tells = disposition !== 'conflict' && waitingRequests?.decided(input?.artifactId, answer, ctx?.stopSignal);
+          if (!isShareUse && !tells && disposition !== 'new') ctx?.delegateOutcomeSpeech?.();
+        },
+      } : ctx);
     const nameTimedOutRecipient = <Result extends ActionExecuteResult>(result: Result): Result => {
       const timeout = result.ok ? undefined : readSessionReplyTimeoutFailureDetailsV1(result);
       const target = timeout?.inputMessageRef?.session ?? actionSessionAddress;
@@ -968,7 +978,6 @@ export function createVoiceToolHandlers(
       if (!heldItem?.success && waitingRequests && decidesApproval
         && (!ctx?.approvalStaysWithCaller || waitingRequests.readAsked(input?.artifactId))) {
         let title: string | null = null;
-        const isShareUse = isVoiceShareUseApprovalId(input?.artifactId);
         if (!isShareUse && (input?.decision === 'reject' || input?.decision === 'cancel')) {
           // A no counts at once, so Voice names what it left and a misheard one is noticed. A decided request no longer holds what it was about.
           const [{ readShortApprovalQuestion }, { resolveDefaultActionInvocationServerId }] = await Promise.all([
@@ -978,9 +987,7 @@ export function createVoiceToolHandlers(
             actionExecuteOptions.resolveServerIdForSessionId);
           if (decidedOn) title = await readShortApprovalQuestion(String(input.artifactId), decidedOn, readVoicePrivacySettings(storage.getState().settings));
         }
-        const answer = invoke();
-        if (!ctx?.reportApprovalSettlement) waitingRequests.decided(input?.artifactId, answer);
-        res = await answer;
+        res = await invoke();
         if (isShareUse && res.ok && !isVoiceActionApprovalPending(res.result)) ctx?.stopFurtherEffects?.();
         if (title && res.ok) res = { ...res, result: { ...asPlainObject(res.result), title } };
       } else if (!heldItem?.success && waitingRequests && actionRequestId && !ctx?.approvalStaysWithCaller) {
