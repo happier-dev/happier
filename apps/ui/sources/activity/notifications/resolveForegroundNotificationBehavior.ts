@@ -5,6 +5,7 @@ import { resolveActivityRequestEventIdentityV1, resolveActivityTranscriptLocalId
 import { readPushTapRouteV1 } from '@happier-dev/protocol/push/pushTapRouteDataV1';
 import { resolveServerProfileForPortableIdentity } from '@/sync/domains/server/serverProfiles';
 import { TurnIdSchema } from '@happier-dev/protocol/sessions/idsV1';
+import { SessionQuestionRequestCreatedAtSchema } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
 
 import { localSettingsParse, type LocalSettings } from '@/sync/domains/settings/localSettings';
 import { resolveServerCredentialAccountScope } from '@/sync/domains/scope/serverCredentialAccountScope';
@@ -81,7 +82,12 @@ function resolveArrival(content: Readonly<{ data?: unknown; categoryIdentifier?:
         eventIdentity = resolveActivityEventIdentityV2(parsedEvent.data);
     } else if (requestId && (personalEvent === 'permission_required' || personalEvent === 'user_action_required')) {
         const requestTurnId = TurnIdSchema.safeParse(record.turnId);
-        eventIdentity = resolveActivityRequestEventIdentityV1(requestId, requestTurnId.success ? requestTurnId.data : undefined);
+        const requestCreatedAt = SessionQuestionRequestCreatedAtSchema.safeParse(record.requestCreatedAt);
+        eventIdentity = resolveActivityRequestEventIdentityV1(
+            requestId,
+            requestTurnId.success ? requestTurnId.data : undefined,
+            requestCreatedAt.success ? requestCreatedAt.data : undefined,
+        );
     } else {
         eventIdentity = committedLocalId ? resolveActivityTranscriptLocalIdEventIdentityV1(committedLocalId) : undefined;
     }

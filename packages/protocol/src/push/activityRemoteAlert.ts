@@ -201,7 +201,11 @@ export function resolveActivityEventIdentityV2(event: ActivityRemoteAlertEventV2
     && 'requestId' in event
     && event.requestId !== undefined
   ) {
-    return resolveActivityRequestEventIdentityV1(event.requestId, event.turnId);
+    return resolveActivityRequestEventIdentityV1(
+      event.requestId,
+      event.turnId,
+      event.type === 'user_action_request' ? event.requestCreatedAt : undefined,
+    );
   }
   return undefined;
 }

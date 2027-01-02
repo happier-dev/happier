@@ -756,6 +756,70 @@ describe('ActivityLocalNotificationRuntime', () => {
         await act(async () => { screen.tree.unmount(); });
     });
 
+    it.each(['Home question', 'rich question', 'rich permission'] as const)(
+        'presents a replacement within the same turn once after a %s alert in either order',
+        async transport => {
+            await setActiveAccountSettings({ attentionDeliveryPolicyV1: { v: 1, foregroundBehavior: 'full' } });
+            const { buildAgentRequestNotificationContent } = await import('@happier-dev/protocol/activity/agentRequestNotificationContent');
+            const { resolveActivityRemoteAlertEventForPersonalEventV2 } = await import('@happier-dev/protocol/push/activityRemoteAlert');
+            const { PUSH_NOTIFICATION_CATEGORY_IDS } = await import('@happier-dev/protocol/push/pushNotificationActions');
+            const { resolveForegroundNotificationBehavior } = await import('../resolveForegroundNotificationBehavior');
+            const { resetActivityAlertPresentationNotesForTests } = await import('../remoteAlerts/activityAlertPresentationNotes');
+            const { ActivityLocalNotificationRuntime } = await import('./ActivityLocalNotificationRuntime');
+            const { notifyActivityAgentRequest } = await import('./activityLocalNotificationBus');
+            const screen = await renderScreen(<ActivityLocalNotificationRuntime />);
+            const address = { serverId: 'srv_home_a', sessionId: 'session-1' };
+            const requestKind = transport === 'rich permission' ? 'permission' : 'user_action';
+            const requestId = 'reused-request';
+            const turnId = 'same-turn';
+            const arrival = (content: Parameters<typeof resolveForegroundNotificationBehavior>[0]['content']) =>
+                resolveForegroundNotificationBehavior({ content, localSettings: localSettingsParse(localSettingsValue),
+                    now: new Date('2026-09-26T12:00:00Z'), isSessionVisible: () => false });
+            const remote = (requestCreatedAt?: number) => transport === 'Home question'
+                ? arrival({ data: {
+                    type: 'activity_alert', v: 2, ...address, accountId: 'account-a',
+                    event: resolveActivityRemoteAlertEventForPersonalEventV2('user_action_required', undefined, turnId, requestId, requestCreatedAt),
+                    previewBehavior: 'title_only',
+                } })
+                : arrival({
+                    data: {
+                        ...buildAgentRequestNotificationContent({
+                            kind: requestKind, sessionId: address.sessionId, requestId, turnId, requestCreatedAt,
+                            toolName: requestKind === 'permission' ? 'Bash' : 'AskUserQuestion',
+                        }).data,
+                        serverUrl: 'https://stack.example.test',
+                    },
+                    categoryIdentifier: requestKind === 'permission'
+                        ? PUSH_NOTIFICATION_CATEGORY_IDS.permissionRequestV1 : PUSH_NOTIFICATION_CATEGORY_IDS.userActionRequestV1,
+                });
+            const local = async (requestCreatedAt?: number) => {
+                const previousCalls = sendExpoLocalNotification.mock.calls.length;
+                await act(async () => { notifyActivityAgentRequest({ address, requestId, turnId, requestKind, requestCreatedAt }); });
+                await expectNotificationDelivery(() => expect(sendExpoLocalNotification).toHaveBeenCalledTimes(previousCalls + 1));
+                return arrival(sendExpoLocalNotification.mock.calls[previousCalls]![0]);
+            };
+
+            try {
+                resetActivityAlertPresentationNotesForTests();
+                await expect(remote(10)).resolves.toBe('full');
+                await expect(local(20)).resolves.toBe('full');
+                await expect(remote(20)).resolves.toBe('off');
+
+                resetActivityAlertPresentationNotesForTests();
+                await expect(local(30)).resolves.toBe('full');
+                await expect(remote(40)).resolves.toBe('full');
+                await expect(local(40)).resolves.toBe('off');
+
+                resetActivityAlertPresentationNotesForTests();
+                await expect(remote()).resolves.toBe('full');
+                await expect(local()).resolves.toBe('off');
+            } finally {
+                resetActivityAlertPresentationNotesForTests();
+                await screen.unmount();
+            }
+        },
+    );
+
     it('does not conflate identityless state-derived ready observations', async () => {
         const { noteActivityAlertPresented } = await import('../remoteAlerts/activityAlertPresentationNotes');
         noteActivityAlertPresented({ accountId: 'account-a',

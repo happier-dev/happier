@@ -50,14 +50,13 @@ export function resolveActivityStalledEventIdentityV1(occurrence: Readonly<{ tur
 /**
  * Stable identity for a committed Agent request (permission or user action).
  *
- * A producer-bound turn distinguishes requests whose Agent reuses the request
- * id. Legs carrying the same committed request and turn suppress each other;
- * an older leg without a bound turn keeps its existing request-only identity.
+ * The bound turn and creation time distinguish successive uses of a request id.
+ * An arrival missing one of those facts only matches the same legacy identity.
  */
-export function resolveActivityRequestEventIdentityV1(requestId: string, turnId?: string): string {
-  return turnId
-    ? `request-turn:${requestId.length}:${requestId}:${turnId.length}:${turnId}`
-    : `request:${requestId}`;
+export function resolveActivityRequestEventIdentityV1(requestId: string, turnId?: string, requestCreatedAt?: number): string {
+  if (!turnId) return `request:${requestId}`;
+  const boundRequest = `request-turn:${requestId.length}:${requestId}:${turnId.length}:${turnId}`;
+  return requestCreatedAt === undefined ? boundRequest : `${boundRequest}:${requestCreatedAt}`;
 }
 
 /** The existing transcript transport correlation, available before its server ACK. */
