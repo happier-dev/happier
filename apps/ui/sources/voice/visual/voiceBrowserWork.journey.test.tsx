@@ -2986,6 +2986,32 @@ describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) ||
         }
     });
 
+    it('leaves the decision to widen the share to the request while Voice asks for it', async () => {
+        allowSpokenApproval(true);
+        expect(draft.shareAgain('see')).toBe(true);
+        const controls = await renderScreen(<VoiceVisualControls canUseBrowserTools processor="Voice" />);
+        try {
+            expect(controls.findByTestId('voice-allow-control')).not.toBeNull();
+            await draft.personSpeaks();
+            let artifactId = '';
+            await act(async () => {
+                const asked = await draft.tool('action_execute', { actionId: 'browser.automation.setValue',
+                    input: { payload: { locator: '#to', value: 'nora@example.test' } } });
+                artifactId = asked.output.result.artifactId;
+            });
+            expect(draft.feature.waitingRequests.read()).toHaveLength(1);
+            expect(controls.findByTestId('voice-allow-control')).toBeNull();
+            expect(controls.findByTestId('voice-browser-stop-sharing')).not.toBeNull();
+
+            draft.readOut();
+            await draft.personSpeaks();
+            await act(async () => { await draft.tool('approval_request_decide', { artifactId, decision: 'reject' }); });
+            expect(draft.feature.waitingRequests.read()).toHaveLength(0);
+            expect(draft.feature.readVoiceVisualSelection(getVoiceSessionAttemptId())?.access).toBe('see');
+            expect(controls.findByTestId('voice-allow-control')).not.toBeNull();
+        } finally { await controls.unmount(); }
+    });
+
     it.each(['before', 'after'] as const)('offers Use for the live page when the tab changes %s the question', async (when) => {
         allowSpokenApproval(true);
         expect(draft.shareAgain('see')).toBe(true);

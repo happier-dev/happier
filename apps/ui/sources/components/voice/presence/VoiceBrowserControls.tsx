@@ -18,6 +18,7 @@ import { isRunningComputerRecording } from '@/sync/domains/computer/computerReco
 import { useStorage } from '@/sync/domains/state/storage';
 import { useServerScopedMachineLabel } from '@/sync/store/hooks';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
+import { isVoiceShareUseApprovalId } from '@/sync/ops/actions/voiceActionApprovalAuthority';
 import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { t } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
@@ -235,11 +236,17 @@ function resolveSharedPageState(work: VoiceBrowserWorkState | null): SharedState
     return work.phase === 'sending' ? 'acts' : 'sees';
 }
 
-/** The share's owner says whether this running share may be widened; where it may not, there is nothing to press. */
+/**
+ * The share's owner says whether this running share may be widened; where it may not, there is nothing to press.
+ * While Voice asks for the same thing, its request on the card is the one place to decide it.
+ */
 function AllowControl({ feature, selection, name }: Readonly<{
     feature: Feature; selection: VoiceVisualSelection | VoiceVisualComputerBinding; name: string;
 }>) {
-    if (!feature.reviewUseOfShare(selection)) return null;
+    const { subscribe, read } = feature.waitingRequests;
+    const readAsked = () => read().some(request => isVoiceShareUseApprovalId(request.artifactId));
+    const asked = React.useSyncExternalStore(subscribe, readAsked, readAsked);
+    if (asked || !feature.reviewUseOfShare(selection)) return null;
     return <RoundButton size="small" display="secondary" style={styles.action} testID="voice-allow-control" title={t('voicePresence.allowControl')}
         onPress={() => fireAndForget((async () => {
             const review = feature.reviewUseOfShare(selection);
