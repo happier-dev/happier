@@ -842,6 +842,116 @@ describe('every rule redacts its secret in every context a transcript produces',
   });
 });
 
+describe('passwords in commands that a message quotes', () => {
+  const surroundings: readonly (readonly [string, (command: string) => string])[] = [
+    ['alone', (command) => command],
+    ['in a sentence', (command) => `It's refused: ${command} sends a secret to step 2.`],
+    ['in a JSON-escaped line', (command) => JSON.stringify({ output: `cd app\n${command}\nls 2 "a b"` })],
+    ['in a line JSON-escaped twice', (command) => JSON.stringify(JSON.stringify({ output: `cd app\n${command}\nls 2 "a b"` }))],
+  ];
+  const everywhere = <T extends readonly string[]>(rows: readonly T[]) => (
+    surroundings.flatMap(([where, render]) => rows.map((row) => [where, row, render] as const))
+  );
+
+  it.each(everywhere([
+    ['DB_PASS=abc123', 'DB_PASS=[REDACTED]'],
+    ['PGPASSWORD=hunter', 'PGPASSWORD=[REDACTED]'],
+    ['SMTP_PASS="two words"', 'SMTP_PASS="[REDACTED]"'],
+    ['--password abc123', '--password [REDACTED]'],
+    ['--token abc123==', '--token [REDACTED]'],
+    ['--secret abc123', '--secret [REDACTED]'],
+    ['--api-key abc123', '--api-key [REDACTED]'],
+    ['--db-password abc123', '--db-password [REDACTED]'],
+    [String.raw`--password a\b123`, '--password [REDACTED]'],
+    ['--password "two words"', '--password "[REDACTED]"'],
+    ["--token 'two words'", "--token '[REDACTED]'"],
+  ]))('hides the value %s: %j', (_where, [command, shown], render) => {
+    const redacted = redactBugReportSensitiveText(render(command));
+    expect(redacted).toBe(render(shown));
+    expect(redactBugReportSensitiveText(redacted)).toBe(redacted);
+  });
+
+  it.each(everywhere([
+    ['use --password to set one'],
+    ['the --token option is new'],
+    ['pass --token <token1> or --password $PGPASS1'],
+    ['add --password --port 5432'],
+    ['--max-tokens 5 --token-count 5 --passphrase-fd 0'],
+    ['exec("app --password " + pass1)'],
+    ['docker run -p 8080:80 nginx'],
+    ['BYPASS=1 COMPASS=2 PASSTHROUGH=3 PASS=4 first_pass=5'],
+  ]))('keeps ordinary text %s: %j', (_where, [text], render) => {
+    expect(redactBugReportSensitiveText(render(text))).toBe(render(text));
+  });
+
+  // A different secret on each line: hiding the first value must not take the label of the second away.
+  const nextLines: readonly (readonly [string, string])[] = [
+    ['password: qed789', 'password: [REDACTED]'],
+    ['token: qed789', 'token: [REDACTED]'],
+    ['api-key: qed789', 'api-key: [REDACTED]'],
+    ['DB_PASSWORD= qed789', 'DB_PASSWORD= [REDACTED]'],
+    ['Authorization: Basic qed789', 'authorization: basic [REDACTED]'],
+    ['Authorization: Bearer qed789', 'authorization: bearer [REDACTED]'],
+    ['Cookie: sid=qed789', 'cookie: [REDACTED]'],
+    ['x-api-key: qed789', 'x-api-key: [REDACTED]'],
+  ];
+  const firstLines: readonly (readonly [string, string])[] = [
+    ['--password abc123', '--password [REDACTED]'],
+    ['--db-password abc123', '--db-password [REDACTED]'],
+    ['DB_PASS=abc123', 'DB_PASS=[REDACTED]'],
+    ['PGPASSWORD=abc123', 'PGPASSWORD=[REDACTED]'],
+    ['password=abc123', 'password: [REDACTED]'],
+    ['DB_PASSWORD=abc123', 'DB_PASSWORD=[REDACTED]'],
+  ];
+  // The text ends after the second line, as a header's value runs to the end of the physical line.
+  const inJson = (text: string, depth: number): string => (depth === 0 ? text : inJson(JSON.stringify(text).slice(1, -1), depth - 1));
+
+  it.each([1, 2].flatMap((depth) => firstLines.flatMap((first) => nextLines.map((next) => [depth, first, next] as const))))(
+    'hides both secrets of two lines escaped %i times: %j, %j', (depth, [first, firstShown], [next, nextShown]) => {
+      expect(redactBugReportSensitiveText(inJson(`$ x ${first}\n${next}`, depth))).toBe(inJson(`$ x ${firstShown}\n${nextShown}`, depth));
+    },
+  );
+
+  it.each([1, 2].flatMap((depth) => firstLines.map(([first]) => [depth, first] as const)))(
+    'hides a quoted password on the second line escaped %i times, after %s', (depth, first) => {
+      expect(redactBugReportSensitiveText(inJson(`$ x ${first}\npassword="qed 789"`, depth))).not.toMatch(/abc123|qed|789/u);
+    },
+  );
+
+  it.each([
+    ['a label in the same word', 'DB_PASS=abc123,token: qed789'],
+    ['the next line after an empty name', 'DB_PASS=\npassword: qed789'],
+    ['the next quoted field after an empty name', 'DB_PASS=\n"password": qed789'],
+    ['an address', 'https://h/?DB_PASS=Bearer qed789'],
+    ['a bearer value', 'DB_PASS=abc123;Bearer qed789'],
+    ['a quote that never closes', 'DB_PASS="abc123\napi-key: "qed789"'],
+  ])('keeps a secret hidden that follows a new name: %s', (_where, text) => {
+    expect(redactBugReportSensitiveText(text)).not.toMatch(/abc123|qed789/u);
+  });
+
+  it('hides a private key whose label has no quotes', () => {
+    expect(redactBugReportSensitiveText('PRIVATE_KEY=-----BEGIN RSA PRIVATE KEY-----\nqed789\n-----END RSA PRIVATE KEY-----')).not.toContain('qed789');
+  });
+
+  it('reads a Windows path after a label as one value, and shows one without a digit before its backslash after an option', () => {
+    expect(redactBugReportSensitiveText(String.raw`password=a\new1 x`)).toBe('password: [REDACTED] x');
+    expect(redactBugReportSensitiveText(String.raw`DB_PASS=a\new1 x`)).toBe('DB_PASS=[REDACTED] x');
+    expect(redactBugReportSensitiveText(String.raw`--password a1\new x`)).toBe('--password [REDACTED] x');
+    expect(redactBugReportSensitiveText(String.raw`--password a\new1 x`)).toBe(String.raw`--password a\new1 x`);
+  });
+
+  it('reads very long words without an error', () => {
+    for (const text of [`--token ${'a'.repeat(10_000_000)}`, `--${'a-'.repeat(5_000_000)}`]) {
+      expect(redactBugReportSensitiveText(text) === text).toBe(true);
+    }
+  });
+
+  it('looks for the digit only up to the end of the escaped line', () => {
+    const text = JSON.stringify({ output: 'it needs --password here\n2 steps\nor --token\n3 more' });
+    expect(redactBugReportSensitiveText(text)).toBe(text);
+  });
+});
+
 describe('Saved Secret references are not secret material', () => {
   it('keeps a shared Saved Secret reference verbatim while a labelled secret value stays redacted', () => {
     // W2-PLATFORM-QA-164: a partial connection save returned "happier:shared-secret: [REDACTED]", so the

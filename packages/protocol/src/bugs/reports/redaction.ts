@@ -2,6 +2,7 @@ import { trimUtf8TextHeadToMaxBytes, trimUtf8TextToMaxBytes } from './utf8.js';
 import { redactPublicShareCapabilityUrl } from '../../crypto/publicShareCapabilityUrl.js';
 import {
   isBaseCredentialDiagnosticKey,
+  isPasswordEnvironmentName,
   splitSensitiveDiagnosticKeySegments,
 } from '../../common/sensitiveKeys.js';
 import {
@@ -62,6 +63,10 @@ function lineEscapeRunBefore(text: string, keyStart: number): number {
  * or, when its key opened an escaped line, at the line escape with that same
  * backslash run. A longer or shorter run is an escaped backslash, not a line
  * break, so it stays in the value. Each character is visited once.
+ *
+ * In the middle of a line no run is known, and `password=a\new` is one password.
+ * There the value ends at a line escape only when the next line's label would
+ * disappear in it and leave that line's secret readable: `password=X\npassword: Y`.
  */
 function findLineValueEnd(text: string, from: number, isStop: (character: string) => boolean, lineRun: number): number {
   let cursor = from;
@@ -69,10 +74,15 @@ function findLineValueEnd(text: string, from: number, isStop: (character: string
     if (text.charCodeAt(cursor) === 92) {
       const run = cursor;
       while (text.charCodeAt(cursor) === 92) cursor += 1;
-      if (lineRun > 0 && cursor - run === lineRun && isLineEscapeLetter(text[cursor])) return run;
+      if (isLineEscapeLetter(text[cursor]) && ((lineRun > 0 && cursor - run === lineRun)
+        || (isStop !== isLineBreak && startsSecretLine(text, cursor + 1, isStop)))) return run;
+      // The backslashes belong to the quote that ends the value.
+      if (cursor < text.length && isStop(text.charAt(cursor))) return run;
       continue;
     }
     if (isStop(text.charAt(cursor))) return cursor;
+    // A private key has a rule of its own, which needs this marker.
+    if (text[cursor] === '-' && isStop !== isLineBreak && text.startsWith('-----BEGIN ', cursor)) return cursor;
     cursor += 1;
   }
   return cursor;
@@ -82,6 +92,18 @@ const isLineBreak = (character: string): boolean => character === '\r' || charac
 const isWhitespace = (character: string): boolean => /\s/u.test(character);
 const isLabelValueStop = (character: string): boolean => character === '&' || isWhitespace(character);
 const isUnquotedValueStop = (character: string): boolean => character === '"' || character === "'" || isLabelValueStop(character);
+
+/** Whether the line at `at` starts with a secret's label whose value lies beyond the stop character after that label. */
+function startsSecretLine(text: string, at: number, isStop: (character: string) => boolean): boolean {
+  let end = at;
+  while (isKeyCharacter(text[end])) end += 1;
+  let separator = end;
+  while (text[separator] === ' ' || text[separator] === '\t') separator += 1;
+  if (end === at || (text[separator] !== ':' && text[separator] !== '=')) return false;
+  if (!isStop(readQuote(text, separator + 1)?.quote ?? text.charAt(separator + 1))) return false;
+  const key = text.slice(at, end);
+  return key.length <= LONGEST_KEY_LENGTH && (isBaseCredentialDiagnosticKey(key) || LABELLED_SECRET_KEY.test(key));
+}
 
 function findRedactedDiagnosticValueEnd(text: string, valueStart: number): number | undefined {
   const marker = '[REDACTED]';
@@ -140,6 +162,8 @@ const LABELLED_SECRET_KEY = new RegExp(
   'i',
 );
 
+const LONGEST_KEY_LENGTH = 128;
+
 // An unquoted credential value: a scheme-prefixed one runs over the scheme's
 // space to the next whitespace or `&`; any other one also stops at a quote.
 const UNQUOTED_CREDENTIAL_SCHEME = /(?:bearer|basic)\s+/iy;
@@ -157,10 +181,14 @@ const DIAGNOSTIC_URL_CREDENTIAL_SUFFIXES = new Set([
 ]);
 
 function isSensitiveDiagnosticUrlQueryKey(key: string): boolean {
-  if (isBaseCredentialDiagnosticKey(key)) return true;
+  if (isSureCredentialKey(key)) return true;
   const segments = splitSensitiveDiagnosticKeySegments(key);
   return DIAGNOSTIC_URL_CREDENTIAL_SUFFIXES.has(segments.at(-1) ?? '');
 }
+
+// Names of environment variables and command options come last: their value can hold
+// another secret's label, and must not take it away before that label's rule ran.
+const isSureCredentialKey = (key: string): boolean => isBaseCredentialDiagnosticKey(key) && !isPasswordEnvironmentName(key);
 
 function redactSensitiveDiagnosticUrls(input: string): string {
   return input.replace(DIAGNOSTIC_URL_PATTERN, (rawUrl) => {
@@ -261,12 +289,26 @@ function opensQuotedKey(text: string, keyStart: number, close: string): boolean 
  * escape letter and after it; the letter's reading is tried first, the escaped
  * one next.
  */
-export function redactCredentialAssignments(
+export function redactCredentialAssignments(input: string, policy: CredentialAssignmentPolicy): string {
+  const sure = redactAssignments(input, (key) => policy.isCredentialKey(key) && !isPasswordEnvironmentName(key), policy.replaceValue);
+  return redactPasswordEnvironment(sure, policy);
+}
+
+// Every such name contains `PASS`, and most texts don't.
+function redactPasswordEnvironment(input: string, policy?: CredentialAssignmentPolicy): string {
+  if (!input.includes('PASS')) return input;
+  return redactAssignments(input, (key) => isPasswordEnvironmentName(key) && (policy?.isCredentialKey(key) ?? true), policy?.replaceValue);
+}
+
+type CredentialAssignmentPolicy = Readonly<{
+  isCredentialKey: (key: string) => boolean;
+  replaceValue: (value: string, quote?: Readonly<{ quote: string; depth: number }>) => string;
+}>;
+
+function redactAssignments(
   input: string,
-  policy?: Readonly<{
-    isCredentialKey: (key: string) => boolean;
-    replaceValue: (value: string, quote?: Readonly<{ quote: string; depth: number }>) => string;
-  }>,
+  judgeKey: (key: string) => boolean,
+  replaceValue?: CredentialAssignmentPolicy['replaceValue'],
 ): string {
   if (!input.includes('=') && !input.includes(':')) return input;
   const isSpacing = (character: string | undefined): boolean => {
@@ -279,7 +321,7 @@ export function redactCredentialAssignments(
   const isCredentialKey = (key: string): boolean => {
     let verdict = verdicts.get(key);
     if (verdict === undefined) {
-      verdict = policy ? policy.isCredentialKey(key) : isBaseCredentialDiagnosticKey(key);
+      verdict = judgeKey(key);
       verdicts.set(key, verdict);
     }
     return verdict;
@@ -299,7 +341,7 @@ export function redactCredentialAssignments(
     while (isKeyCharacter(input[keyEnd])) keyEnd += 1;
     const key = input.slice(index, keyEnd);
     const next = startsCredentialKey(input, index + 1) ? index + 1 : keyEnd;
-    if (key.length > 128) {
+    if (key.length > LONGEST_KEY_LENGTH) {
       index = next;
       continue;
     }
@@ -320,15 +362,15 @@ export function redactCredentialAssignments(
     const open = readQuote(input, valueStart);
 
     if (open) {
-      if (!isCredentialKey(key) && (policy || !LABELLED_SECRET_KEY.test(key))) {
+      if (!isCredentialKey(key) && (replaceValue || !LABELLED_SECRET_KEY.test(key))) {
         index = next;
         continue;
       }
       const valueFrom = valueStart + open.token.length;
       const valueEnd = findQuotedValueEnd(input, valueFrom, open);
       const closingQuote = input.slice(valueEnd - open.token.length, valueEnd) === open.token;
-      const replacement = policy
-        ? policy.replaceValue(input.slice(valueFrom, closingQuote ? valueEnd - open.token.length : valueEnd), open)
+      const replacement = replaceValue
+        ? replaceValue(input.slice(valueFrom, closingQuote ? valueEnd - open.token.length : valueEnd), open)
         : '[REDACTED]';
       output += input.slice(copyFrom, valueFrom) + replacement + open.token;
       copyFrom = valueEnd;
@@ -347,7 +389,7 @@ export function redactCredentialAssignments(
     const scheme = UNQUOTED_CREDENTIAL_SCHEME.exec(input)?.[0].length ?? 0;
     let valueEnd = scheme > 0 ? findLineValueEnd(input, valueStart + scheme, isLabelValueStop, lineRun) : valueStart;
     if (valueEnd === valueStart + scheme) valueEnd = findLineValueEnd(input, valueStart, isUnquotedValueStop, lineRun);
-    if (policy && scheme === 0) {
+    if (replaceValue && scheme === 0) {
       // Keep the punctuation surrounding a scalar in a structured text response.
       valueEnd = findLineValueEnd(input, valueStart,
         (character) => isUnquotedValueStop(character) || /[,}\])]/u.test(character), lineRun);
@@ -357,7 +399,7 @@ export function redactCredentialAssignments(
       index = next;
       continue;
     }
-    output += input.slice(copyFrom, valueStart) + (policy ? policy.replaceValue(value) : '[REDACTED]');
+    output += input.slice(copyFrom, valueStart) + (replaceValue ? replaceValue(value) : '[REDACTED]');
     copyFrom = valueEnd;
     index = copyFrom;
   }
@@ -551,11 +593,51 @@ const AWS_SECRET_KEY_LABEL = secretTextPattern(String.raw`(${AWS_SECRET_KEY_SOUR
 // material; it is not the material, and rewriting it breaks every reuse.
 const SECRET_WORD_KEY_LABEL = secretTextPattern(String.raw`(?<!happier:shared-)(${SECRET_WORD_KEY_SOURCE})\s*[:=]\s*`, 'gi');
 
+const SECRET_OPTION_END = new RegExp(`[-_](?:${SECRET_WORD_KEY_SOURCE}|api[_-]?key)$`, 'i');
+const LONGEST_OPTION_WORD = 16;
+const isOptionValueStop = (character: string): boolean => character === '`' || isUnquotedValueStop(character);
+
+/**
+ * `--password X` in a command. Prose has the same shape (`use --password to set
+ * one`), so the next word counts as a value only when it is quoted or has a
+ * digit before the end of its line. `$NAME` and `<name>` stand for a value.
+ */
+function redactSecretOptions(input: string): string {
+  let output = '';
+  let copyFrom = 0;
+  let index = input.indexOf('--');
+  while (index >= 0) {
+    let end = index;
+    while (isKeyCharacter(input[end])) end += 1;
+    let valueStart = end;
+    while (input[valueStart] === ' ' || input[valueStart] === '\t') valueStart += 1;
+    const startsOption = !isKeyCharacter(input[index - 1]) || (isLineEscapeLetter(input[index - 1]) && input[index - 2] === '\\');
+    if (startsOption && valueStart > end && SECRET_OPTION_END.test(input.slice(Math.max(index + 1, end - LONGEST_OPTION_WORD), end))) {
+      const open = readQuote(input, valueStart);
+      const valueFrom = valueStart + (open?.token.length ?? 0);
+      let valueEnd = valueStart;
+      if (open) {
+        if (/[^\s"',;:)}\]]/u.test(input.charAt(valueFrom))) valueEnd = findQuotedValueEnd(input, valueFrom, open);
+      } else if (!/[-$<]/u.test(input.charAt(valueStart))) {
+        const wordEnd = findLineValueEnd(input, valueStart, isOptionValueStop, lineEscapeRunBefore(input, index));
+        if (/[0-9]|\\[nrt]/u.exec(input.slice(valueStart, wordEnd))?.[0].length === 1) valueEnd = wordEnd;
+      }
+      if (valueEnd > valueStart) {
+        output += `${input.slice(copyFrom, valueFrom)}[REDACTED]${open?.token ?? ''}`;
+        copyFrom = valueEnd;
+        end = valueEnd;
+      }
+    }
+    index = input.indexOf('--', end);
+  }
+  return `${output}${input.slice(copyFrom)}`;
+}
+
 function redactKnownSensitiveText(input: string): string {
   let text = redactSensitiveDiagnosticUrls(input);
   text = redactLineValues(text, AUTHORIZATION_BEARER_KEY, isLineBreak, () => 'authorization: bearer [REDACTED]');
   text = redactLineValues(text, AUTHORIZATION_BASIC_KEY, isLineBreak, () => 'authorization: basic [REDACTED]');
-  text = redactCredentialAssignments(text)
+  text = redactAssignments(text, isSureCredentialKey)
     // A provider may quote the credential; a transcript escapes that quote.
     .replace(secretTextPattern(String.raw`bearer\s+(\\*["'])?[A-Za-z0-9._~+/=-]+`, 'gi'), 'Bearer $1[REDACTED]');
   text = redactLineValues(text, COOKIE_KEY, isLineBreak, (match) => `${(match[1] ?? '').toLowerCase()}: [REDACTED]`);
@@ -639,7 +721,8 @@ function redactKnownSensitiveText(input: string): string {
   // must be able to state, so the shape is not evidence and no guard makes it
   // evidence. A labelled `aws_secret_access_key=` value stays redacted by the
   // rule above; a label-free one is now reported verbatim.
-  return redactLineValues(text, SECRET_WORD_KEY_LABEL, isLabelValueStop, (match) => `${match[1]}: [REDACTED]`);
+  text = redactLineValues(text, SECRET_WORD_KEY_LABEL, isLabelValueStop, (match) => `${match[1]}: [REDACTED]`);
+  return redactSecretOptions(redactPasswordEnvironment(text));
 }
 
 /**

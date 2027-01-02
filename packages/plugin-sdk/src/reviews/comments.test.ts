@@ -357,6 +357,26 @@ describe('review comment helpers', () => {
         expect(redacted).not.toContain('custom-secret');
     });
 
+    it.each([
+        ['run app --password abc123 now', 'run app --password [REDACTED] now'],
+        ['run app --password hunter now', 'run app --password [REDACTED] now'],
+        ['run app --api-key=hunter now', 'run app --api-key: [REDACTED] now'],
+        ['run app --auth=hunter now', 'run app --auth=[REDACTED] now'],
+        ['run app --credential hunter now', 'run app --credential [REDACTED] now'],
+        ['run app --db-password abc123 now', 'run app --db-password [REDACTED] now'],
+        ['run DB_PASS=abc123 app', 'run DB_PASS=[REDACTED] app'],
+    ])('hides the option value in %s', (text, shown) => {
+        expect(redactReviewCommentSensitiveText(text)).toBe(shown);
+    });
+
+    it('fingerprints a finding without the password it quotes, and ordinary findings by their own words', () => {
+        const hash = (message: string) => createReviewCommentFingerprintV1({ message }).normalizedMessageHash;
+        expect(hash('Remove DB_PASS=abc123 here')).toBe(hash('Remove DB_PASS=def456 here'));
+        // The fingerprint this finding already had.
+        expect(hash('Remove --password abc123 here')).toBe(createReviewFindingMessageHashV1('Remove --password [REDACTED] here'));
+        expect(hash('The BYPASS=1 default is unsafe')).toBe(createReviewFindingMessageHashV1('The BYPASS=1 default is unsafe'));
+    });
+
     it('builds stable fingerprints from redacted canonical message content', () => {
         const first = createReviewCommentFingerprintV1({
             ruleId: ' Security ',

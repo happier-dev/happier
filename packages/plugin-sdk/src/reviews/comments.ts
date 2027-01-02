@@ -154,7 +154,8 @@ export type CreateReviewCommentFingerprintInput = Readonly<{
 
 // `author`, `tokenCount`, `tokenizer` and a numeric `maxTokens` are ordinary code, not credentials.
 const SENSITIVE_ASSIGNMENT_PATTERN = /\b([A-Z0-9_]*(?:API_?KEY|SECRET|TOKEN(?!_?COUNT|I[SZ]ER|S\s*=\s*\d+(?![^\s,;]))|PASSWORD|CREDENTIAL|AUTH(?!OR(?!I[SZ])))[A-Z0-9_]*)\s*=\s*([^\s,;]+)/gi;
-const SENSITIVE_FLAG_PATTERN = /(^|[\s,;])(--(?:api-?key|secret|token|password|credential|auth)(?:=|\s+))([^\s,;]+)/gi;
+// The shared filter reads the other options; of these four it leaves a plain word after a space (`--password hunter`).
+const SENSITIVE_FLAG_PATTERN = /(^|[\s,;])(--(?:(?:credential|auth)(?:=|\s+)|(?:api-?key|secret|token|password)\s+))([^\s,;]+)/gi;
 
 function normalizeOptionalText(value: string | null | undefined): string | undefined {
     const normalized = String(value ?? '').trim();

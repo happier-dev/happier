@@ -40,6 +40,15 @@ describe('base diagnostic credential-key classifier', () => {
     expect(isBaseCredentialDiagnosticKey(key)).toBe(true);
   });
 
+  it('classifies environment names that end in a password word, only in capitals', () => {
+    for (const key of ['DB_PASS', 'SMTP_PASS', 'PGPASSWORD', 'PGPASSWORD ']) {
+      expect(isBaseCredentialDiagnosticKey(key)).toBe(true);
+    }
+    for (const key of ['PASS', 'BYPASS', 'COMPASS', 'first_pass', 'DB_PASSED', 'PASSTHROUGH', 'pgpassword']) {
+      expect(isBaseCredentialDiagnosticKey(key)).toBe(false);
+    }
+  });
+
   it('keeps count and prose names out of the credential vocabulary', () => {
     expect(splitSensitiveDiagnosticKeySegments('accessToken')).toEqual(['access', 'token']);
     for (const key of ['sessionCount', 'tokenCount', 'secretary']) {

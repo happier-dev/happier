@@ -58,6 +58,14 @@ const BASE_CREDENTIAL_COMPACT_KEYS = new Set(
 );
 
 /**
+ * Environment names such as `DB_PASS` and `PGPASSWORD`, whose password word is
+ * no word of its own. Only in capitals, where a name ending like this is no prose.
+ */
+export function isPasswordEnvironmentName(input: string): boolean {
+  return /^[A-Z][A-Z0-9_]*(?:_PASS|[A-Z0-9]PASSWORD)$/u.test(input.trim());
+}
+
+/**
  * Separates a diagnostic key into words without treating a credential-looking
  * substring as evidence. This recognizes the casing and delimiters callers
  * actually use (`accessToken`, `access_token`, and `ACCESS-TOKEN`) while
@@ -95,7 +103,7 @@ export function isExactBaseCredentialKey(input: string): boolean {
 /** Diagnostic keys also recognize credential words embedded in larger keys. */
 export function isBaseCredentialDiagnosticKey(input: string): boolean {
   const normalized = normalizeTelemetryDataKey(input);
-  if (BASE_CREDENTIAL_SINGLE_SEGMENTS.has(normalized)) return true;
+  if (BASE_CREDENTIAL_SINGLE_SEGMENTS.has(normalized) || isPasswordEnvironmentName(input)) return true;
   const segments = splitSensitiveDiagnosticKeySegments(input);
   return segments.some((segment) => BASE_CREDENTIAL_SINGLE_SEGMENTS.has(segment))
     || BASE_CREDENTIAL_SEGMENT_SEQUENCES.some((sequence) => (
