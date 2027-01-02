@@ -10,7 +10,7 @@ import { EXECUTION_RUN_ID_INPUT_OPTIONS_SOURCE_ID } from '@happier-dev/protocol/
 import type { PublicActionResultById } from '@happier-dev/protocol/actions/actionSpecs';
 import { MemorySearchResultV1Schema } from '@happier-dev/protocol/memory/memorySearch';
 import { VoiceHeldItemV1Schema } from '@happier-dev/protocol/actions/specs/session/messages';
-import { isBrowserVoiceActionIdV1 } from '@happier-dev/protocol/actions/actionIdsBrowser';
+import { isBrowserVoiceActionIdV1, readBrowserVoiceActionBindingV1 } from '@happier-dev/protocol/actions/actionIdsBrowser';
 import { ComputerActionResultV1Schema } from '@happier-dev/protocol/computer/v1';
 import { deriveActionChildRequestIdV1 } from '@happier-dev/protocol/workflows/workflowInvocationIdentityV1';
 import { readSessionMemoryEnabledV1 } from '@happier-dev/protocol/sessions/context/sessionContextV1';
@@ -548,6 +548,8 @@ export function createVoiceToolHandlers(
     if (isBrowserVoiceActionIdV1(actionId)) {
       if (ctx?.signal?.aborted) return jsonError('tool_cancelled');
       const held = await readTurnVisualTools(ctx);
+      const source = held?.browser && ctx?.attachImage && readBrowserVoiceActionBindingV1(actionId)?.kind === 'snapshot'
+        ? held.feature.readMarkedBrowserObservation(held.browser) : null;
       const execute = held?.feature.bindMountedBrowserTools(held.browser, invocationExecute, { onPageChanged: ctx?.stopFurtherEffects });
       const requestId = resolveVoiceActionRequestId(ctx);
       let result = execute ? await execute(actionId, parameters,
@@ -557,6 +559,16 @@ export function createVoiceToolHandlers(
       if (!result.ok && result.errorCode === 'share_use_required' && held?.browser && ctx?.turnOrigin === 'person' && requestId) {
         result = await held.feature.offerShareUse(held.browser, { actionId, input: parameters, ledger: resolveDecisionLedger(),
           signal: ctx.signal, stopSignal: ctx.stopSignal }) ?? result;
+      }
+      if (result.ok && source && ctx?.attachImage && !ctx.stopSignal?.aborted && asPlainObject(result.result)?.status === 'succeeded') {
+        try {
+          const image = await source.readImage(ctx.signal ?? source.signal);
+          if (image && !('status' in image) && !ctx.signal?.aborted && !ctx.stopSignal?.aborted && source.isCurrent?.() !== false) {
+            ctx.attachImage(image, source.signal, () => !ctx.stopSignal?.aborted && source.isCurrent?.() !== false);
+          }
+        } catch (error) {
+          fireAndForget(Promise.reject(error), { tag: 'VoiceConversation.browserObservation', logError: false });
+        }
       }
       if (result.ok && result.voiceApprovalGuidance === 'spoken_decision' && !isVoiceBrowserReviewId(asPlainObject(result.result)?.artifactId)) {
         recordVoiceSpokenDecisionRequestsFromResult(resolveDecisionLedger(), actionId, result);

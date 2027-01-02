@@ -28,6 +28,7 @@ import { createDeferred } from '@/dev/testkit';
 import { createRealtimeBargeInCoordinator } from '../runtime/realtime/createRealtimeBargeInCoordinator';
 import type { BrowserRuntimeControlAdapter } from '@/sync/domains/browser/actions/runtimeActionExecutor';
 import { createReviewedFormPage } from '../../../../cli/src/daemon/browser/automation/adapters/reviewedForm.testkit';
+import type { StreamBackgroundTaskTurn } from '../../../../cli/src/providers/broker/backgroundTaskStreaming';
 
 vi.mock('@/components/ui/media/annotation/AnnotatorCanvas', async () => await import('@/components/ui/media/annotation/AnnotatorCanvas.web'));
 
@@ -499,14 +500,15 @@ describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) ||
                 const event = encodeOpenAiToolResult(delivery[0]) as { item: { output: string } };
                 output = event.item.output;
             } else {
-                const directTurn = bindDirectVoiceTurn(() => async request => {
+                const stream: StreamBackgroundTaskTurn = async request => {
                     if ('toolResults' in request) {
                         expect(request.toolResults[0]?.id).toBe(callId);
                         output = request.toolResults[0]?.output;
                         return { text: 'I read the form.', toolCalls: [] };
                     }
                     return { text: '', toolCalls: [{ id: callId, name: VOICE_ACTION_FUNCTION_NAME, args: { t: VOICE_ACTION_EXECUTE_TOOL_NAME, args } }] };
-                });
+                };
+                const directTurn = bindDirectVoiceTurn(() => stream);
                 await runVoiceAgentTurnWithTools({
                     sessionId: VOICE_AGENT_GLOBAL_SESSION_ID, userText: 'Read this form.', durableLocalId: callId,
                     voiceAgentSessions: {
@@ -829,7 +831,10 @@ describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) ||
 
         // The person covers something on the still, then leaves: the uncovered one must not come up behind it.
         await showDraft(matchingDraft);
-        expect(await draw(await getPicture())).toMatchObject({ ok: true });
+        const voiceLabel = 'Voice label on this picture';
+        expect(await apply(await getPicture(), { operations: [...operations, { kind: 'mark.add', mark: {
+            id: 'voice-label', kind: 'text', at: { x: 300, y: 300 }, text: voiceLabel, color: 'blue', size: 'm',
+        } }] })).toMatchObject({ ok: true });
         const { document } = matchingDraft.annotationDraftByViewId[viewId]!;
         const { installImageAnnotationCanvasBoundary } = await import('@/dev/testkit/mocks/imageAnnotationCanvas');
         const canvas = installImageAnnotationCanvasBoundary();
@@ -838,6 +843,10 @@ describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) ||
             coveredPicture = await getPicture(false, new Uint8Array([9, 8, 7]));
             expect(canvas.encodeCount()).toBe(1);
             expect(canvas.events).toContain('vectorFill');
+            expect({
+                voiceText: [...canvas.textDraws],
+                attachment: await draft.feature.readSharedObservation('Shared tab', 'session_attachment')?.readImage(signal),
+            }).toEqual({ voiceText: [voiceLabel], attachment: { kind: 'image', mimeType: 'image/png', bytes: pixels } });
         } finally {
             vi.unstubAllGlobals();
         }

@@ -201,6 +201,7 @@ type RegisteredVoiceVisualFeature = Omit<VoiceVisualFeatureModule,
     subscribeSharedContext(listener: () => void): () => void;
     /** The picture a turn may carry, typed or spoken: only what is shared now, under the person's Visual observation choice. */
     readSharedObservation(label: string, delivery?: SharedPictureDelivery): SharedVoiceObservation | null;
+    readMarkedBrowserObservation(selection: VoiceVisualSelection): SharedVoiceObservation | null;
     prepareSharedSpokenTurn(
         turnId: string, destination: string, signal: AbortSignal, requireDisclosedDestination?: boolean, reason?: 'reconnect',
     ):
@@ -244,7 +245,7 @@ function readSharedBrowserObservation(
     // A drawing goes once, then the live page. A covered one never gives way to it, so it goes with every question.
     const marked = draft && (draft.document.crop || draft.document.marks.length)
         && ((snapshot && concealment) || !sentToConnection?.has(draft.document)) ? draft : null;
-    const heldGuidance = draft && sentDrawings && held?.readGuidance(draft);
+    const heldGuidance = draft && held?.readGuidance(draft);
     const guidance = heldGuidance && (marked || !sentToConnection?.has(heldGuidance)) ? heldGuidance : null;
     if (!marked && !guidance && (!snapshot || concealment)) return null;
     let isCapturedPageCurrent: (() => boolean) | undefined;
@@ -1148,7 +1149,7 @@ export async function registerVoiceVisualFeature(
                 if (!browser) return 'Nothing is shared with Voice now, so there is no window, display or Browser tab to look at, click, type or send a form in, no marked picture and no recording to send. When asked for one, also as "this page" or "this form", say so and that it can be shared from the Voice card; ask for no Session and start none for it. Never send a message about a picture or recording without it.';
                 const input = browser.access === 'see' ? seeOnly
                     : ' To click a link or ordinary button, call browser.automation.tap with input {"payload":{"locator":"<selector>"}}. Prefer the snapshot’s returned selector for the intended control or row. Use a role and name only when the name is unique and the list is complete. Fill independent known fields together in one answer, with one browser.automation.setValue call per field in order. If a change can rebuild the form or change the next field’s options, make that change, then read the updated page before choosing the next field. Read again after navigation or a stale target. On a refusal or takeover, say which fields succeeded, what stopped the work, and which fields were not started. Wait for explicit handback and read again before filling more. To send a form, call browser.automation.click with {"payload":{"reviewedClick":{"locator":"<send button>","field":{"locator":"<filled field>","value":"<its value>"}}}}. The person reviews it before Send. Re-sharing ends the review. Repeat the call to ask again. Example: for a known name and city, one reply holds two calls, {"actionId":"browser.automation.setValue","input":{"payload":{"locator":"#a","value":"…"}}} and {"actionId":"browser.automation.setValue","input":{"payload":{"locator":"#b","value":"…"}}}, both before you wait for a result.';
-                const held = draw ? `${draw} The person sees the exact held picture when you draw. A new image comes only with the person's next words. If a mark is refused, ask them to say it again.` : '';
+                const held = draw ? `${draw} The person sees the exact held picture when you draw. If the person asks about a marked picture and it is missing from this question, use browser.automation.snapshot with {} to request the held picture. Answer from the returned image when present. If a mark is refused, ask them to say it again.` : '';
                 return `A Browser tab is shared in ${browser.access} mode. ${actionTool} Read field and button names and selectors with browser.automation.semanticSnapshot using {} as input. getActionSpec gives each Action's payload.${input}${held} Use these Actions for this tab without delegating to a coding session.`;
             }
             const source = computer.source.target.kind === 'window' ? 'Computer window' : 'Computer display';
@@ -1166,6 +1167,11 @@ export async function registerVoiceVisualFeature(
         recordComputerPoint: (binding, pictureKey, point) => binding === registered.readComputerShare()
             && feature.recordComputerPicturePoint(binding, pictureKey, point, randomUUID),
         subscribeSharedContext: registered.subscribeShare,
+        readMarkedBrowserObservation(selection) {
+            if (registered.readVoiceVisualSelection(attempt.attemptId) !== selection || readPrivateEntryMediaSignal().aborted) return null;
+            return readSharedBrowserObservation(selection, 'Shared Browser', false, feature.readComputerPictureConcealment,
+                undefined, undefined, registered.readBrowserPictures(selection.accountScope, selection.target));
+        },
         readSharedObservation(label, delivery) {
             const sessionAttachment = delivery === 'session_attachment';
             if (readPrivateEntryMediaSignal().aborted) return null;
