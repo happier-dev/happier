@@ -13,14 +13,9 @@ import { claimAutomationRun } from '@/app/automations/automationClaimService';
 import { materializeWorkflowAcceptedSnapshotFixture } from './workflowAcceptedSnapshot';
 import { fetchOtherComputerSignIn } from './otherComputerSignIn.testkit';
 import { startWorkflowApprovedOperationServer } from './workflowApprovedOperationServer.testkit';
+import type { WorkflowSharedMachineServerInput } from './workflowSharedMachineServer.testkit.mjs';
 
-/** Existing real HTTP/auth/storage fixture, with the grant owned by Machine access. */
-export type WorkflowSharedMachineServerInput = Readonly<{
-    encryptedGuest?: true;
-    /** One computer belongs to another plain Account. */
-    splitPlainOwners?: true;
-    splitEncryptedOwners?: NonNullable<Parameters<typeof startWorkflowApprovedOperationServer>[0]>['e2ee'];
-}>;
+export type { WorkflowSharedMachineServerInput } from './workflowSharedMachineServer.testkit.mjs';
 
 export async function startWorkflowSharedMachineServer(input: WorkflowSharedMachineServerInput = {}) {
     const server = await startWorkflowApprovedOperationServer({ workflowSessions: true,

@@ -89,7 +89,7 @@ import { testAccountActionCustody } from '../../../../apps/cli/src/rpc/handlers/
 import type { RpcHandler } from '../../../../apps/cli/src/api/rpc/types';
 import { ACTION_API_SERVER_ORIGIN } from '@happier-dev/protocol/socketRpc';
 import type { ExternalActionDaemonDispatchRequest } from '@happier-dev/protocol/actions/externalActionApi';
-import type { WorkflowSharedMachineServerInput } from '../../../../apps/server/sources/testkit/workflowSharedMachineServer.testkit';
+import type { WorkflowSharedMachineServerInput } from '@happier-tests/server-workflow-shared-machine';
 
 const localConfiguration = vi.hoisted(() => ({ paths: {} as Record<string, string> }));
 // Isolate the daemon's OS configuration paths; custody, identity-file reads and

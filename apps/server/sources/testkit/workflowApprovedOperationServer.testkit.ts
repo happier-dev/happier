@@ -82,6 +82,8 @@ import { pluginDataRoutes } from '@/app/api/routes/plugins/data/pluginDataRoutes
 import { kvRoutes } from '@/app/api/routes/kv/kvRoutes';
 import { SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1 } from '@happier-dev/protocol/server/http/requestBodyBoundsV1';
 
+import type { WorkflowFixtureMachineEncryption } from './workflowSharedMachineServer.testkit.mjs';
+
 type WorkflowApprovedOperationReceiverTransport = Readonly<{
     request: Parameters<ExternalActionForwardRpcCall>[0];
     /** Use the actual registered Home socket, including its exact-target guard. */
@@ -108,11 +110,7 @@ export async function startWorkflowApprovedOperationServer(input: Readonly<{
     requireE2ee?: boolean;
     secondMachineOwner?: 'e2ee' | 'plain';
     readInstallationXWingPublicKey?(keys: tweetnacl.SignKeyPair): Promise<Uint8Array>;
-    /** The owning client supplies codecs; Home stores only opaque Machine content. */
-    e2ee?: Readonly<({ contentPublicKey: Uint8Array; accountScopedWriteV2At?: Date; settingsCiphertext?: string }
-        | { readInstallationXWingPublicKey(keys: tweetnacl.SignKeyPair): Promise<Uint8Array> }) & {
-        encodeMachine(key: Uint8Array, value: unknown): string;
-        decodeMachine(key: Uint8Array, value: string): unknown }>;
+    e2ee?: WorkflowFixtureMachineEncryption;
 }> = {}) {
     // These isolated databases share a process with the real Home identity
     // owner. A later fixture must retain its already initialized identity.
