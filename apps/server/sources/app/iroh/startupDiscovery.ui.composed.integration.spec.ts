@@ -1,4 +1,4 @@
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import Fastify from 'fastify';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -6,17 +6,24 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest
 import type { Fastify as AppFastify } from '@/app/api/types';
 import { installHomeIrohIngress } from '@/app/api/irohIngress';
 import { featuresRoutes } from '@/app/api/routes/features/featuresRoutes';
+import { auth } from '@/app/auth/auth';
 import { enableAuthentication } from '@/app/api/utils/enableAuthentication';
 import { enableSchemaValidation } from '@/app/api/utils/enableSchemaValidation';
 import { createHomeConnectionDescriptorContinuityStoreForServer } from '@/app/features/homeConnectionDescriptorContinuity';
 import { resetHomeConnectionDescriptorRevisionOwnerForTests } from '@/app/features/homeConnectionDescriptorPublication';
 import { readHomeConfigEnv } from '@/app/home/settings/homeSettings';
 import { resolveBoundServerListener } from '@/app/runtime/startupReceipt';
+import { db } from '@/storage/db';
 import { initializeServerIdentityCache } from '@/app/serverIdentity/serverIdentity';
 import { createInferredTailscaleAddress } from '@/testkit/inferredTailscaleAddress';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { fetchServerFeaturesSnapshot, readServerIdentityIdFromFeaturesSnapshot } from '../../../../cli/src/features/serverFeaturesClient';
 import { resolveReversePairingHome } from '../../../../ui/sources/auth/pairing/resolveReversePairingHome';
+import { createPersonalHomeBackup } from '../../../../../packages/cli-common/src/firstPartyRuntime/personalHome/backup';
+import { resolvePersonalHomeRuntimeArtifactPaths, resolvePersonalHomeRuntimeLayout } from '../../../../../packages/cli-common/src/firstPartyRuntime/personalHome/layout';
+import { restorePersonalHomeBackup } from '../../../../../packages/cli-common/src/firstPartyRuntime/personalHome/restore';
+import { refreshAuthenticatedServerFeaturesSnapshot, resetServerFeaturesClientForTests } from '../../../../ui/sources/sync/api/capabilities/serverFeaturesClient';
+import { adoptHomeProfile, getServerProfileById } from '../../../../ui/sources/sync/domains/server/serverProfiles';
 import { readHomeIrohEndpointLifecycleState, resetHomeIrohEndpointStateForTests } from './homeIrohEndpoint';
 import { loadHomeIrohNativeLifecycle, type HomeIrohNativeLifecycle } from './homeIrohNativeLifecycle';
 import { prepareHomeIrohStartup } from './startup';
@@ -33,6 +40,11 @@ const native: HomeIrohNativeLifecycle = {
     stopHomeAcceptor: async () => {},
     shutdownEndpoint: async () => {},
 };
+const nativeWithKey = (id: string): HomeIrohNativeLifecycle => ({
+    ...native,
+    createEndpoint: async (request) => ({ ...await native.createEndpoint(request), endpointId: id }),
+    getEndpointStatus: async () => ({ endpointId: id, directAddresses: [], active: true }),
+});
 vi.mock('./homeIrohNativeLifecycle', () => ({ loadHomeIrohNativeLifecycle: vi.fn(() => native) }));
 
 describe('Home discovery after optional Iroh startup fails', () => {
@@ -189,5 +201,132 @@ describe('Home discovery after optional Iroh startup fails', () => {
                 }
             },
         );
+    });
+});
+
+describe('a Home restored from its own backup on a computer with a new connection key', () => {
+    let harness: LightSqliteHarness;
+    beforeAll(async () => {
+        harness = await createLightSqliteHarness({
+            tempDirPrefix: 'home-restored-iroh-', initAuth: true, initEncrypt: true,
+            env: {
+                HAPPIER_MANAGED_RELAY_PURPOSE: 'personal-home',
+                HAPPIER_IROH_RELAY_POLICY: 'automatic',
+                HAPPIER_IROH_RELAY_URLS: 'https://relay.example.test',
+            },
+        });
+    }, 120_000);
+    afterEach(async () => {
+        vi.mocked(loadHomeIrohNativeLifecycle).mockImplementation(() => native);
+        resetServerFeaturesClientForTests();
+        harness.resetEnv();
+    });
+    afterAll(async () => { if (harness) await harness.close(); });
+
+    async function startHome(params: Readonly<{ dataDir: string; endpointId: string; port: number; anonymousSignup: '0' | '1' }>) {
+        await resetHomeIrohEndpointStateForTests();
+        resetHomeConnectionDescriptorRevisionOwnerForTests();
+        vi.mocked(loadHomeIrohNativeLifecycle).mockImplementation(() => nativeWithKey(params.endpointId));
+        process.env.HAPPIER_SERVER_LIGHT_DATA_DIR = params.dataDir;
+        process.env.AUTH_ANONYMOUS_SIGNUP_ENABLED = params.anonymousSignup;
+        delete process.env.HAPPIER_PUBLIC_SERVER_URL;
+        const continuityStore = createHomeConnectionDescriptorContinuityStoreForServer(process.env);
+        if (!continuityStore) throw new Error('Expected file-backed continuity');
+        const app = Fastify({ logger: false });
+        enableSchemaValidation(app);
+        const ingress = installHomeIrohIngress(app);
+        enableAuthentication(app as AppFastify);
+        featuresRoutes(app as AppFastify, { homeConnectionDescriptorContinuityStore: continuityStore });
+        const origin = await app.listen({ host: '127.0.0.1', port: params.port });
+        process.env.HAPPIER_CANONICAL_SERVER_URL = origin;
+        await prepareHomeIrohStartup(process.env)({
+            listener: resolveBoundServerListener(app), ingressPort: await ingress.listen(), continuityStore,
+        });
+        return { origin, port: Number(new URL(origin).port), close: async () => { await app.close(); } };
+    }
+
+    it('stays the same Home for an App that knew it, while another Home and an older description do not', async () => {
+        const layoutIn = (name: string) => resolvePersonalHomeRuntimeLayout({
+            homeDir: join(harness.baseDir, name), platform: 'linux', mode: 'user',
+            env: { HAPPIER_SERVER_LIGHT_DATA_DIR: join(harness.baseDir, name, 'data') },
+        });
+        const first = layoutIn('first-computer');
+        const second = layoutIn('second-computer');
+        await mkdir(first.publicFilesDir, { recursive: true });
+        await mkdir(first.privateFilesDir, { recursive: true });
+        await writeFile(first.databasePath, 'sqlite-fixture');
+        await writeFile(first.masterSecretPath, 'master-secret-fixture');
+        const identity = await initializeServerIdentityCache(process.env);
+        if (!identity) throw new Error('Expected a Home identity');
+        const account = await db.account.create({ data: { publicKey: 'restored-home-account', encryptionMode: 'plain' } });
+        const token = await auth.createToken(account.id, undefined, { signIn: 'new', kind: 'account', authority: 'present_user' });
+        const keys = { first: '1'.repeat(64), second: '2'.repeat(64) };
+        let running: Readonly<{ close: () => Promise<void> }> | null = null;
+        const stop = async () => { await running?.close(); running = null; };
+        try {
+            const original = await startHome({ dataDir: first.dataDir, endpointId: keys.first, port: 0, anonymousSignup: '0' });
+            running = original;
+            const { origin, port } = original;
+            const profile = await adoptHomeProfile({ descriptor: { serverUrl: origin, homeServerIdentityId: identity }, source: 'manual' });
+            const openHome = async () => await refreshAuthenticatedServerFeaturesSnapshot({
+                credentials: { token, secret: Buffer.alloc(32, 8).toString('base64url') }, serverId: profile.id, force: true,
+                scopedTransport: { canonicalServerUrl: origin, runtimeOrigin: origin, carrier: 'https', release: async () => {} },
+            });
+            const knownKey = () => getServerProfileById(profile.id)?.homeConnectionDescriptor?.endpoints
+                .flatMap((endpoint) => endpoint.kind === 'iroh' ? [endpoint.endpointId] : []);
+            expect(await openHome()).toMatchObject({ status: 'ready' });
+            expect(getServerProfileById(profile.id)?.homeConnectionDescriptor?.revision).toBe(1);
+            expect(knownKey()).toEqual([keys.first]);
+            await stop();
+
+            const backup = await createPersonalHomeBackup({
+                layout: first, outputPath: join(harness.baseDir, 'home.tar'), stagingDir: join(harness.baseDir, 'staging'),
+                homeServerIdentityId: identity, schemaVersion: '1', happierVersion: '0.3.0', configuration: {},
+                sqlite: { checkpoint: async () => ({ busy: 0 }), quickCheck: async () => true, close: async () => undefined },
+            });
+            // The new computer's empty runtime still accepts its first Account, so it announces nothing yet.
+            running = await startHome({ dataDir: second.dataDir, endpointId: keys.second, port, anonymousSignup: '1' });
+            await expect(readFile(resolvePersonalHomeRuntimeArtifactPaths(second).irohEndpointDescriptorPath)).rejects.toMatchObject({ code: 'ENOENT' });
+            await stop();
+            const restored = await restorePersonalHomeBackup({
+                layout: second, archivePath: backup.path, expectedHomeServerIdentityId: identity, confirmOverwrite: true,
+                isSchemaSupported: async () => true,
+                sqliteMaintenance: async () => ({ checkpoint: async () => ({ busy: 0 }), quickCheck: async () => true, close: async () => undefined }),
+                runMigrations: async () => undefined,
+                verifyStagedIdentity: async () => true,
+                inspectConfigurationStorage: async () => ({ targetPath: join(second.configDir, 'server.env'), incomingBytes: 0, rollbackBytes: 0 }),
+                prepareConfiguration: async () => ({
+                    rollbackArtifact: join(second.configDir, 'server.env.00000000-0000-4000-8000-000000000001.restore-rollback'),
+                    apply: async () => undefined, rollback: async () => undefined,
+                }),
+                startHome: async () => {
+                    running = await startHome({ dataDir: second.dataDir, endpointId: keys.second, port, anonymousSignup: '0' });
+                },
+            });
+            expect(restored).toMatchObject({ outcome: 'restored' });
+            expect(await openHome()).toMatchObject({ status: 'ready' });
+            expect(knownKey()).toEqual([keys.second]);
+            const known = getServerProfileById(profile.id);
+            const answer = await (await fetch(`${origin}/v1/features/authenticated`, { headers: { authorization: `Bearer ${token}` } })).text();
+            await stop();
+
+            // The first computer comes back with its older description.
+            running = await startHome({ dataDir: first.dataDir, endpointId: keys.first, port, anonymousSignup: '0' });
+            expect(await openHome()).toMatchObject({ status: 'ready' });
+            expect(getServerProfileById(profile.id)?.homeConnectionDescriptor).toEqual(known?.homeConnectionDescriptor);
+            await stop();
+
+            // Another Home answers at the same address.
+            expect(answer).toContain(identity);
+            const other = Fastify({ logger: false });
+            running = { close: async () => { await other.close(); } };
+            other.get('/v1/features/authenticated', async (_request, reply) => await reply.type('application/json')
+                .send(answer.replaceAll(identity, `srv_${'f'.repeat(32)}`)));
+            await other.listen({ host: '127.0.0.1', port });
+            expect(await openHome()).toEqual({ status: 'error', reason: 'identity_conflict' });
+            expect(getServerProfileById(profile.id)?.homeConnectionDescriptor).toEqual(known?.homeConnectionDescriptor);
+        } finally {
+            await stop();
+        }
     });
 });

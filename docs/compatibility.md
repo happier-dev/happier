@@ -21117,7 +21117,11 @@ If publisher history is lost or disconnected, the CLI refuses a lower revision
 with `stale_home_descriptor`; different Home authority is `identity_mismatch`,
 and different content at the same revision is `home_descriptor_conflict`.
 Recovery restores that Home's own verified continuity before republishing; it
-does not lower the client's admitted frontier. A shared-database consumer's
+does not lower the client's admitted frontier. A Personal Home backup carries no
+publisher history. Its restore raises the destination's revision to the current
+time in seconds before the restored Home starts, never lowers it, and keeps a
+retained endpoint pin, so clients that know the Home follow it without signing in
+again. A shared-database consumer's
 private continuity therefore belongs with that consumer when its server moves.
 Public privacy-reduced observations do not allocate a revision or erase private
 facts from the retained authenticated descriptor. In 0.3 development the daemon

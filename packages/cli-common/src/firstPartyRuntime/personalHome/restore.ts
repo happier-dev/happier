@@ -14,6 +14,7 @@ import {
   type PersonalHomeRestorableConfigurationV1,
 } from './configuration.js';
 import { createPersonalHomePathProtection } from './protection.js';
+import { advanceRestoredHomeConnectionDescriptorRevision } from './restoredHomeConnectionDescriptor.js';
 import { removePathDurably, renamePersonalHomePathDurably, replacePersonalHomeFileDurably, syncPersonalHomeParentDirectory } from './durableFile.js';
 import { preparePersonalHomeRestorePromotionSources } from './restorePromotion.js';
 import type { PersonalHomeAuthenticatedReadiness } from './readiness.js';
@@ -670,6 +671,7 @@ async function restorePersonalHomeBackupFromSnapshot(params: Readonly<{ layout: 
           throw new PersonalHomeRestoreError('restore_failed', 'Restored Personal Home account/session counts differ from the verified post-migration stage.');
         }
       }
+      await advanceRestoredHomeConnectionDescriptorRevision(params.layout, protectPersonalHomeRestorePath);
       journal.phase = 'activating'; await writeJournal(journalPath, journal); if (params.startHome) await params.startHome(); if (params.healthCheck && !(await params.healthCheck())) throw new Error('Personal Home health check failed'); if (params.verifyIdentity && !(await params.verifyIdentity(manifest))) throw new Error('Personal Home identity verification failed');
       if (params.requireAuthenticatedAttestation === true && !params.attestActivatedHome) throw new Error('Canonical Personal Home authenticated readiness is required');
       if (params.attestActivatedHome) {

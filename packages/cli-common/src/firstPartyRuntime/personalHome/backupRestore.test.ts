@@ -9,7 +9,7 @@ import * as tar from 'tar';
 
 import { createPersonalHomeBackup } from './backup.js';
 import { createPersonalHomeArchive, extractVerifiedPersonalHomeArchive, extractVerifiedPersonalHomeArchiveSnapshot, PERSONAL_HOME_BACKUP_QUICK_INSPECTION_MAX_HEADERS, PERSONAL_HOME_BACKUP_QUICK_INSPECTION_MAX_MANIFEST_BYTES, readPersonalHomeArchiveManifestMetadata, verifyPersonalHomeArchive, verifyPersonalHomeArchiveSnapshot, withPrivatePersonalHomeArchiveSnapshot } from './archive.js';
-import { resolvePersonalHomeRuntimeLayout } from './layout.js';
+import { resolvePersonalHomeRuntimeArtifactPaths, resolvePersonalHomeRuntimeLayout } from './layout.js';
 import { finalizePersonalHomeRestoreWithLease, hasMeaningfulPersonalHomeData, inspectPersonalHomeRestoreRecovery, recoverPersonalHomeRestoreWithLease, restorePersonalHomeBackup as restorePersonalHomeBackupOwner } from './restore.js';
 import { isAllowedPersonalHomeBackupDirectoryPath, parsePersonalHomeBackupManifest } from './manifest.js';
 import { preparePersonalHomeSanitizedConfiguration } from './productionAdapters.js';
@@ -463,6 +463,48 @@ describe('Personal Home backup and restore owner', () => {
       expect(restored.outcome).toBe('restored');
       expect(await readFile(join(destination.layout.dataDir, 'server-storage-keyring.json'), 'utf8')).toBe(storageKeyring);
       expect(await readFile(join(destination.layout.dataDir, 'server-auth-keyring.json'), 'utf8')).toBe(authKeyring);
+    } finally {
+      await rm(source.root, { recursive: true, force: true });
+      await rm(destination.root, { recursive: true, force: true });
+    }
+  });
+
+  it.each([
+    ['no number yet', null, 'raised'],
+    ['a lower number', { revision: 4, contentKey: `v1:i:${'a'.repeat(64)}`, irohEndpointId: 'b'.repeat(64) }, 'raised'],
+    ['a higher number', { revision: 9_000_000_000, contentKey: `v1:i:${'a'.repeat(64)}`, irohEndpointId: 'b'.repeat(64) }, 'kept'],
+    ['a record it cannot read', 'not a record', 'kept'],
+  ] as const)('counts connection descriptions on from above earlier ones when the destination has %s', { timeout: 30_000 }, async (_name, existing, result) => {
+    const source = await fixture();
+    const destination = await fixture();
+    try {
+      const recordPath = resolvePersonalHomeRuntimeArtifactPaths(destination.layout).irohEndpointDescriptorPath;
+      const existingBytes = typeof existing === 'string' ? existing : JSON.stringify(existing);
+      if (existing) {
+        await mkdir(dirname(recordPath), { recursive: true });
+        await writeFile(recordPath, existingBytes);
+      }
+      const backup = await createPersonalHomeBackup({
+        layout: source.layout, outputPath: join(source.layout.backupsDir, 'home-description.tar'), stagingDir: join(source.root, 'staging'),
+        homeServerIdentityId: 'home-identity', schemaVersion: '1', happierVersion: '0.0.0', configuration: {}, sqlite: sqliteOk,
+      });
+      const before = Math.floor(Date.now() / 1000);
+      let atStart = '';
+      const restored = await restorePersonalHomeBackup({
+        layout: destination.layout, archivePath: backup.path, expectedHomeServerIdentityId: 'home-identity', confirmOverwrite: true, prepareConfiguration,
+        startHome: async () => { atStart = await readFile(recordPath, 'utf8'); },
+      });
+      expect(restored.outcome).toBe('restored');
+      if (result === 'kept') {
+        expect(atStart).toBe(existingBytes);
+      } else {
+        const record = JSON.parse(atStart) as Record<string, unknown>;
+        expect(record.revision).toBeGreaterThanOrEqual(before);
+        if (existing && typeof existing !== 'string') {
+          expect(record).toEqual({ ...existing, revision: record.revision });
+        }
+        expect((await stat(recordPath)).mode & 0o777).toBe(0o600);
+      }
     } finally {
       await rm(source.root, { recursive: true, force: true });
       await rm(destination.root, { recursive: true, force: true });
