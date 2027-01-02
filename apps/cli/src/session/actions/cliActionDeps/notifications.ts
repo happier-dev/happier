@@ -333,7 +333,8 @@ function createCliNotificationActionDepsForHost(
         selectsInbox && outboundChannels?.length === 0 ? undefined : send(),
         sendsToInbox ? writeInbox() : undefined,
       ]);
-      if (!sendsToInbox && sent.status === 'rejected') return notificationFailure(sent.reason);
+      // A family can reject after another destination has confirmed delivery.
+      if (!sendsToInbox && sent.status === 'rejected' && reached.length === 0) return notificationFailure(sent.reason);
       const outboundCounts = sent.status === 'fulfilled' && sent.value ? sent.value : {
         attemptedChannels: reached.length + notReached.length, deliveredChannels: reached.length,
       };

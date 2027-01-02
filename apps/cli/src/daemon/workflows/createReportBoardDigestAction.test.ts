@@ -1,4 +1,7 @@
 import { once } from 'node:events';
+import { createPluginHttpFixture } from '@happier-dev/plugin-sdk/testing';
+import { manifest as outboundNotifyManifest } from '../../../../../packages/plugins/outbound-notify/src/manifest';
+import { senders } from '../../../../../packages/plugins/outbound-notify/src/send';
 import { createServer } from 'node:http';
 import { describe, expect, it, vi } from 'vitest';
 import axios from '@/api/client/credentialAxios';
@@ -207,6 +210,127 @@ describe('createCliReportBoardDigestAction', () => {
         await fixture?.dispose();
       } finally {
         vi.mocked(axios.get).mockReset();
+        vi.mocked(axios.post).mockReset();
+        vi.mocked(readStoredCredentials).mockReset();
+        resetActiveAccountSettingsSnapshotForTests();
+      }
+    }
+  });
+
+  it('reports each outcome when connected Email accepts a PDF that ntfy refuses', async () => {
+    const accountId = 'mixed-digest-owner';
+    const machineId = 'mixed-digest-machine';
+    const serverIdentityId = 'srv_mixed_digest_home';
+    const serverHttpBaseUrl = 'https://mixed-digest-home.example';
+    const credentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: accountId,
+      provenance: { v: 1, kind: 'terminal', authority: AUTH_TOKEN_KIND_AUTHORITIES.terminal } })).toString('base64url')}.fixture`, encryption: null };
+    let refuseEmail = false;
+    let emailAttempts = 0;
+    const { settings, scopeKey, sent, channelId, destination, seedConnection, start } = createConnectedEmailChannelFixture({
+      credentials, serverHttpBaseUrl, serverIdentityId, machineId, refuseSubmission: () => {
+        emailAttempts += 1;
+        return refuseEmail;
+      },
+    });
+    const ntfyChannelId = `${outboundNotifyManifest.id}/ntfy`;
+    let loseNtfyAcknowledgement = false;
+    const posts: unknown[] = [];
+    const receiver = createServer(async (request, response) => {
+      const chunks: Buffer[] = [];
+      for await (const chunk of request) chunks.push(Buffer.from(chunk));
+      posts.push(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+      if (loseNtfyAcknowledgement) request.socket.destroy();
+      else response.writeHead(202).end();
+    });
+    receiver.listen(0, '127.0.0.1');
+    await once(receiver, 'listening');
+    let runtime: Awaited<ReturnType<typeof start>> | undefined;
+    try {
+      const address = receiver.address();
+      if (!address || typeof address === 'string') throw new Error('Loopback ntfy receiver unavailable');
+      const ntfyUrl = `http://127.0.0.1:${address.port}`;
+      const ntfy = createStablePluginNotificationsOwner({ categories: [], channels: [{
+        provenance: 'external', source: { kind: 'path' }, pluginId: outboundNotifyManifest.id,
+        definition: { id: 'ntfy', kind: 'plugin', title: 'ntfy', defaultEnabled: true },
+      }], activateChannel: async () => {}, readChannel: () => ({
+        occurrenceId: 'ntfy-current', isCurrent: () => true,
+        send: (request, signal) => senders.ntfy(request, { signal, services: {
+          http: createPluginHttpFixture({ request: async (outgoing, options) => {
+            const response = await fetch(outgoing.url, { method: outgoing.method, headers: outgoing.headers,
+              signal: options?.signal, redirect: 'manual',
+              ...(outgoing.body instanceof Uint8Array ? { body: Buffer.from(outgoing.body) } : {}) });
+            return { status: response.status, finalUrl: response.url, headers: {}, body: new Uint8Array() };
+          } }),
+          settings: { forScope: () => ({ get: async id => id === 'ntfy-url' ? ntfyUrl : 'ops' }) },
+          secrets: { status: async () => ({ state: 'missing', revision: '1' }),
+            get: async () => { throw new Error('No token for fixture topic'); } },
+          logger: { warn: () => {} },
+        } }),
+      }) });
+      await seedConnection();
+      setActiveAccountSettingsSnapshot({ source: 'network', settings, settingsVersion: 1, loadedAtMs: 1,
+        settingsSecretsReadKeys: [], scopeKey, notificationChannelCatalog: notificationCatalogFixture(settings).notificationChannelCatalog });
+      vi.mocked(readStoredCredentials).mockResolvedValue(credentials);
+      runtime = await start();
+      const email = runtime.registry.pluginNotifications;
+      if (!email) throw new Error('Email channel not active');
+      const { controller } = runtime;
+      const persist = vi.fn(async () => ({ artifactId: 'mixed-digest-report' }));
+      const reportsBoardDigest = createCliReportBoardDigestAction({ accountId, serverHttpBaseUrl,
+        boardArtifacts: { readBoardAccess: async () => workBoardAccessFixture({ ...board, widgets: [] }) },
+        widgetDefinitionArtifacts: { get: async () => null }, artifactStore: { readCreateMode: async () => 'plain' as const, create: persist },
+        resolveAuthorizationHeaders: async () => ({}), acquirePluginRuntimeRegistryLease: () => controller.acquireRuntimeRegistry() });
+      vi.mocked(axios.post).mockImplementation(async (_url, input) => ({
+        status: 200, data: { html: '<p>Revenue</p>', attachments: typeof input === 'object' && input !== null && 'pdf' in input && input.pdf === true
+          ? [{ filename: 'report.pdf', mime: 'application/pdf', bytesBase64: 'JVBERi0xLjQ=' }] : [] },
+      }));
+      const notification = createCliNotificationActionDeps({ credentials, serverHttpBaseUrl,
+        resolvePluginNotifications: () => ({
+          availableHostChannels: async () => [...await email.availableHostChannels(), ...await ntfy.availableHostChannels()],
+          sendHostNotification: request => (request.channelId === ntfyChannelId ? ntfy : email).sendHostNotification(request),
+        }) }, null);
+      const executor = createActionExecutor({ reportsBoardDigest, ...notification } as ActionExecutorDeps);
+      const channelDestinations = [{ channelId, destination }, { channelId: ntfyChannelId }];
+      const send = (actionRequestId: string, attachPdf = true) => executor.execute(REPORTS_BOARD_DIGEST_ACTION_ID_V1,
+        { boardId: 'revenue', attachPdf, channelDestinations },
+        { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' }, actionRequestId,
+          presentUserConfirmation: { actionId: REPORTS_BOARD_DIGEST_ACTION_ID_V1 } });
+
+      const mixed = await send('mixed-digest');
+      expect(sent).toHaveLength(1);
+      expect(Buffer.from(sent[0]!.mimeBase64, 'base64').toString('utf8')).toMatch(/application\/pdf/);
+      expect(posts).toEqual([]);
+      expect(persist).toHaveBeenCalledOnce();
+      expect(mixed).toMatchObject({ ok: true, result: { artifactId: 'mixed-digest-report',
+        attemptedChannels: 2, deliveredChannels: 1, reached: [{ channelId, destination }],
+        notReached: [{ channelId: ntfyChannelId, reason: 'notification_attachments_unsupported' }] } });
+
+      refuseEmail = true;
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        await expect(send('total-refusal')).resolves.toMatchObject({ ok: false, errorCode: 'notification_attachments_unsupported' });
+      }
+      expect(emailAttempts).toBe(3);
+      expect(sent).toHaveLength(1);
+      expect(posts).toEqual([]);
+
+      refuseEmail = false;
+      await expect(send('new-html-report', false)).resolves.toMatchObject({ ok: true, result: { deliveredChannels: 2 } });
+      expect(sent).toHaveLength(2);
+      expect(posts).toEqual([expect.objectContaining({ topic: 'ops' })]);
+
+      loseNtfyAcknowledgement = true;
+      await expect(send('lost-ntfy-acknowledgement', false)).resolves.toMatchObject({ ok: true, result: {
+        attemptedChannels: 2, deliveredChannels: 1, reached: [{ channelId, destination }],
+        notReached: [{ channelId: ntfyChannelId, reason: 'plugin_notification_outcome_unknown' }],
+      } });
+      expect(sent).toHaveLength(3);
+      expect(posts).toHaveLength(2);
+    } finally {
+      try {
+        await runtime?.dispose();
+      } finally {
+        receiver.close();
+        await once(receiver, 'close');
         vi.mocked(axios.post).mockReset();
         vi.mocked(readStoredCredentials).mockReset();
         resetActiveAccountSettingsSnapshotForTests();
