@@ -95,7 +95,7 @@ function hideValues(line: string): string {
         prints = /(?:^|\/)(?:echo|printf)$/u.test(text);
         const value = text.search(/[=?]/u);
         return value < 0 ? word : `${text.slice(0, value + 1)}…`;
-    }).replace(/…(?:\s+…)+/gu, '…');
+    }).replace(/\u2026(?:\s+\u2026)+/gu, '…');
 }
 
 function compactProgramLabel(command: string): string {
