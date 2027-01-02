@@ -5,7 +5,7 @@ import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAc
 import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
 import { t } from '@/text';
 import { useEntityDragDropRuntime } from './entityDragDropHooks';
-import { isComposerEntityDropDestination } from './useEntityDragChooser';
+import { isComposerEntityDropDestination, isMuteComposerDestination } from './useEntityDragChooser';
 
 export function useMountedEntityComposerMention() {
     const runtime = useEntityDragDropRuntime();
@@ -14,7 +14,7 @@ export function useMountedEntityComposerMention() {
         const source = runtime.describeSource(sourceId);
         if (!source) return Promise.resolve(null);
         // A chooser without one message to choose says nothing. The page that asks knows what to say.
-        if (!runtime.getDestinations(sourceId).some(isComposerEntityDropDestination)) {
+        if (!runtime.getDestinations(sourceId).some(entry => isComposerEntityDropDestination(entry) && !isMuteComposerDestination(entry))) {
             return Promise.resolve({ status: 'refused' as const, reason: { code: 'composerUnavailable', message: t('entityDragDrop.composer.unavailable') } });
         }
         return openMoveSheet({ runtime, sourceLabel: source.title, composerOnly: true, signal,

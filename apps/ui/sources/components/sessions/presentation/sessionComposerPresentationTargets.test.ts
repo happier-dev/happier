@@ -17,7 +17,7 @@ import { type PluginProjectionV2} from '@happier-dev/protocol/daemon/contributio
 import { type ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { formatInlineReferenceTokenV1 } from '@happier-dev/protocol/runtime/input/inlineReferenceTokenV1';
-import { createElement, Fragment } from 'react';
+import { createElement, Fragment, type ReactNode } from 'react';
 import { act } from 'react-test-renderer';
 import { createSessionFilesViewFixture, prepareSessionFilesViewTestkit } from '@/components/sessions/files/views/sessionFilesViewTestkit';
 
@@ -45,7 +45,7 @@ import { useMountedEntityComposerMention } from '@/components/ui/treeDragDrop/us
 import { Modal } from '@/modal';
 import { formatWidgetInstanceRefKeyV1 } from '@happier-dev/protocol/widgets';
 import { buildMentionRefForKindV1, MENTION_KIND_V1 } from '@happier-dev/protocol/runtime/input/mentionRefV1';
-import { normalizePluginUiProjection } from '@/sync/domains/plugins/ui/projection';
+import { EMPTY_PLUGIN_UI_PROJECTION, normalizePluginUiProjection, type PluginUiProjectionModel } from '@/sync/domains/plugins/ui/projection';
 import { composeSessionInputHandoff } from '@/sync/ops/actions/sessionInputHandoffCompose';
 import { registerSideChatActionOwner } from '@/components/sessions/sideChat/sideChatActionOwner';
 import { createSideChatPresentation } from '@/components/sessions/sideChat/sideChatPresentation';
@@ -781,7 +781,7 @@ describe('composer presentation targets', () => {
             lastKnownLocator: { v: 1 as const, displayPath: 'example/repository #42' }, title: 'Attached title', subtitle: 'example/repository' };
         const item = { kind: 'plugin', scope, contribution: { pluginId, localId: 'entry-reference' }, reference } as const;
         const context: ComposerEntityDropContext = { scope, ref: document.readCurrent().ref, snapshot: document.readCurrent(), sessions: [], workspace: null,
-            referenceHost: { projection, pluginUiProjection: normalizePluginUiProjection(projection, 'web'), machineId: 'machine-a', serverId: scope.serverId, isCurrent: () => true },
+            dragSources: normalizePluginUiProjection(projection, 'web').dragSourcesById, isDragSourcesCurrent: () => true,
             attachmentComposition: composition, dragSourceReader: index, platform: 'web', preview: { verb: 'Attach', target: 'Composer' }, reason: code => code };
         const admission = resolveComposerEntityDrop(item, context);
         expect(admission.status).toBe('allowed');
@@ -819,7 +819,10 @@ describe('composer presentation targets', () => {
         title = 'Changed before retry';
         expect((await resolveTriageEntryForDispatch({ attachments: document.readCurrent().attachments }, dispatchDeps)).attachments[0])
             .toMatchObject({ status: 'ready', context: expect.stringContaining(title) });
-        expect(resolveComposerEntityDrop(item, { ...context, attachmentComposition: { composerAttachmentsById: { [entry.id]: { ...entry, occurrenceId: 'replacement' } } } }).status).toBe('refused');
+        // The composer's own copy of the plugin decides by its value check; a composer without that attachment takes nothing.
+        expect(resolveComposerEntityDrop(item, { ...context, attachmentComposition: { composerAttachmentsById: { [entry.id]: { ...entry, valueValidator: () => false } } } }).status).toBe('refused');
+        expect(resolveComposerEntityDrop(item, { ...context, attachmentComposition: { composerAttachmentsById: {} } }).status).toBe('refused');
+        expect(resolveComposerEntityDrop(item, { ...context, isDragSourcesCurrent: () => false }).status).toBe('refused');
         expect(resolveComposerEntityDrop({ ...item, reference: { ...reference, actionId: 'session.send' } }, context).status).toBe('refused');
         controller.abort();
         expect(resolveComposerEntityDrop(item, context).status).toBe('refused');
@@ -1126,6 +1129,93 @@ describe('composer presentation targets', () => {
             expect(await keyboard.release()).toEqual({ status: 'applied' });
         });
         expect(document.readCurrent().text).toBe('[a.ts](happier-ref:file:a.ts) Before [a.ts](happier-ref:file:a.ts) after');
+    });
+
+    it('takes the pieces an Account page offers beside a Session whose computer runs another copy of that plugin', async () => {
+        activeScopeState.value = null;
+        await prepareSessionFilesViewTestkit();
+        const account = await createSessionFilesViewFixture({ serverIdentityId: 'srv_composer_drop',
+            sessionId: 'session-1', machineId: 'machine-a', rootPath: '/repo' });
+        cleanups.push(() => account.dispose());
+        const [{ captureActiveServerAccountScopeLifetime }, { installPortableAccountPluginForTest, createPortableAccountExecutableArtifact },
+            { projectAccountClientEntities }, { AppShellPluginUiProjectionValueProvider, useAppShellPluginUiProjection }] = await Promise.all([
+            import('@/sync/domains/scope/activeServerAccountScope'), import('@/dev/testkit/harness/portableAccountPlugin'),
+            import('@/sync/domains/plugins/availability/accountClientEntities'), import('@/components/appShell/plugins/AppShellPluginUiProjection')]);
+        const accountLifetime = captureActiveServerAccountScopeLifetime();
+        if (!accountLifetime) throw new Error('Expected the signed-in Account');
+        const scope = { serverId: account.scope.serverId, accountId: 'alice' };
+        const pluginId = 'happier.triage';
+        const client = { artifactId: 'triage-runtime', exportName: 'activate' };
+        const contributes = PluginContributesV2Schema.parse({ dragSources: [
+            { id: 'entry-reference', title: 'Entry', composerAttachment: 'entry', referenceSchema: TriageEntryDragReferenceV1Schema.jsonSchema, client, platforms: ['web'] },
+            { id: 'pr-drag', title: 'Pull request', referenceSchema: { type: 'object' }, client, platforms: ['web'] },
+        ] });
+        const manifest = { id: pluginId, version: '1.0.0', contributes };
+        // The page mounts from the Account's copy of the plugin; the Session's computer runs its own.
+        const origin = { ...accountLifetime.scope, custodyId: 'account-copy', sourceCustody: { kind: 'account_release' as const, pluginId,
+            version: manifest.version, archiveDigestSha256: `sha256:${'a'.repeat(64)}` } };
+        const accountProjection = { ...EMPTY_PLUGIN_UI_PROJECTION,
+            dragSourcesById: projectAccountClientEntities({ manifest: manifest as never, hostAccountOrigin: origin, projectArtifact: () => true }).dragSourcesById,
+            reactNativeBundlesById: Object.fromEntries(contributes.dragSources.map(source => [`reactNativeBundle:${pluginId}:dragSources/${source.id}`, { id: `reactNativeBundle:${pluginId}:dragSources/${source.id}`, pluginId, pluginVersion: manifest.version, occurrenceId: origin.custodyId,
+                contributionKind: 'reactNativeBundle' as const, contributionId: `dragSources/${source.id}`, generatedOwnerKind: 'clientContribution' as const,
+                artifactGraph: createPortableAccountExecutableArtifact(client), hostAccountOrigin: origin,
+                runtime: { decision: { state: 'load' as const }, loadPolicy: { source: 'installedArtifact' as const },
+                    cacheIdentity: { artifactDigest: `sha256:${'a'.repeat(64)}` } } }])),
+        } as PluginUiProjectionModel;
+        const installed = await installPortableAccountPluginForTest({ manifest: manifest as never, accountLifetime, origin, projection: accountProjection,
+            consumerDemand: new Set([`dragSources/${pluginId}/entry-reference`]),
+            activate: ((api: { dragSources: { register(id: string, runtime: unknown): void } }) => {
+                api.dragSources.register('entry-reference', triageEntryDragSourceRuntime);
+                api.dragSources.register('pr-drag', { describe: () => ({ title: 'PR 42' }) });
+            }) as never });
+        cleanups.push(() => { void installed.dispose(); });
+        const entry = createAttachmentProjectionEntry({ pluginId, localId: 'entry', typeLabel: 'Entry', occurrenceId: `${pluginId}:43` });
+        let taken: Record<string, typeof entry> = { [entry.id]: entry };
+        const document = createDocumentTarget(createSnapshot({ text: 'Look at ', selection: { start: 8, end: 8 },
+            capabilities: { text: true, references: true, attachments: true, submit: true } }));
+        cleanups.push(registerSessionComposerPresentationTarget({ serverId: scope.serverId, sessionId: 'session-1' }, { ...document,
+            readScope: () => scope, readAttachmentComposition: () => ({ composerAttachmentsById: taken }) }));
+        // The computer answers with the references it can look up, and names no drag source.
+        const computer: PluginProjectionV2 = { v: 2, generation: 43, installedPackagesById: {}, agentsById: {}, actionsById: {},
+            resourcesById: {}, settingsById: {}, familiesById: {}, diagnostics: [],
+            contributionIntrospection: { version: 1, generation: 43, diagnostics: [], contributions: [{
+                version: 1, occurrenceId: 'live', contribution: { kind: 'localId', pluginId, localId: 'pull-requests', family: 'composerReferences', qualifiedId: `${pluginId}/pull-requests` },
+                progression: { declared: true, normalized: true, merged: true },
+                registration: { requirement: 'required', state: 'bound', occurrenceId: 'live' },
+                activation: { state: 'active', occurrenceId: 'live' }, projection: { state: 'projected' },
+                consumer: 'composer-reference-host', platforms: ['cli', 'web'], diagnostics: [],
+                presentation: { kind: 'composerReference', title: 'Pull requests', icon: 'search', triggers: ['@'] },
+            }] } };
+        const referenceHost = { projection: computer, pluginUiProjection: normalizePluginUiProjection(computer, 'web'),
+            serverId: scope.serverId, machineId: 'machine-a', isCurrent: () => true };
+        const Account = ({ children }: Readonly<{ children?: ReactNode }>) => createElement(AppShellPluginUiProjectionValueProvider, {
+            value: { ...useAppShellPluginUiProjection(value => value), pluginUiProjection: accountProjection, phase: 'current', accountLifetime, serverId: scope.serverId },
+            children });
+        const mounted = await renderHook(() => ({ runtime: useEntityDragDropRuntime(), mention: useMountedEntityComposerMention() }), {
+            wrapper: ({ children }) => createElement(Account, null, children, createElement(ComposerEntityDropTarget, {
+                id: 'composer', scope, refValue: document.readCurrent().ref, bounds: () => ({ x: 0, y: 0, width: 200, height: 100 }),
+                presented: true, editable: true, kinds: ['file', 'composerReference'], referenceHost, inputRef: { current: null } })) });
+        const offer = async (localId: string, reference: unknown) => {
+            cleanups.push(mounted.getCurrent().runtime.registerSource({ id: localId, scope, isCurrent: () => true, describe: () => ({ title: localId }),
+                getItem: () => ({ kind: 'plugin', scope, contribution: { pluginId, localId }, reference }) as never }));
+            return mounted.getCurrent().mention(localId, new AbortController().signal);
+        };
+        expect(await offer('entry-reference', {
+            entryRef: { source: { pluginId: 'happier.example.source', localId: 'example-forge' }, kindId: 'pull-request', collisionScope: 'example/repository', entryId: '42' },
+            sourceInstance: { source: { pluginId: 'happier.example.source', localId: 'example-forge' }, sourceInstanceId: '11111111-1111-4111-8111-111111111111' },
+            lastKnownLocator: { v: 1, displayPath: 'example/repository #42' }, title: 'Attached title', subtitle: 'example/repository',
+        })).toEqual({ status: 'applied' });
+        expect(document.readCurrent().attachments).toMatchObject([{ attachment: entry.identity }]);
+        expect(await offer('pr-drag', buildComposerReferenceMentionPayloadV1({ reference: { pluginId, localId: 'pull-requests' },
+            candidate: { id: 'pr:42', label: 'PR 42' } }))).toEqual({ status: 'applied' });
+        expect(document.readCurrent().references).toContainEqual(expect.objectContaining({ kind: 'happier.composerReference', label: 'PR 42' }));
+
+        // A message box that can't take the piece is no message to choose: the page that asked says what to do, without a chooser.
+        taken = {};
+        const chooser = vi.spyOn(Modal, 'show');
+        cleanups.push(() => chooser.mockRestore());
+        expect(await Promise.race([mounted.getCurrent().mention('entry-reference', new AbortController().signal),
+            vi.waitFor(() => expect(chooser).toHaveBeenCalled()).then(() => 'asked')])).toMatchObject({ status: 'refused', reason: { code: 'composerUnavailable' } });
     });
 
     it('offers a page the messages that stand on the screen: none is said, one is taken, between two people choose', async () => {

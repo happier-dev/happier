@@ -90,16 +90,13 @@ export const ComposerEntityDropTarget = React.memo(function ComposerEntityDropTa
     const platform = resolvePluginUiClientExecutablePlatform();
     // Carry frames reuse the canonical normalized map; they do not normalize
     // every plugin family or recompile attachment schemas while hovering.
-    // Composers without a daemon referenceHost (such as Discussions) fall back to Account-scoped dragSources.
-    const accountDragSources = useAppShellPluginUiProjection(
+    // Every page offers its pieces from the Account's own plugins, whichever computer the composer's Session is on.
+    const dragSources = useAppShellPluginUiProjection(
         view => areServerAccountScopesEqual(view.accountLifetime?.scope, props.scope)
             ? view.pluginUiProjection?.dragSourcesById
             : undefined,
-        !props.referenceHost && props.presented,
-    );
-    const dragSources = props.referenceHost?.pluginUiProjection.dragSourcesById
-        ?? accountDragSources
-        ?? EMPTY_PLUGIN_UI_PROJECTION.dragSourcesById;
+        props.presented,
+    ) ?? EMPTY_PLUGIN_UI_PROJECTION.dragSourcesById;
     const dropPosition = React.useRef<Readonly<{ pointer: WindowPointer; offset: number }> | null>(null);
     type HoverResolutionCache = Readonly<{
         item: EntityDragItemV1;
@@ -208,7 +205,7 @@ export const ComposerEntityDropTarget = React.memo(function ComposerEntityDropTa
             }
         };
     }, [runtime, props.id, props.externalFilesActive, props.editable, props.presented]);
-    const contributions = props.referenceHost?.projection.contributionIntrospection?.contributions;
+    const takesReferences = Boolean(props.referenceHost) && props.kinds.includes('composerReference');
     const acceptedKinds = React.useMemo<readonly EntityDragKindV1[]>(() => {
         // A destination row carries Board, Discussion and Artifact pages as well as Session files;
         // an open Workspace tab resolves through the same canonical destination owner.
@@ -216,20 +213,13 @@ export const ComposerEntityDropTarget = React.memo(function ComposerEntityDropTa
         if (routerFacts) kinds.add('workspace-tab');
         if (props.kinds.includes('session')) kinds.add('session');
         if (props.kinds.includes('file')) kinds.add('repository-file');
-        if (props.kinds.includes('composerReference') && contributions) {
-            for (const record of contributions) {
-                if (record.contribution.kind === 'localId' && record.contribution.family === 'dragSources') {
-                    kinds.add(`plugin:${record.contribution.pluginId}/${record.contribution.localId}`);
-                }
-            }
-        }
         for (const key in dragSources) {
             if (!Object.hasOwn(dragSources, key)) continue;
             const source = dragSources[key]!;
-            if (source.definition.composerAttachment) kinds.add(`plugin:${source.pluginId}/${source.definition.id}`);
+            if (takesReferences || source.definition.composerAttachment) kinds.add(`plugin:${source.pluginId}/${source.definition.id}`);
         }
         return [...kinds];
-    }, [contributions, dragSources, props.kinds, routerFacts]);
+    }, [dragSources, props.kinds, routerFacts, takesReferences]);
     const cachedBounds = useDragSessionCachedRead(runtime, props.bounds);
     const readClearBounds = React.useCallback(() => current.current.clearBounds?.() ?? null, []);
     const cachedClearBounds = useDragSessionCachedRead(runtime, readClearBounds);

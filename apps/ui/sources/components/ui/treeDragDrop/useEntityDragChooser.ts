@@ -20,6 +20,12 @@ export function isComposerEntityDropDestination(destination: EntityDropDestinati
         : destination.label === t('entityDragDrop.composer.mentionInComposer');
 }
 
+/** A composer that can only say "unavailable": nothing a person could change there makes it take this. */
+export function isMuteComposerDestination({ admission }: EntityDropDestination): boolean {
+    return admission.status === 'refused'
+        && (admission.reason.code === 'referenceUnavailable' || admission.reason.code === 'composerUnavailable');
+}
+
 const EMPTY_OPTIONS: readonly EntityDropDestination[] = Object.freeze([]);
 
 /** Keep one staged carry through async admission and selection; dismiss never dispatches it. */
@@ -36,8 +42,7 @@ export function useEntityDragChooser(runtime: EntityDragDropRuntime, sourceId: s
                 : currentDestinations.filter(entry => entry.admission.status === 'allowed' || !composers.includes(entry));
         }
         // A read-only composer or another workspace says what to change. The rest can only say "unavailable", once.
-        const mute = composers.filter(({ admission }) => admission.status === 'refused'
-            && (admission.reason.code === 'referenceUnavailable' || admission.reason.code === 'composerUnavailable'));
+        const mute = composers.filter(isMuteComposerDestination);
         const telling = mute.length === 0 ? currentDestinations : currentDestinations.filter(entry => !mute.includes(entry));
         if (composers.length > mute.length) return telling;
         const item = runtime.getSnapshot().item;

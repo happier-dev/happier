@@ -372,6 +372,8 @@ async function preparePortableAccountPluginForTest(input: PortableAccountPluginF
     publishProjection?: boolean;
     /** Prepare several actual plugins, then admit their complete activation set together. */
     deferActivation?: boolean;
+    /** What a mounted page asks for, such as `dragSources/<plugin>/<id>`; Actions need no demand. */
+    consumerDemand?: ReadonlySet<string>;
     activateAuthentication?: PluginAccountActivationModule['activate'];
 }>, preparedArtifact?: ReturnType<typeof createPortableAccountExecutableArtifact>) {
     const platform = resolvePluginUiClientExecutablePlatform();
@@ -435,7 +437,7 @@ async function preparePortableAccountPluginForTest(input: PortableAccountPluginF
             })),
         };
     }
-    const resolved = resolveProjectedPluginUiClientExecutables({ actionProjection: { projection }, platform })
+    const resolved = resolveProjectedPluginUiClientExecutables({ actionProjection: { projection }, platform, consumerDemand: input.consumerDemand })
         .filter(entry => entry.pluginId === input.manifest.id);
     if (resolved.length === 0) throw new Error('Authored Account executable was not projected');
     const composition = getInstalledPluginUiClientExecutableComposition();

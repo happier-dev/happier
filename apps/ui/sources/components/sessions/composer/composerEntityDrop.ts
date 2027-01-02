@@ -36,7 +36,7 @@ export type ComposerEntityDropContext = Readonly<{
     platform?: PluginContributionClientPlatform;
     dragSourceReader?: PluginUiClientExecutableRegistrationReader;
     dragSources?: PluginUiProjectionModel['dragSourcesById'];
-    /** Account-scoped currency check when composerAttachments resolve without a daemon referenceHost (e.g. Discussions). */
+    /** Whether the Account that offers `dragSources` is still the one on the screen. */
     isDragSourcesCurrent?: () => boolean;
     resolveDestinationFile?: (href: string) => Extract<EntityDragItemV1, { kind: 'repository-file' }> | null;
     resolveWorkspaceTab?: (tabId: string) => Readonly<{ item: EntityDragItemV1; label?: string }> | null;
@@ -115,19 +115,17 @@ export function resolveComposerEntityDrop(item: EntityDragItemV1, context: Compo
     if (item.kind === 'plugin') {
         const host = context.referenceHost;
         const hostCurrent = Boolean(host && host.serverId === context.scope.serverId && host.isCurrent());
-        const accountSourcesCurrent = Boolean(context.dragSources && context.isDragSourcesCurrent?.());
-        if (!hostCurrent && !accountSourcesCurrent) return refuse('referenceUnavailable');
         const platform = context.platform ?? resolvePluginUiClientExecutablePlatform();
-        const sources = context.dragSources ?? host?.pluginUiProjection.dragSourcesById;
-        const source = sources?.[buildQualifiedPluginContributionKey(item.contribution)];
+        const source = context.dragSources?.[buildQualifiedPluginContributionKey(item.contribution)];
         const localId = source?.definition.composerAttachment;
         if (source && localId) {
-            if (!snapshot.capabilities.attachments) return refuse('referenceUnavailable');
+            if (!snapshot.capabilities.attachments || !context.isDragSourcesCurrent?.()) return refuse('referenceUnavailable');
             const identity = { pluginId: source.pluginId, localId };
             const attachment = context.attachmentComposition?.composerAttachmentsById[buildQualifiedPluginContributionKey(identity)];
             const registrationInput = { source, platform, reader: context.dragSourceReader };
             const registration = resolvePluginUiClientDragSourceRegistration(registrationInput);
-            if (!attachment || attachment.occurrenceId !== source.occurrenceId || attachment.identity.pluginId !== identity.pluginId
+            // The composer's computer runs its own copy of the plugin: its value check decides, not the copies' ids.
+            if (!attachment || attachment.identity.pluginId !== identity.pluginId
                 || attachment.identity.localId !== identity.localId || !registration?.runtime.toComposerAttachment) return refuse('referenceUnavailable');
             try {
                 if (!validatePluginDragSourceReferenceV1(source.definition, item.reference)) return refuse('referenceUnavailable');
@@ -137,9 +135,8 @@ export function resolveComposerEntityDrop(item: EntityDragItemV1, context: Compo
                     : at.kind === 'activeWord' ? at.range
                     : snapshot.selection ?? { start: snapshot.text.length, end: snapshot.text.length };
                 const operation = ComposerOperationV1Schema.safeParse({ kind: 'attachment.add', attachmentLocalId: localId, value, mentionAt });
-                const stillCurrent = hostCurrent ? host!.isCurrent() : context.isDragSourcesCurrent?.() === true;
                 if (!operation.success || operation.data.kind !== 'attachment.add' || !attachment.valueValidator?.(operation.data.value.value)
-                    || !stillCurrent || resolvePluginUiClientDragSourceRegistration(registrationInput)?.registration !== registration.registration) return refuse('referenceUnavailable');
+                    || !context.isDragSourcesCurrent() || resolvePluginUiClientDragSourceRegistration(registrationInput)?.registration !== registration.registration) return refuse('referenceUnavailable');
                 return { status: 'allowed', effect: { actionId: 'composer.transaction.apply', input: {
                     scope: context.scope, ref: context.ref, attachmentContributor: identity,
                     transaction: { expectedRevision: snapshot.revision, operations: [operation.data] },
