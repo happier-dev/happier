@@ -1083,11 +1083,17 @@ export const designActions = {
             const result = editDesignWithLinkedTokens(work, basis.repoTokenModes, effective => fill(effective)[0]!);
             const saved = await save(context, basis, result.work, title, result.media);
             const history = deriveObservedDesignLayerUndoSteps({ ...work, parameters: saved.work.parameters }, saved.work);
-            const first = history?.[0];
-            if (first && !pluginJsonValuesEqual(work.parameters, saved.work.parameters)) {
-                first.inverse.push({ op: 'set_parameters', parameters: work.parameters ?? [] });
+            if (history && !pluginJsonValuesEqual(work.parameters, saved.work.parameters)) {
+                const inverse: DesignLayerEditV1 = { op: 'set_parameters', parameters: work.parameters ?? [] };
+                const first = history[0];
+                if (first) first.inverse.push(inverse);
+                else {
+                    const { frameId } = result.frames[0]!;
+                    history.push({ frameId, frameRevision: saved.work.frames[frameId]!.frameRevision,
+                        inverse: [inverse], allowLocked: false });
+                }
             }
-            return { ...saved, ...(first && history ? { history: { frames: history }, historyBefore: checkoutHistoryBefore(basis) } : {}), works: [{ ref: basis.ref, title: title ?? basis.title, frames: result.frames.map(frame => ({ ...frame,
+            return { ...saved, ...(history?.length ? { history: { frames: history }, historyBefore: checkoutHistoryBefore(basis) } : {}), works: [{ ref: basis.ref, title: title ?? basis.title, frames: result.frames.map(frame => ({ ...frame,
                 frameRevision: saved.frameRevisions[frame.frameId] ?? frame.frameRevision })) }] };
         }
         const results = fill(work);

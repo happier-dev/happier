@@ -5319,6 +5319,46 @@ it.each([
   await expectSaved(fills[1]);
 });
 
+it('undoes and redoes a Single Fill that changes only a default', async () => {
+  const fixture = await mountCheckoutFill(false, work => {
+    const parameter = work.parameters![0]!;
+    if (parameter.kind !== 'text') throw new Error('Expected a text parameter.');
+    parameter.defaultValue = 'Offer';
+  });
+  const before = await fixture.open();
+  const studio = await fixture.mount();
+  const press = async (label: string) => { await act(async () => button(studio.root, label).click()); };
+  const expected = (value: string) => [{ ...before.work.parameters![0], defaultValue: value }];
+  const expectSaved = (value: string) => act(async () => vi.waitFor(async () => {
+    expect((await fixture.open()).work.parameters).toEqual(expected(value));
+  }));
+  const fill = async (value: string) => {
+    await press('Fill');
+    await press('Single');
+    await setFillHeadline(studio.root, value);
+    await press('Create design');
+    await expectSaved(value);
+    await press('Design');
+  };
+
+  await fill('Original');
+  expect((await fixture.open()).work.frames).toEqual(before.work.frames);
+  await fill('Second fill');
+  for (const [direction, value] of [
+    ['Undo', 'Original'], ['Undo', 'Offer'], ['Redo', 'Original'], ['Redo', 'Second fill'],
+  ] as const) {
+    await vi.waitFor(() => expect(button(studio.root, direction).disabled).toBe(false));
+    await press(direction);
+    await expectSaved(value);
+    expect(filledHeadline((await fixture.open()).work)).toBe(value === 'Second fill' ? value : 'Original');
+  }
+  await studio.unmount();
+  const reopened = await fixture.mount();
+  await act(async () => button(reopened.root, 'Fill').click());
+  await expectSaved('Second fill');
+  expect(reopened.root.querySelector<HTMLInputElement>('input[aria-label="Headline"]')?.value).toBe('Second fill');
+});
+
 it.each(['parameter label', 'unrelated frame'] as const)('reopens grouped picture Undo after a peer changes the %s', async change => {
   const original = createDesignPackageAssetV1('image/png', decodeBase64('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC'));
   const replacement = createDesignPackageAssetV1('image/png', decodeBase64('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYPgPAAEDAQAIicLsAAAAAElFTkSuQmCC'));
