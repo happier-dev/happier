@@ -54,6 +54,11 @@ export type ReviewTestCopy = Readonly<{
     savedSome: (params: Readonly<{ saved: number; total: number }>) => string;
     notCommitted: string;
     inWorkflows: string;
+    linked: (params: { feature: string }) => string;
+    linkFailed: (params: { feature: string }) => string;
+    linkOutside: string;
+    featureGone: string;
+    featureChanged: string;
     openTest: string;
     runTest: string;
     openInEditor: string;

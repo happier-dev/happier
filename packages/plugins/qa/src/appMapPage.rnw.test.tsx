@@ -229,6 +229,7 @@ it('starts a Session in the feature’s Project with the words of its page', asy
     }
     expect(tried!.prompt).not.toContain('save');
     expect(made!.prompt).toContain('.happier/app/filter.md');
+    expect(made!.prompt).toContain("Couldn't link it to Keep a filter.");
 });
 
 it('gives the map and its feature an address Home can reopen and take Back from', async () => {

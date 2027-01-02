@@ -8,6 +8,7 @@ import type { ReviewTryItReportV1, ReviewTryItStepResultV1 } from '@happier-dev/
 import { captureWorkflowReviewV1, readReviewReplayOperand, type ReviewCapturedRequest } from '@happier-dev/protocol/workflows/workflowReviewCaptureV1';
 import { WorkflowProgressEnvelopeV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { workflowInputTitle, type WorkflowBlock, type WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
+import { createHash } from 'node:crypto';
 import { validateWorkflowDefinition } from '@happier-dev/protocol/workflows/workflowValidationV1';
 
 import type { BulkTransferFileDestination } from '@/sync/domains/transfers/runtime/transferRuntime';
@@ -97,7 +98,13 @@ vi.mock('@/sync/domains/transfers/runtime/transferRuntime', async importOriginal
     await destination.writeBytes(new Uint8Array(16));
     return { ok: true };
   },
+  callDaemonWorkspaceStatFileRpc: async ({ machineId, rootPath, request }: { machineId: string; rootPath: string; request: { path: string } }) => {
+    const text = disk.files.get(`${machineId}:${rootPath}/${request.path}`);
+    return text === undefined ? { success: true, exists: false } : { success: true, exists: true, kind: 'file', sizeBytes: new TextEncoder().encode(text).byteLength };
+  },
 }));
+/** The text files of the computers, by computer and absolute path. */
+const disk = vi.hoisted(() => ({ files: new Map<string, string>() }));
 
 const { ReviewTestSheet } = await import('./ReviewTestSheet');
 const { WorkflowProjectTargetControl } = await import('@/components/workflows/editor/WorkflowProjectTargetControl');
@@ -110,6 +117,9 @@ const { workflowRunRowFromSummary } = await import('@/sync/store/domains/workflo
 const { getStorage } = await import('@/sync/domains/state/storageStore');
 
 const { sync } = await import('@/sync/syncEngine');
+// The file reads and writes load these on first use, which takes seconds here; loaded first, no case waits for them.
+await import('@/sync/ops/actions/defaultActionExecutor');
+await import('@/sync/ops/actions/filesystemActionDeps');
 const { Modal } = await import('@/modal');
 const { t } = await import('@/text');
 
@@ -222,7 +232,7 @@ beforeEach(() => {
   actions.answer = home;
   frames.reads = []; frames.requests = []; frames.files = []; frames.refused.clear(); frames.failed.clear();
   frames.beforeRead = async () => {};
-  runs.clear(); stands = {};
+  runs.clear(); stands = {}; disk.files.clear();
   // The Home's Project rows come from the fixture below.
   vi.spyOn(sync, 'acquireAccountInventories').mockReturnValue(() => {});
   getStorage().setState({ profileScope: scope });
@@ -415,6 +425,149 @@ it('writes the two chosen of three tests into the repository, and the button ope
   ]);
   await screen.pressByTestIdAsync('review-test:open:rename');
   expect(actions.pushed.at(-1)).toMatchObject({ params: { workflow: writes()[1]!.workflow, projectSourceId: 'ledger-project' } });
+  await screen.unmount();
+});
+
+const PAGE = '/work/ledger/.happier/app/save.md';
+const PAGE_TEXT = '# Keep a filter\n\nYou know it works when it is in the sidebar\n\n## Tests\nNone linked yet\n';
+const SAVED_LINK = '- [Saving a filter](/.happier/workflows/saving-a-filter.yaml)';
+/** The tester was given features of the app's map: a chosen one has its page's name and the reason it was chosen for. */
+const choosing = (...names: string[]): TryItTester => ({ ...TESTER, report: { ...REPORT,
+  scenarios: REPORT.scenarios.map(scenario => names.includes(scenario.scenarioId) ? { ...scenario, title: 'Keep a filter', reason: 'You chose it' } : scenario) } });
+const sha256 = (text: string) => createHash('sha256').update(text).digest('hex');
+/** The Machine's files behind the Home's answers. `refuse` is what the next write of a page comes to. */
+function machine(refuse: () => Readonly<{ error: string; errorCode: string }> | null = () => null) {
+  return (actionId: string, input: Record<string, unknown>): unknown => {
+    const key = `laptop:${String(input.path)}`;
+    if (actionId === 'daemon.filesystem.readFile') return { ok: true, result: { success: true, content: Buffer.from(disk.files.get(key)!).toString('base64') } };
+    if (actionId !== 'daemon.filesystem.writeFile') return home(actionId, input);
+    const refusal = refuse();
+    if (refusal) return { ok: true, result: { success: false, ...refusal } };
+    if (input.expectedHash !== sha256(disk.files.get(key)!)) return { ok: true, result: { success: false, error: 'changed', errorCode: 'hash_mismatch' } };
+    const text = Buffer.from(String(input.content), 'base64').toString();
+    disk.files.set(key, text);
+    return { ok: true, result: { success: true, hash: sha256(text) } };
+  };
+}
+const pageWrites = () => actions.calls.filter(call => call.actionId === 'daemon.filesystem.writeFile');
+async function keep(screen: Screen) {
+  await tryThem(screen);
+  await screen.pressByTestIdAsync('review-test:save');
+  await vi.waitFor(() => expect(screen.findHostByTestId('review-test:saved')).not.toBeNull());
+}
+
+it('names the saved test in the page of its feature, and opens the feature', async () => {
+  disk.files.set(`laptop:${PAGE}`, PAGE_TEXT);
+  actions.answer = machine();
+  const { screen } = await open([choosing('save')], CHECKOUT, 'save');
+  await keep(screen);
+
+  expect(disk.files.get(`laptop:${PAGE}`)).toBe(PAGE_TEXT.replace('None linked yet', SAVED_LINK.replace('Saving a filter', 'Keep a filter').replace('saving-a-filter', 'keep-a-filter')));
+  expect(screen.findHostByTestId('review-test:link-problem:save')).toBeNull();
+  await screen.pressByTestIdAsync('review-test:feature:save');
+  expect(actions.pushed).toEqual([expect.stringContaining('app/ledger-project/save.md')]);
+  await screen.unmount();
+});
+
+it('says that the link failed, and Try again writes only the link', async () => {
+  disk.files.set(`laptop:${PAGE}`, PAGE_TEXT);
+  let refused = true;
+  actions.answer = machine(() => refused ? { error: 'EACCES: the page can’t be written', errorCode: 'permission_denied' } : null);
+  const { screen } = await open([choosing('save')], CHECKOUT, 'save');
+  await keep(screen);
+
+  expect(screen.getTextContent()).toContain('Couldn’t link it to Keep a filter.');
+  expect(disk.files.get(`laptop:${PAGE}`)).toBe(PAGE_TEXT);
+  await screen.pressByTestIdAsync('review-test:link-again:save');
+  await vi.waitFor(() => expect(pageWrites()).toHaveLength(2));
+  await vi.waitFor(() => expect(screen.findHostByTestId('review-test:link-again:save')!.props.disabled).not.toBe(true));
+  expect(screen.findHostByTestId('review-test:link-problem:save')).not.toBeNull();
+
+  refused = false;
+  await screen.pressByTestIdAsync('review-test:link-again:save');
+  await vi.waitFor(() => expect(screen.findHostByTestId('review-test:feature:save')).not.toBeNull());
+  expect(screen.findHostByTestId('review-test:link-problem:save')).toBeNull();
+  expect(disk.files.get(`laptop:${PAGE}`)).toContain('(/.happier/workflows/keep-a-filter.yaml)');
+  expect(writes()).toHaveLength(1);
+  await screen.unmount();
+});
+
+it('leaves a page that changed meanwhile as it is, and finds the link that is there on the next try', async () => {
+  disk.files.set(`laptop:${PAGE}`, PAGE_TEXT);
+  const answer = machine();
+  const theirs = PAGE_TEXT.replace('None linked yet', '- [Theirs](/.happier/workflows/keep-a-filter.yaml)');
+  let changes = true;
+  actions.answer = (actionId, input) => {
+    if (actionId === 'daemon.filesystem.writeFile' && changes) { changes = false; disk.files.set(`laptop:${PAGE}`, theirs); }
+    return answer(actionId, input);
+  };
+  const { screen } = await open([choosing('save')], CHECKOUT, 'save');
+  await keep(screen);
+  expect(screen.getTextContent()).toContain(t('reviewTests.featureChanged'));
+  expect(disk.files.get(`laptop:${PAGE}`)).toBe(theirs);
+
+  await screen.pressByTestIdAsync('review-test:link-again:save');
+  await vi.waitFor(() => expect(screen.findHostByTestId('review-test:feature:save')).not.toBeNull());
+  expect(pageWrites()).toHaveLength(1);
+  expect(disk.files.get(`laptop:${PAGE}`)).toBe(theirs);
+  await screen.unmount();
+});
+
+it('keeps a failed link and its Try again while another test waits for its name', async () => {
+  disk.files.set('laptop:/work/ledger/.happier/app/rename.md', PAGE_TEXT);
+  const answer = machine();
+  let taken = true;
+  actions.answer = (actionId, input) => actionId === 'workflow.definition.update' && String(input.workflow).includes('renaming') && taken
+    ? { ok: false, error: 'exists', errorCode: 'currentness_conflict', details: { errorCode: 'expected_file_absent' } } : answer(actionId, input);
+  const { screen } = await open([{ ...TESTER, report: { ...REPORT, scenarios: REPORT.scenarios.map(scenario => ({ ...scenario, reason: 'You chose it' })) } }]);
+  await screen.pressByTestIdAsync('review-test:select:sign-in');
+  await tryThem(screen);
+  await screen.pressByTestIdAsync('review-test:save');
+  // The page of `save` isn't there.
+  await vi.waitFor(() => expect(screen.getTextContent()).toContain('A file with this name already exists'));
+  expect(screen.findHostByTestId('review-test:link-problem:save')).not.toBeNull();
+  expect(screen.getTextContent()).toContain(t('reviewTests.featureGone'));
+  expect(screen.findHostByTestId('review-test:saved')).toBeNull();
+
+  disk.files.set(`laptop:${PAGE}`, PAGE_TEXT);
+  await vi.waitFor(() => expect(screen.findHostByTestId('review-test:link-again:save')!.props.disabled).not.toBe(true));
+  await screen.pressByTestIdAsync('review-test:link-again:save');
+  await vi.waitFor(() => expect(screen.findHostByTestId('review-test:link-problem:save')).toBeNull());
+  expect(disk.files.get(`laptop:${PAGE}`)).toContain(SAVED_LINK);
+  taken = false;
+  await screen.pressByTestIdAsync('review-test:save');
+  await vi.waitFor(() => expect(screen.findHostByTestId('review-test:saved')).not.toBeNull());
+  for (const id of ['save', 'rename']) expect(screen.findHostByTestId(`review-test:feature:${id}`)).not.toBeNull();
+  expect(writes().filter(({ workflow }) => String(workflow).includes('saving'))).toHaveLength(1);
+  await screen.unmount();
+});
+
+it.each(['account', 'other project', 'other checkout'] as const)('links only inside the project of the feature: %s', async place => {
+  const other = { ...PROJECT, id: 'other', rootPath: '/work/other', ...(place === 'other checkout' ? { projectKey: 'ledger-project' } : {}) };
+  applyProjectAccountRowsFixture(getStorage(), { workspaceRefs: [PROJECT, other] });
+  disk.files.set(`laptop:${PAGE}`, PAGE_TEXT);
+  disk.files.set('laptop:/work/other/.happier/app/save.md', PAGE_TEXT);
+  actions.answer = machine();
+  const { screen } = await open([choosing('save')], CHECKOUT, 'save');
+  if (place === 'account') await screen.pressByTestIdAsync('review-test:place:account');
+  else {
+    await screen.pressByTestIdAsync('review-test:change-checkout');
+    await act(async () => { screen.root.findByType(WorkflowProjectTargetControl).props.onChange!({ machineId: 'laptop', directory: '/work/other' }); });
+  }
+  await keep(screen);
+  expect(disk.files.get(`laptop:${PAGE}`)).toBe(PAGE_TEXT);
+  expect(screen.getTextContent().includes('This test was saved outside this project, so it can’t be linked here.')).toBe(place !== 'other checkout');
+  expect(disk.files.get('laptop:/work/other/.happier/app/save.md') === PAGE_TEXT).toBe(place !== 'other checkout');
+  await screen.unmount();
+});
+
+it('says nothing about a feature when none was chosen', async () => {
+  disk.files.set(`laptop:${PAGE}`, PAGE_TEXT);
+  actions.answer = machine();
+  const { screen } = await open([TESTER], CHECKOUT, 'save');
+  await keep(screen);
+  expect(pageWrites()).toEqual([]);
+  expect(screen.getTextContent()).not.toContain('Linked to');
   await screen.unmount();
 });
 

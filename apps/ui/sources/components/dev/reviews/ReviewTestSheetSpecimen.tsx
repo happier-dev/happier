@@ -83,6 +83,8 @@ const withoutKeys = (report: ReviewTryItReportV1): ReviewTryItReportV1 => ({ ...
 }) });
 const testers = (options: Parameters<typeof buildReviewTryItReportFixture>[0], change: (report: ReviewTryItReportV1) => ReviewTryItReportV1 = report => report): readonly TryItTester[] =>
   [{ rowId: 'qa', name: 'QA', agentId: 'claude', model: null, finishedAt: Date.now() - 180_000, report: change(withActions(buildReviewTryItReportFixture(options))) }];
+/** What was tried are features of the app's map. */
+const chosen = (report: ReviewTryItReportV1): ReviewTryItReportV1 => ({ ...report, scenarios: report.scenarios.map(scenario => ({ ...scenario, reason: 'You chose it' })) });
 const onSimulator = (report: ReviewTryItReportV1): ReviewTryItReportV1 => ({ ...report, targets: report.targets.map(target => ({ ...target, kind: 'simulator' })) });
 
 type Answer = 'saved' | 'pending' | Refusal;
@@ -92,8 +94,11 @@ type Scene = Readonly<{ testers: readonly TryItTester[]; onlyKey?: string; accou
   found?: string;
   /** It was pressed key by key. */
   keys?: true;
+  /** What naming the saved tests in their features' pages comes to, by their order; linked where nothing is said. */
+  links?: readonly (SpecimenLink | undefined)[];
   /** What trying a test comes to, by its place in the list; it passes where nothing is said. */
   tried?: readonly Tried[] }>;
+type SpecimenLink = 'refused' | 'changed' | 'trying';
 type Tried = 'passed' | 'running' | 'waits' | 'reviewed' | 'elsewhere' | 'gone' | 'unopened' | 'refused';
 const SCENES: Readonly<Record<string, Scene>> = {
   one: { testers: testers({ story: 'passed' }), onlyKey: 'save' },
@@ -136,6 +141,11 @@ const SCENES: Readonly<Record<string, Scene>> = {
   'trying-many': { testers: testers({ story: 'passed' }, withoutKeys), tried: ['passed', 'running'] },
   'tried-many': { testers: testers({ story: 'passed' }, withoutKeys), tried: ['passed', 'elsewhere'] },
   nothing: { testers: testers({ story: 'passed' }, onSimulator), onlyKey: 'rename' },
+  linked: { testers: testers({ story: 'passed' }, chosen), onlyKey: 'save' },
+  'link-failed': { testers: testers({ story: 'passed' }, chosen), onlyKey: 'save', links: ['refused', 'refused'] },
+  'link-trying': { testers: testers({ story: 'passed' }, chosen), onlyKey: 'save', links: ['refused', 'trying'] },
+  'link-many': { testers: testers({ story: 'passed' }, report => chosen(withoutKeys(report))), links: [undefined, 'changed'] },
+  'link-outside': { testers: testers({ story: 'passed' }, chosen), onlyKey: 'save', account: true },
 };
 
 const REFUSALS = { taken: ['currentness_conflict', { errorCode: 'expected_file_absent' }], 'no-edit': ['permission_denied', undefined],
@@ -182,7 +192,13 @@ const specimenTrials = (scene: Scene): ReviewTestClient['useTrials'] => function
 };
 
 function specimenClient(scene: Scene): ReviewTestClient {
+  let links = 0;
   return {
+    link: async () => {
+      const came = scene.links?.[links++];
+      if (came === 'trying') return never();
+      return came ? { state: 'failed', reason: t(came === 'changed' ? 'reviewTests.featureChanged' : 'errors.permissionDenied') } : { state: 'linked' };
+    },
     useTrials: specimenTrials(scene),
     capture: async request => {
       if (scene.capture === 'loading') return never();

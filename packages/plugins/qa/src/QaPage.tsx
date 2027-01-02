@@ -22,7 +22,8 @@ const makeTestPrompt = ({ page }: AppFeature) => 'Try this in the running app on
     + 'a Workflow with the purpose test in this repository, so it can run again without you. '
     // A try whose last step was refused leaves a test that no page names, and the button is still there.
     + 'If .happier/workflows already has a test of this feature, use that one, changed where it needs to be, and add no second. '
-    + `Then name it under "## Tests" in ${APP_FEATURE_PAGE_FOLDER}/${page.name}.md, as "- [its title](/.happier/workflows/its-file.yaml)".`;
+    + `Then name it under "## Tests" in ${APP_FEATURE_PAGE_FOLDER}/${page.name}.md, as "- [its title](/.happier/workflows/its-file.yaml)". `
+    + `If only that last step fails, keep the test, tell me "Saved .happier/workflows/its-file.yaml. Couldn't link it to ${page.title}." and why, and when I ask you to try again, repeat only that step.`;
 
 function featureWords({ page }: AppFeature): string {
     return [

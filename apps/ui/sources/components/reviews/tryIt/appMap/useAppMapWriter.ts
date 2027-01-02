@@ -3,6 +3,7 @@ import { mergeAbortSignals, throwIfAborted } from '@happier-dev/protocol/abortSi
 import { SCM_COMMIT_CREATE_FOR_FILES_ACTION_ID_V1, SCM_PULL_REQUEST_OPEN_FOR_FILES_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { isActionApprovalDeclinedErrorCode, isActionOutcomeUnknownErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { supportsManagedWorkspaceScmRpcMethod } from '@happier-dev/protocol/actions/scmGitActionSpecs';
+import { APP_FEATURE_PAGE_FOLDER, parseAppFeaturePageV1, writeAppFeaturePageV1, type AppFeaturePageV1 } from '@happier-dev/protocol/qa/appFeaturePageV1';
 import { SCM_OPERATION_ERROR_CODES, ScmHostingProviderRefSchema, ScmOperationErrorCodeSchema } from '@happier-dev/protocol/scm';
 import {
     ScmRepositoryFilesActionFailureV1Schema,
@@ -21,8 +22,9 @@ import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAcco
 import type { WorkspaceScopeBase } from '@/sync/domains/workspaces/workspaceScope';
 import { machineScmFileRead } from '@/sync/ops/scm/machineScm';
 import { invokeUiScmAction, isScmActionNotRun, type UiScmActionFailure } from '@/sync/ops/scm/scmActionInvocation';
-import { workspaceReadFile, workspaceStatFile } from '@/sync/ops/workspaceFileSystem';
-import { workspaceFileSystemTargetFromScope } from '@/sync/ops/workspaceFileSystem/workspaceTarget';
+import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { workspaceReadFile, workspaceStatFile, workspaceWriteFile } from '@/sync/ops/workspaceFileSystem';
+import { workspaceFileSystemTargetFromScope, type WorkspaceFileSystemTarget } from '@/sync/ops/workspaceFileSystem/workspaceTarget';
 import { decodeWorkspaceFileText, restoreWorkspaceFileTextBom } from '@/sync/ops/workspaceFileSystem/workspaceFileTextDecoding';
 import { t } from '@/text';
 import { leafFolderName } from '@/utils/path/pathUtils';
@@ -62,6 +64,53 @@ function writeFailure(failure: UiScmActionFailure, dispatched: boolean): AppMapW
     const message = failureMessage(failure);
     return dispatched && failure.effectAttempted !== false && isUnknown(errorCode)
         ? { kind: 'unknown', message } : { kind: 'refused', message };
+}
+
+/** What a text file of the checkout says now, with the hash a write onto exactly this text expects. */
+async function readCheckoutText(target: WorkspaceFileSystemTarget, path: string, sizeBytes: number | undefined, signal?: AbortSignal): Promise<
+    Readonly<{ kind: 'text'; text: string; hash: string }> | Readonly<{ kind: 'not_text' }> | Readonly<{ kind: 'refused'; error: string; errorCode?: string }>> {
+    const file = await workspaceReadFile(target, path, { signal, knownSizeBytes: sizeBytes, wholeFile: true });
+    if (!file.success) return { kind: 'refused', error: file.error, errorCode: file.errorCode };
+    if (file.eof === false) return { kind: 'refused', error: t('common.requestFailed') };
+    const decoded = await decodeWorkspaceFileText(file.content);
+    return decoded.kind === 'text' ? { kind: 'text', text: restoreWorkspaceFileTextBom(decoded.text, decoded), hash: decoded.hash } : { kind: 'not_text' };
+}
+
+export type AppFeatureTestLink = Readonly<{ state: 'linked' }> | Readonly<{ state: 'failed'; reason: string }>;
+
+/**
+ * Names a saved test in the page of its feature, in the checkout the test was saved into and uncommitted as the test is.
+ * The page is read as it stands now, so this can be repeated: a link that is there is left alone, and a page that
+ * changed while it was read is not written.
+ */
+export async function linkAppFeatureTest({ lifetime, scope, feature, test }: Readonly<{
+    lifetime: ServerAccountScopeLifetime;
+    scope: WorkspaceScopeBase;
+    /** The name of the feature's page. */
+    feature: string;
+    test: AppFeaturePageV1['tests'][number];
+}>): Promise<AppFeatureTestLink> {
+    const failed = ({ error, errorCode }: Readonly<{ error: string; errorCode?: string }>): AppFeatureTestLink => ({ state: 'failed',
+        reason: resolveActionExecutionFailureMessage({ ok: false, error, errorCode }, t('common.requestFailed')) ?? t('common.requestFailed') });
+    const target = workspaceFileSystemTargetFromScope(scope);
+    const path = `${APP_FEATURE_PAGE_FOLDER}/${feature}.md`;
+    try {
+        const stat = await workspaceStatFile(target, path);
+        if (!stat.success) return failed(stat);
+        if (!stat.exists) return { state: 'failed', reason: t('reviewTests.featureGone') };
+        const read = await readCheckoutText(target, path, stat.sizeBytes);
+        if (read.kind === 'refused') return failed(read);
+        const page = read.kind === 'text' ? parseAppFeaturePageV1(feature, read.text) : undefined;
+        if (read.kind !== 'text' || !page) return { state: 'failed', reason: t('reviewTests.featureGone') };
+        if (page.tests.some(item => item.path === test.path)) return { state: 'linked' };
+        if (!lifetime.isCurrent()) return { state: 'failed', reason: t('common.requestFailed') };
+        const written = await workspaceWriteFile(target, path,
+            writeAppFeaturePageV1({ ...page, tests: [...page.tests, test] }, read.text), read.hash, { accountId: lifetime.scope.accountId });
+        if (written.success) return { state: 'linked' };
+        return written.kind === 'conflict' ? { state: 'failed', reason: t('reviewTests.featureChanged') } : failed(written);
+    } catch (error) {
+        return { state: 'failed', reason: error instanceof Error && error.message ? error.message : t('common.requestFailed') };
+    }
 }
 
 /** Null where there is nothing to write into. A repository that couldn't be read throws, so it can be read again. */
@@ -160,12 +209,10 @@ async function openWriter(lifetime: ServerAccountScopeLifetime, scope: Workspace
                         const bytes = typeof original.content === 'string' ? new TextEncoder().encode(original.content) : original.content;
                         if (!bytes || encodeHex(await digest('SHA-256', bytes)).toLowerCase() !== expectedHash) return changed();
                     } else if (checkText) {
-                        const file = await workspaceReadFile(target, original.path, { signal, knownSizeBytes: stat.sizeBytes, wholeFile: true });
-                        if (!file.success) return { kind: 'refused', message: file.error };
-                        if (file.eof === false) return { kind: 'refused', message: t('common.requestFailed') };
-                        const decoded = await decodeWorkspaceFileText(file.content);
-                        if (decoded.kind !== 'text' || restoreWorkspaceFileTextBom(decoded.text, decoded) !== original.previousText) return changed();
-                        expectedHash = decoded.hash;
+                        const read = await readCheckoutText(target, original.path, stat.sizeBytes, signal);
+                        if (read.kind === 'refused') return { kind: 'refused', message: read.error };
+                        if (read.kind !== 'text' || read.text !== original.previousText) return changed();
+                        expectedHash = read.hash;
                     }
                     if (!expectedHash) return { kind: 'refused', message: t('common.requestFailed') };
                     commitFiles.push({ ...entry, expectedHash });

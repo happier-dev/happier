@@ -1,20 +1,22 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { HAPPIER_CHOICE_ROW_METRICS, HappierField, HappierPressable, HappierRadioChoiceList, joinHappierFacts, type HappierRadioChoiceOption } from '@happier-dev/plugin-ui/presentation';
+import { HAPPIER_CHOICE_ROW_METRICS, HAPPIER_STATE_LINE_METRICS, HappierBodyEdgeContext, HappierField, HappierPressable, HappierRadioChoiceList, joinHappierFacts, type HappierRadioChoiceOption } from '@happier-dev/plugin-ui/presentation';
 import { formatWorkflowDefinitionRefV1, WORKFLOW_REPOSITORY_DIRECTORY_V1, WorkflowRepositoryPathV1Schema } from '@happier-dev/protocol/workflows/workflowDefinitionRefV1';
-import type { ReviewTryItRecordingV1 } from '@happier-dev/protocol/reviews/reviewTryItV1';
+import { projectReviewTryItFeaturesV1, type ReviewTryItRecordingV1 } from '@happier-dev/protocol/reviews/reviewTryItV1';
 import { serializeWorkflowDocumentYamlV1 } from '@happier-dev/protocol/workflows/workflowDocumentV1';
 import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import type { WorkflowProjectTargetV1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { CorePluginUiPresentationScope } from '@/components/plugins/surfaces/CorePluginUiPresentationScope';
+import { buildPluginAppPageRoutePath } from '@/components/plugins/pages/pluginAppPageRoutePath';
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { showTextComparison } from '@/components/ui/code/diff/TextComparisonModal';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
+import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback';
 import { DisclosureCaret } from '@/components/ui/lists/DisclosureCaret';
@@ -43,6 +45,8 @@ import { isWorkflowProjectTarget, type WorkflowAuthoringTarget } from '@/sync/do
 import { readRepositoryWorkflowYaml, updateRepositoryWorkflow } from '@/sync/domains/workflows/workflowRepositoryActions';
 import { createRepositoryWorkflowEditorRoute } from '@/sync/domains/workflows/workflowRepositoryEditorSeed';
 import { createWorkflowRunRoute } from '@/sync/domains/workflows/workflowRunRoute';
+import { useProjectAccountWorkspaceRefs } from '@/sync/domains/workspaces/projectAccountRows';
+import { findWorkspaceRefByScope, resolveWorkspaceRefById, resolveWorkspaceRefProjectKeyById, sameWorkspaceProject } from '@/sync/domains/workspaces/workspaceRefs';
 import { useMachineDisplayNamesById } from '@/sync/store/hooks';
 import { t } from '@/text';
 import { leafFolderName } from '@/utils/path/pathUtils';
@@ -51,6 +55,7 @@ import { useDeviceType } from '@/utils/platform/responsive';
 import { readAppAddress } from '../start/ReviewTryItApp';
 import { formatReviewTryItAddress } from '../start/reviewTryItDraft';
 import { readAttempt, readTryItPictures, tryItExpectationTitle } from '../tryIt/ReviewTryItOutline';
+import { linkAppFeatureTest, type AppFeatureTestLink } from '../tryIt/appMap/useAppMapWriter';
 import { useTryItRecordingMedia } from '../tryIt/ReviewTryItPlayer';
 import { projectTryItExpectations, readTryItMoment, TRY_IT_VERDICT_ORDER, type TryItExpectation, type TryItResult, type TryItTester } from '../tryIt/tryItReport';
 import { TryItVerdictGlyph } from '../tryIt/tryItVerdict';
@@ -65,6 +70,8 @@ type Capture = NonNullable<Awaited<ReturnType<ReturnType<typeof useReviewWorkflo
 type Place = 'repository' | 'account';
 type SavedTest = Readonly<{ kind: 'repository'; workflow: string; path: string; project: WorkflowProjectTargetV1 }>
   | Readonly<{ kind: 'account'; definitionId: string; revision: Awaited<ReturnType<typeof createWorkflowDefinition>>['revision'] }>;
+/** What became of naming a saved test in its feature's page. `outside`: the test isn't in the feature's project. */
+type FeatureLink = AppFeatureTestLink | Readonly<{ state: 'outside' }>;
 
 /** One expectation of the report as the test it can become. */
 type TestDraft = Readonly<{
@@ -86,6 +93,9 @@ type TestDraft = Readonly<{
   decisions: ReviewTestDecisions;
   nameTaken: boolean;
   saved: SavedTest | null;
+  /** The feature of the app's map this was tried for: the name of its page, and its title. */
+  feature: Readonly<{ name: string; title: string }> | null;
+  link: FeatureLink | null;
 }>;
 
 export type ReviewTestSheetProps = Readonly<{
@@ -119,6 +129,8 @@ export type ReviewTestClient = Readonly<{
   /** What a file of the checkout says now. */
   read: (file: Readonly<{ project: WorkflowProjectTargetV1; path: string }>, signal: AbortSignal) => Promise<string>;
   save: (test: Readonly<{ title: string; definition: WorkflowDefinitionV1; to: ReviewTestDestination }>, signal: AbortSignal) => Promise<SavedTest>;
+  /** Names a saved file in the page of its feature, in the checkout it was saved into. */
+  link: (test: Readonly<{ feature: string; path: string; title: string; project: WorkflowProjectTargetV1 }>) => Promise<AppFeatureTestLink>;
   /** A hook: how the steps are tried before they are saved. */
   useTrials: typeof useReviewTestTrials;
 }>;
@@ -136,7 +148,8 @@ function useReviewTestClient(lifetime: ServerAccountScopeLifetime): ReviewTestCl
     const receipt = await updateRepositoryWorkflow({ project: to.project, accountLifetime: lifetime, signal, expectedHash: null,
       workflow: repositoryRef(to.path), content: { title, definition } });
     return { kind: 'repository', workflow: receipt.workflow, path: receipt.path, project: to.project };
-  } }), [capture, lifetime]);
+  }, link: ({ feature, path, project, title }) => linkAppFeatureTest({ lifetime, feature, test: { path, title },
+    scope: { serverId: lifetime.scope.serverId, machineId: project.machineId, rootPath: project.directory } }) }), [capture, lifetime]);
 }
 
 export const momentKey = (recordingId: string, atMs: number) => `${recordingId}@${atMs}`;
@@ -204,6 +217,7 @@ function useTestDrafts(props: ReviewTestSheetProps, capture: ReviewTestClient['c
   // The report as it stood when the sheet opened: a later push never replaces what the person is deciding.
   const [chosen] = React.useState(() => projectTryItExpectations(testers).filter(item => !onlyKey || item.key === onlyKey || item.scenarioId === onlyKey)
     .map(expectation => ({ expectation, result: testedBy(expectation, props) })));
+  const [features] = React.useState(() => new Map(projectReviewTryItFeaturesV1(testers.map(tester => tester.report)).map(({ scenarioId, title }) => [scenarioId, { name: scenarioId, title }])));
   React.useEffect(() => {
     const controller = new AbortController();
     setRefusals([]);
@@ -232,11 +246,12 @@ function useTestDrafts(props: ReviewTestSheetProps, capture: ReviewTestClient['c
         const keepable = canKeepReviewTest(captured);
         return [{ id, expectation, result, captured, openEditor: item.captured.prepareEditorEntry, editorIndex: item.index, keepable,
           steps: readReviewTestSteps(captured, result.steps), definitionId: null, name, fileName, address: readReviewTestAddress(result.steps),
-          selected: keepable && (chosen.length === 1 || result.verdict === 'passed'), decisions: {}, nameTaken: false, saved: null }];
+          selected: keepable && (chosen.length === 1 || result.verdict === 'passed'), decisions: {}, nameTaken: false, saved: null,
+          feature: features.get(expectation.scenarioId) ?? null, link: null }];
       }));
     });
     return () => controller.abort();
-  }, [attempt, capture, chosen, reviewId, roundOrdinal]);
+  }, [attempt, capture, chosen, features, reviewId, roundOrdinal]);
   const update = React.useCallback((id: string, change: Partial<TestDraft>) =>
     setDrafts(current => current?.map(draft => draft.id === id ? { ...draft, ...change } : draft) ?? null), []);
   return { drafts, refusals, retry, update, single: chosen.length === 1 };
@@ -280,6 +295,7 @@ export function ReviewTestSheetView(props: SheetProps & Readonly<{
   const [choosingCheckout, setChoosingCheckout] = React.useState(false);
   const machineNames = useMachineDisplayNamesById([project?.machineId], { serverId: lifetime.scope.serverId });
   const [saving, setSaving] = React.useState(false);
+  const [linking, setLinking] = React.useState<string | null>(null);
   const [problem, setProblem] = React.useState<WorkflowProblemPresentation | null>(null);
   const operation = React.useRef<AbortController | null>(null);
   const comparison = React.useRef<AbortController | null>(null);
@@ -308,6 +324,29 @@ export function ReviewTestSheetView(props: SheetProps & Readonly<{
   const ready = blocked === null && pending.length > 0 && pending.every(draft => draft.name.trim() !== '')
     && (place === 'account' || pending.every(draft => repositoryDestination(draft) !== null));
 
+  const { serverId } = lifetime.scope;
+  const workspaceRefs = useProjectAccountWorkspaceRefs(drafts?.some(draft => draft.feature !== null) ?? false);
+  /** The Review's checkout, or another one of its Project: only there is the feature's page the one that was tried. */
+  const isReviewedProject = ({ machineId, directory, workspaceRefId }: WorkflowProjectTargetV1): boolean => {
+    const { checkout } = props;
+    if (!checkout) return false;
+    if (machineId === checkout.machineId && directory === checkout.directory) return true;
+    const reviewed = findWorkspaceRefByScope(workspaceRefs ?? [], { serverId, machineId: checkout.machineId, rootPath: checkout.directory });
+    const chosen = workspaceRefId ? resolveWorkspaceRefById(workspaceRefs ?? [], workspaceRefId, serverId) : null;
+    return reviewed !== null && chosen?.kind === 'resolved' && sameWorkspaceProject(reviewed, chosen.ref);
+  };
+  const linkSaved = async ({ feature, name }: TestDraft, saved: SavedTest): Promise<FeatureLink | null> => !feature ? null
+    : saved.kind === 'repository' && isReviewedProject(saved.project) ? client.link({ feature: feature.name, path: saved.path, title: name.trim(), project: saved.project })
+      : { state: 'outside' };
+  /** Only the link: the file is written, and is never written again. */
+  const linkAgain = useEventCallback(async (draft: TestDraft) => {
+    if (!draft.saved || locked || !lifetime.isCurrent()) return;
+    setLinking(draft.id);
+    const link = await linkSaved(draft, draft.saved);
+    update(draft.id, { link });
+    setLinking(null);
+  });
+
   const save = useEventCallback(async () => {
     if (!ready || operation.current || !lifetime.isCurrent()) return;
     const controller = new AbortController();
@@ -334,7 +373,9 @@ export function ReviewTestSheetView(props: SheetProps & Readonly<{
           }
           const saved = await client.save({ title, definition, to }, controller.signal);
           if (!current()) return;
-          update(draft.id, { saved });
+          const link = await linkSaved(draft, saved);
+          if (!current()) return;
+          update(draft.id, { saved, link });
         } catch (error) {
           if (!current()) return;
           if (isRepositoryWorkflowNameTaken(error)) { update(draft.id, { nameTaken: true }); setOpened(draft.id); continue; }
@@ -371,7 +412,7 @@ export function ReviewTestSheetView(props: SheetProps & Readonly<{
   // The steps are tried before they are saved. A test that fails as the tester saw it is as good as one that passes.
   const unproven = pending.filter(draft => !isProven(draft, trials.of(draft.id)));
   const trying = trials.current !== null;
-  const locked = saving || trying;
+  const locked = saving || trying || linking !== null;
   const tried = pending.every(draft => isTried(trials.of(draft.id)));
   const again = !trying && pending.length > 0 && (trials.problem !== null || pending.every(draft => trials.of(draft.id)?.outcome));
   const canTry = blocked === null && unproven.length > 0;
@@ -395,6 +436,12 @@ export function ReviewTestSheetView(props: SheetProps & Readonly<{
     if (!lifetime.isCurrent()) return;
     goTo(saved.kind === 'repository' ? createRepositoryWorkflowEditorRoute({ project: saved.project, workflow: saved.workflow }, lifetime)
       : { pathname: '/workflows/[id]', params: { id: saved.definitionId, serverId: lifetime.scope.serverId } });
+  };
+  const featurePath = (draft: TestDraft): string | null => {
+    const refId = draft.saved?.kind === 'repository' ? draft.saved.project.workspaceRefId : undefined;
+    const key = refId ? resolveWorkspaceRefProjectKeyById(workspaceRefs ?? [], refId, serverId) : null;
+    return key && draft.feature ? buildPluginAppPageRoutePath({ pluginId: 'happier.qa', localId: 'qa',
+      subPath: `app/${encodeURIComponent(key)}/${encodeURIComponent(draft.feature.name)}.md` }) : null;
   };
   const editDraft = (draft: TestDraft) => {
     if (!lifetime.isCurrent()) return;
@@ -491,6 +538,21 @@ export function ReviewTestSheetView(props: SheetProps & Readonly<{
       reason={!trial.notOpened ? undefined : draft.address.trim() ? t('reviewTests.checkApp', { address: formatReviewTryItAddress(draft.address) }) : trial.reason ?? undefined} /> : null;
   };
 
+  /** The test is saved and its feature doesn't name it: why, and the one step that is left. */
+  const linkProblem = (draft: TestDraft) => draft.saved?.kind !== 'repository' || draft.link?.state !== 'failed' ? null
+    : <SurfaceStateCard key={draft.id} testID={`review-test:link-problem:${draft.id}`} size="line" kind="error" accessibilitySemantics="alert"
+      title={t('reviewTests.linkFailed', { feature: draft.feature!.title })} reason={draft.link.reason}
+      icon={linking === draft.id ? <ActivitySpinner testID={`review-test:linking:${draft.id}`} size={HAPPIER_STATE_LINE_METRICS.glyphPx - 2} color={theme.colors.text.tertiary} /> : undefined}
+      action={{ label: t('reviewTests.tryAgain'), testID: `review-test:link-again:${draft.id}`, onPress: () => { void linkAgain(draft); }, disabled: locked, busy: linking === draft.id }} />;
+  const linkLine = (draft: TestDraft) => {
+    if (draft.link?.state === 'outside') return <Text variant="meta" testID={`review-test:link-outside:${draft.id}`} style={styles.quiet}>{t('reviewTests.linkOutside')}</Text>;
+    if (draft.link?.state !== 'linked') return null;
+    const label = t('reviewTests.linked', { feature: draft.feature!.title });
+    const path = featurePath(draft);
+    return path ? <View style={styles.link}><TextLinkButton testID={`review-test:feature:${draft.id}`} size="meta" label={label} onPress={() => { if (lifetime.isCurrent()) goTo(path); }} /></View>
+      : <Text variant="meta" testID={`review-test:linked:${draft.id}`} style={styles.quiet}>{label}</Text>;
+  };
+
   let content: React.ReactNode;
   if (!drafts) {
     content = <SurfaceStateCard testID="review-test:loading" size="line" kind="loading" title={t('reviewTests.loading')} />;
@@ -498,20 +560,21 @@ export function ReviewTestSheetView(props: SheetProps & Readonly<{
     content = refusals.length > 0 && drafts.length === 0 ? null
       : <SurfaceStateCard testID="review-test:nothing" kind="empty" title={t('reviewTests.nothing')} reason={drafts[0] ? whyNot(drafts[0]) : undefined} />;
   } else if (done) {
-    content = <View style={styles.list} testID="review-test:saved">{selected.map((draft, index) => <View key={draft.id} style={[styles.savedRow, index > 0 ? styles.ruled : null]}>
+    content = <View style={styles.list} testID="review-test:saved">{selected.map((draft, index) => <View key={draft.id} style={index > 0 ? styles.ruled : null}><View style={styles.savedRow}>
       <ReviewTestPicture uri={covers.get(draft.id)} reserveSpace={covers.has(draft.id)} />
       <View style={styles.savedLine}><View style={styles.savedWords}>
         <Text variant="body" emphasis="semiBold" style={styles.primary}>{draft.name}</Text>
         {draft.saved!.kind === 'repository' ? <Text variant="meta" selectable style={styles.path}>{draft.saved!.path}</Text> : null}
         <Text variant="meta" style={styles.quiet}>{joinHappierFacts(t(draft.saved!.kind === 'repository' ? 'reviewTests.notCommitted' : 'reviewTests.inWorkflows'),
           !unchecked && checksOf(draft) === 0 ? t('reviewTests.noChecks') : null)}</Text>
+        {linkLine(draft)}
       </View>
       {onlySaved ? null : <View style={styles.rowActions}>
         <View><TextLinkButton testID={`review-test:open:${draft.id}`} size="row" label={t('reviewTests.openTest')} accessibilityLabel={`${t('reviewTests.openTest')}: ${draft.name}`}
           onPress={() => openTest(draft.saved!)} /></View>
         <View><TextLinkButton testID={`review-test:run:${draft.id}`} size="row" tone="strong" label={t('reviewTests.runTest')} accessibilityLabel={`${t('reviewTests.runTest')}: ${draft.name}`} onPress={() => runTest(draft)} /></View>
       </View>}</View>
-    </View>)}</View>;
+    </View>{draft.link?.state === 'failed' ? <View style={styles.linkProblem}><HappierBodyEdgeContext.Provider value>{linkProblem(draft)}</HappierBodyEdgeContext.Provider></View> : null}</View>)}</View>;
   } else {
     const placeDetail = <View style={styles.detail}>
       {project && !choosingCheckout ? <View style={styles.checkout} testID="review-test:checkout">
@@ -548,6 +611,7 @@ export function ReviewTestSheetView(props: SheetProps & Readonly<{
         <HappierRadioChoiceList<Place> presentation="rows" theme={pluginTheme} accessibilityLabel={t('reviewTests.keepIn', { count: selected.length })} value={place}
           options={places} disabled={locked} onChange={setPlace} />
       </HappierField> : null}
+      {selected.map(linkProblem)}
       {problem ? <SurfaceStateCard testID="review-test:problem" size="line" kind="error" accessibilitySemantics="alert" title={problem.title} reason={problem.message} /> : null}
     </>;
   }
@@ -732,6 +796,7 @@ const styles = StyleSheet.create(theme => ({
     paddingVertical: theme.space.s10, minHeight: 56 },
   opened: { gap: theme.space.s12, paddingHorizontal: theme.space.s14, paddingBottom: theme.space.s14, paddingTop: theme.space.s4 },
   savedRow: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s12, paddingHorizontal: theme.space.s14, paddingVertical: theme.space.s12 },
+  linkProblem: { paddingHorizontal: theme.space.s14, paddingBottom: theme.space.s12 },
   rowActions: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s14 },
   // Two buttons stand beside the words where both fit, and below them on a phone.
   savedLine: { flex: 1, minWidth: 0, flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: theme.space.s12, rowGap: theme.space.s8 },
