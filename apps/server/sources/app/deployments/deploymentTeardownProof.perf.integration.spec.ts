@@ -45,7 +45,7 @@ describe('readLatestDeploymentTeardownInTx narrow projection cost contract (W34-
         ]);
     });
 
-    it('projects only the 11 narrow TeardownAttempt columns instead of SELECT * including wide acceptedHostedOperation blobs', async () => {
+    it('projects the narrow TeardownAttempt fields and the request timestamp used to order evidence', async () => {
         const owner = await db.account.create({ data: { encryptionMode: 'plain' }, select: { id: true } });
         const serverId = 'srv_w34k_teardown';
         const source = await inTx((tx) => createProjectSourceInTx(tx, owner.id, {
@@ -149,14 +149,20 @@ describe('readLatestDeploymentTeardownInTx narrow projection cost contract (W34-
         });
         expect(captured.result.proof).toEqual(teardownProof);
 
-        // Cost contract: explicit narrow select omitting wide acceptedHostedOperation and unused columns.
-        expect(observedSelects).toHaveLength(1);
-        const select = observedSelects[0];
-        expect(select).toBeDefined();
-        expect(select?.acceptedHostedOperation).toBeUndefined();
-        expect(select?.contentArtifactId).toBeUndefined();
-        expect(select?.requestedByAccountId).toBeUndefined();
-        expect(Object.keys(select ?? {}).length).toBeLessThanOrEqual(11);
+        expect(observedSelects).toEqual([{
+            id: true,
+            targetLinkId: true,
+            operation: true,
+            state: true,
+            requestedAt: true,
+            startedAt: true,
+            settledAt: true,
+            teardownProof: true,
+            acceptedControllerMachineId: true,
+            acceptedControllerInstallationId: true,
+            acceptedBuildMachineId: true,
+            acceptedBuildInstallationId: true,
+        }]);
         expect(captured.summary?.sqlCount ?? Number.POSITIVE_INFINITY).toBeLessThanOrEqual(4);
     });
 });
