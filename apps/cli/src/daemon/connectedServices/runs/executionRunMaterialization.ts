@@ -226,7 +226,13 @@ export async function registerExecutionRunConnectedServicesTarget(input: Readonl
 
 export type CreateExecutionRunConnectedServicesBridgeDeps = Readonly<{
     liveRunReattestation?: Pick<Parameters<typeof reattestRunningExecutionRunConnectedServices>[0], 'markers' | 'proveRunnerLive'>;
-    recordRuntimeTurnCompleted?: (input: Readonly<{ runId: string }>) => Promise<void>;
+    recordRuntimeTurnCompleted?: (input: Readonly<{
+        runId: string;
+        parentSessionId: string | null;
+        requesterSessionBootstrap?: CapturedExecutionRunRunnerIdentity['requesterSessionBootstrap'];
+        target: ConnectedServiceRuntimeTarget;
+        isCurrent(): boolean;
+    }>) => Promise<void>;
     classifyRuntimeFailure?: (input: Readonly<{ target: ConnectedServiceRuntimeTarget; diagnostic: unknown }>) => Promise<ConnectedServiceRuntimeFailureClassification | null>;
     recoverRuntimeFailure?: (input: Readonly<{
         runId: string; parentSessionId: string | null; nativeResumeId: string | null; interruptedOriginId: string;
@@ -1640,12 +1646,16 @@ export function createExecutionRunConnectedServicesBridge(
         return await withRunKeyMutation(input.runId, async () => {
             const entry = retainedCleanupByRunKey.get(input.runId);
             const runner = await deps.captureRunnerIdentity({ runnerPid: input.runnerPid, runId: input.runId });
+            const target = deps.getRunRuntimeTarget?.(input.runId);
             if (!entry || !runner || 'failureCause' in runner || !entry.authorityActive || entry.retiring
                 || entry.activationId !== input.activationId || entry.runnerPid !== input.runnerPid
                 || runner.identity !== entry.runnerIdentity || !runner.isCurrent() || !entry.isCurrent()
-                || !deps.getRunRuntimeTarget?.(input.runId)) return { ok: true, accepted: false };
+                || !target) return { ok: true, accepted: false };
             beginRequestEvidence(entry.purposeBindingLease?.requestAuth ?? entry);
-            await recordRuntimeTurnCompleted({ runId: input.runId });
+            await recordRuntimeTurnCompleted({ runId: input.runId, parentSessionId: runner.parentSessionId,
+                requesterSessionBootstrap: runner.requesterSessionBootstrap, target,
+                isCurrent: () => runner.isCurrent() && entry.isCurrent() && !entry.retiring
+                    && deps.getRunRuntimeTarget?.(input.runId) === target });
             return { ok: true, accepted: true };
         });
     };

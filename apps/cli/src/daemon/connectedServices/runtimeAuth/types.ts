@@ -26,6 +26,10 @@ export const CONNECTED_SERVICE_RUNTIME_AUTH_FAILURE_KINDS =
   AGENT_CONNECTED_ACCOUNT_RUNTIME_AUTH_FAILURE_KINDS;
 export type ConnectedServiceRuntimeAuthFailureKind =
   AgentConnectedAccountRuntimeAuthFailureKind;
+export function isRuntimeAuthSignInFailure(kind: ConnectedServiceRuntimeAuthFailureKind | null | undefined): boolean {
+  return kind === 'auth_expired' || kind === 'refresh_failed';
+}
+
 export const ConnectedServiceRuntimeAuthFailureKindSchema = lazyZodSchema(() => z.enum(
   CONNECTED_SERVICE_RUNTIME_AUTH_FAILURE_KINDS,
 ));

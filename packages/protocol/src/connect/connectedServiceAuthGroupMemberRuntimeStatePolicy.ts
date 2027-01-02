@@ -31,6 +31,7 @@ const CONNECTED_SERVICE_MEMBER_RUNTIME_BLOCKER_CLEAR_KEYS = [
     'lastFailureKind',
     'lastFailureProviderLimitId',
     'lastFailureCode',
+    'usageLimitEarlyRetryBackoffMs',
     'lastObservedPlanType',
     'lastObservedAtMs',
 ] as const satisfies ReadonlyArray<keyof ConnectedServiceAuthGroupMemberStateV1>;

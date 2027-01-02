@@ -7,6 +7,7 @@ import type { ConnectedServiceAuthGroupPolicyV2, ConnectedServiceCredentialHealt
 
 import { resolvePostResetQuotaCheckAtMs } from '../../runtimeAuth/runtimeAuthRecoveryBackoff';
 import {
+  ACCOUNT_USAGE_REFUSAL_CLEARED_BY_READING,
   reconcileMemberRuntimeStateWithFreshQuotaEvidence,
 } from '../state/memberRuntimeState';
 import {
@@ -69,6 +70,7 @@ export type ConnectedServiceAuthGroupMemberRuntimeState = Readonly<{
   cooldownUntilMs?: number | null;
   exhaustedUntilMs?: number | null;
   quotaExhaustedUntilMs?: number | null;
+  usageLimitEarlyRetryBackoffMs?: number;
   rateLimitedUntilMs?: number | null;
   capacityLimitedUntilMs?: number | null;
   authInvalidUntilMs?: number | null;
@@ -754,6 +756,7 @@ function resolveNextQuotaRetry(
 
 export function selectConnectedServiceAuthGroupCandidate(params: Readonly<{
   reason?: string;
+  quotaScope?: string | null;
   requiredModelIds?: ReadonlyArray<string>;
   modelId?: string | null;
   nowMs: number;
@@ -791,6 +794,9 @@ export function selectConnectedServiceAuthGroupCandidate(params: Readonly<{
 
   let candidates: ConnectedServiceAuthGroupCandidate[] = [];
   const creditsOnlyProfileIds = new Set<string>();
+  const recentlyClearedProfileIds = new Set<string>();
+  const rankAccountUsageRecovery = params.reason === 'usage_limit' && params.quotaScope === 'account'
+    && params.usageLimitRecoveryStartedAtMs !== undefined && !params.quotaProbeIsAdvisory;
   const decisionTraceCandidates: ConnectedServiceAuthGroupCandidateDecisionTraceEntry[] = [];
 
   let nextQuotaResetAtMs: number | undefined;
@@ -950,6 +956,11 @@ export function selectConnectedServiceAuthGroupCandidate(params: Readonly<{
     if (quotaSnapshot && resolveConnectedServiceAuthGroupQuotaUsability(quotaSnapshot) === 'credits_only') {
       creditsOnlyProfileIds.add(member.profileId);
     }
+    if (rankAccountUsageRecovery && effectiveState?.lastFailureCode === ACCOUNT_USAGE_REFUSAL_CLEARED_BY_READING
+      && (effectiveState.providerResetsAtMs ?? -Infinity) > params.nowMs
+      && (effectiveState.lastObservedAtMs ?? -Infinity) >= (params.usageLimitRecoveryStartedAtMs ?? Infinity)) {
+      recentlyClearedProfileIds.add(member.profileId);
+    }
     candidates.push({
       ...candidate,
       ...(params.policy.strategy === 'expiry_first' ? {
@@ -1000,12 +1011,20 @@ export function selectConnectedServiceAuthGroupCandidate(params: Readonly<{
   candidates.sort((left, right) => Number(creditsOnlyProfileIds.has(left.profileId))
     - Number(creditsOnlyProfileIds.has(right.profileId)));
 
-  const includedQuotaPreferred = activeUsesCredits ? candidates.find(hasIncludedHeadroom) : undefined;
+  if (rankAccountUsageRecovery) {
+    const recoveryPriority = (candidate: ConnectedServiceAuthGroupCandidate): number => {
+      if (creditsOnlyProfileIds.has(candidate.profileId)) return 3;
+      if (recentlyClearedProfileIds.has(candidate.profileId)) return 2;
+      return hasIncludedHeadroom(candidate) ? 0 : 1;
+    };
+    candidates.sort((left, right) => recoveryPriority(left) - recoveryPriority(right));
+  }
+  const includedQuotaPreferred = !rankAccountUsageRecovery && activeUsesCredits ? candidates.find(hasIncludedHeadroom) : undefined;
   const current = params.quotaProbeIsAdvisory && params.allowCurrentProfileRetry
     ? resolveCurrentCandidate(candidates, params.activeProfileId)
     : null;
   const currentWithUnknownQuota = current?.leastLimitedScore === null ? current : null;
-  const priorityRestorePreferred = currentWithUnknownQuota ? null : resolvePriorityRestorePreferredCandidate({
+  const priorityRestorePreferred = currentWithUnknownQuota || rankAccountUsageRecovery ? null : resolvePriorityRestorePreferredCandidate({
     members: params.members,
     candidates,
     activeProfileId: params.activeProfileId,
@@ -1016,7 +1035,7 @@ export function selectConnectedServiceAuthGroupCandidate(params: Readonly<{
     nowMs: params.nowMs,
   });
 
-  const softSwitchPreferred = resolveSoftSwitchPreferredCandidate({
+  const softSwitchPreferred = rankAccountUsageRecovery ? null : resolveSoftSwitchPreferredCandidate({
     candidates,
     activeProfileId: params.activeProfileId,
     policy: params.policy,

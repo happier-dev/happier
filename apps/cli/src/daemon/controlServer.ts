@@ -272,6 +272,7 @@ import type { SimulatorPreviewRoutes } from './devices/simulator/previewRoutes.t
 import { findTrackedSessionByHappySessionId, startsOnlyByItsPerson, type RequesterSessionAccountContextCustody } from './sessionEncryption/requesterSessionAccountContextCustody';
 import {
   ConnectedServiceRuntimeAuthFailureKindSchema,
+  isRuntimeAuthSignInFailure,
   type ConnectedServiceRuntimeFailureClassification,
 } from './connectedServices/runtimeAuth/types';
 import { UsageLimitRecoveryAdmissionV1Schema, type UsageLimitRecoveryAdmissionV1 } from '@happier-dev/protocol/teams/managedDefaults';
@@ -2776,7 +2777,7 @@ export function createDaemonControlApp({
     const startedAtMs = Date.now();
     const sessionId = body.sessionId;
     const switchesThisTurn = body.switchesThisTurn ?? 0;
-    const signInTurnId = body.classification?.kind === 'auth_expired' ? body.failedTurnId : undefined;
+    const signInTurnId = isRuntimeAuthSignInFailure(body.classification?.kind) ? body.failedTurnId : undefined;
     const failedTurnId = body.modelSourceFailure?.turnId ?? signInTurnId;
     const failedTurn: [turnId?: string] = failedTurnId ? [failedTurnId] : [];
     // A replacement daemon reattaches to the admitted input. Only new waits read the guest's choice.
@@ -2900,7 +2901,7 @@ export function createDaemonControlApp({
         resumePromptMode,
         classification,
         sourceAuthorization,
-        ...(classification.kind === 'auth_expired' && body.inputLocalId ? { inputLocalId: body.inputLocalId } : {}),
+        ...(isRuntimeAuthSignInFailure(classification.kind) && body.inputLocalId ? { inputLocalId: body.inputLocalId } : {}),
         ...(classification.rejectedInput && isCurrent ? { isCurrent } : {}),
       }, ...failedTurn);
       return {
@@ -2985,7 +2986,7 @@ export function createDaemonControlApp({
           replayedFailureObservedAtMs: readRuntimeAuthUsageLimitFailureAtMs(classification.runtimeIssueFingerprint),
         } : classification,
         ...(sourceAuthorization ? { sourceAuthorization } : {}),
-        ...(classification.kind === 'auth_expired' && body.inputLocalId ? { inputLocalId: body.inputLocalId } : {}),
+        ...(isRuntimeAuthSignInFailure(classification.kind) && body.inputLocalId ? { inputLocalId: body.inputLocalId } : {}),
         ...(classification.rejectedInput && isCurrent ? { isCurrent } : {}),
         ...(body.requestedSwitch ? {
           requestedSwitch: true as const,

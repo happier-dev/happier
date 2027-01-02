@@ -692,6 +692,7 @@ export const ConnectedServiceAuthGroupMemberStateV1Schema = lazyZodSchema(() => 
         cooldownUntilMs: z.optional(z.nullable(z.number().check(z.int(), z.nonnegative()))),
         exhaustedUntilMs: z.optional(z.nullable(z.number().check(z.int(), z.nonnegative()))),
         quotaExhaustedUntilMs: z.optional(z.nullable(z.number().check(z.int(), z.nonnegative()))),
+        usageLimitEarlyRetryBackoffMs: z.optional(z.number().check(z.int(), z.nonnegative())),
         rateLimitedUntilMs: z.optional(z.nullable(z.number().check(z.int(), z.nonnegative()))),
         capacityLimitedUntilMs: z.optional(z.nullable(z.number().check(z.int(), z.nonnegative()))),
         authInvalidUntilMs: z.optional(z.nullable(z.number().check(z.int(), z.nonnegative()))),

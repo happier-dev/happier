@@ -301,7 +301,7 @@ import { COMPOSER_SOURCE_REF_PRIVATE_META_FIELD_V1 } from '@happier-dev/protocol
 import {
   type TerminalHostAdapter,
 } from '@happier-dev/agents';
-import { subscribeRuntimeAuthQuota } from '../connectedServices/usageLimitRecovery/subscribeRuntimeAuthQuota';
+import { subscribeRuntimeAuthQuota, wakePoolWaitersAfterAccountUsageSuccess } from '../connectedServices/usageLimitRecovery/subscribeRuntimeAuthQuota';
 import type { ResolvedContributionRegistry } from '@/plugins/projection/registry/types';
 import { resolveAgentContributionQualifiedId } from '@/plugins/projection/registry/agentRoutingIdentity';
 import {
@@ -832,7 +832,7 @@ import { buildConnectedServiceRuntimeAuthSwitchAttemptLogContext } from '../conn
 import { commitConnectedServiceAccountSwitchSessionEvent } from '../connectedServices/runtimeAuth/commitConnectedServiceAccountSwitchSessionEvent';
 import type { DaemonSessionMutationCustody } from '../connectedServices/usageLimitRecovery/createDaemonUsageLimitRecoveryMutationCustody';
 import { buildRuntimeAuthRecoveryAttemptTransitionLocalId, readRuntimeAuthRecoveryTranscriptLine } from '../connectedServices/runtimeAuth/projection/connectedServiceRuntimeAuthRecoveryProjection';
-import { createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator } from '../connectedServices/runtimeAuth/createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator';
+import { clearQualifiedPoolAccountUsageRefusal, createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator, recordQualifiedPoolAccountUsageSuccess } from '../connectedServices/runtimeAuth/createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator';
 import type { QualifiedConnectedAccountV4Support } from '../connectedServices/qualifiedConnectedAccountV4Support';
 import {
   authorizeConnectedServiceRuntimeAuthFailureSource,
@@ -850,6 +850,7 @@ import {
   readRuntimeAuthUsageLimitFailureAtMs,
   type RuntimeAuthRecoveryScheduler,
   type RuntimeAuthRecoveryDiagnostic,
+  type RuntimeAuthRecoveryIntent,
   type RuntimeAuthRecoveryVisibleEventDelivery,
 } from '../connectedServices/runtimeAuth/RuntimeAuthRecoveryScheduler';
 import { createRuntimeAuthRecoverySchedulerForDaemon } from '../connectedServices/runtimeAuth/createRuntimeAuthRecoverySchedulerForDaemon';
@@ -864,9 +865,10 @@ import {
   resolveInactiveTemporaryThrottleResumeSource,
   type TemporaryThrottleResumeSource,
 } from '../connectedServices/runtimeAuth/resolveInactiveTemporaryThrottleResumeSource';
-import type {
-  ConnectedServiceProviderOutcomeTarget,
-  ConnectedServiceRuntimeFailureClassification,
+import {
+  isRuntimeAuthSignInFailure,
+  type ConnectedServiceProviderOutcomeTarget,
+  type ConnectedServiceRuntimeFailureClassification,
 } from '../connectedServices/runtimeAuth/types';
 import { hasConnectedServiceInputReportSource } from '../connectedServices/runtimeAuth/sanitizeConnectedServiceRuntimeFailureClassification';
 import { isConnectedServiceAuthGroupLimiterFailureKind } from '../connectedServices/accountGroups/selection/selectConnectedServiceAuthGroupCandidate';
@@ -3054,7 +3056,7 @@ export async function startDaemonSessionControlRuntime(
   type SignInRefusal = {
     serviceId: string;
     groupId: string;
-    turnId: string;
+    turnId: string | null;
     inputLocalId?: string;
     nextInputLocalId?: string;
     revisions: Map<string, ConnectedServiceCredentialRevisionV1 | null>;
@@ -3068,21 +3070,24 @@ export async function startDaemonSessionControlRuntime(
     sessionId: string;
     serviceId: string;
     groupId: string;
-    turnId: string;
+    turnId: string | null;
     inputLocalId?: string;
-  }>) => {
+  }>, isCurrentRefusedInput?: () => boolean) => {
     const { sessionId } = input;
     const previous = signInRefusals.get(sessionId);
     const history = previous?.serviceId === input.serviceId && previous.groupId === input.groupId
       && previous.turnId === input.turnId
+      && (input.turnId !== null || previous.inputLocalId === input.inputLocalId)
       ? { ...previous, revisions: new Map(previous.revisions) }
       : { ...input, revisions: new Map<string, ConnectedServiceCredentialRevisionV1 | null>() };
     return {
       refusedCredentialRevisions: history.revisions,
       recordRefusedCredential: () => {
         const tracked = findTrackedSessionByHappySessionId(params.trackedSessionsByKey.values(), sessionId);
-        if (signInRefusals.get(sessionId) === previous && !connectedServiceTurnDeferralQueue.hasForegroundStop(sessionId)
-          && (tracked?.activeTurnId ?? tracked?.lastAcceptedTurnId) === input.turnId) {
+        const isCurrent = input.turnId === null
+          ? isCurrentRefusedInput?.() === true
+          : (tracked?.activeTurnId ?? tracked?.lastAcceptedTurnId) === input.turnId;
+        if (isCurrent && signInRefusals.get(sessionId) === previous && !connectedServiceTurnDeferralQueue.hasForegroundStop(sessionId)) {
           signInRefusals.set(sessionId, history);
         }
       },
@@ -9445,15 +9450,40 @@ export async function startDaemonSessionControlRuntime(
   const isSessionAlreadyRunning = async (sessionId: string): Promise<boolean> =>
     await isSessionRunnerActive(sessionId);
   const controlToken = params.startupControl?.controlToken ?? randomBytes(32).toString('base64url');
+  const recordPoolAccountUsageSuccess = async (
+    input: Parameters<typeof recordQualifiedPoolAccountUsageSuccess>[0] & Readonly<{
+      store: ProviderAccountUsageStore;
+    }>,
+  ): Promise<void> => await recordQualifiedPoolAccountUsageSuccess({
+    ...input,
+    onCleared: () => wakePoolWaitersAfterAccountUsageSuccess({
+      store: input.store,
+      sessions: runtimeAuthRecoveryScheduler, runs: temporaryThrottleScheduler,
+      serviceId: buildQualifiedPluginContributionKey(input.service), groupId: input.groupId, observedAtMs: input.observedAtMs,
+      owns: peerSessionId => withSessionAccountContext(peerSessionId, async peerContext =>
+        (peerContext?.providerAccountUsageStore ?? providerAccountUsageStore) === input.store),
+    }),
+  });
   const recordConnectedServiceContinuationProviderActivity =
     createConnectedServiceProviderActivityProofRecorder({
       // `runtimeAuthRecoveryScheduler` is constructed later in this function; the
       // recorder only runs on turn-lifecycle events after startup completes.
       runtimeAuthRecovery: {
         markProviderOutcomeProofByIdentity: async (input) => {
-          await runtimeAuthRecoveryScheduler.markProviderOutcomeProofByIdentity(
-            input,
-          );
+          await runtimeAuthRecoveryScheduler.markProviderOutcomeProofByIdentity(input);
+          const { sessionId, groupId, groupGeneration, profileId, credentialRevision, observedAtMs } = input;
+          if (!groupId || groupGeneration == null || !profileId || !credentialRevision || observedAtMs == null
+            || params.resolveQualifiedConnectedAccountV4Support?.() !== 'advertised') return;
+          const service = resolveQualifiedConnectedAccountServiceForIngressServiceId(input.serviceId);
+          if (!service) return;
+          await withSessionAccountContext(sessionId, async accountContext =>
+            await withSessionAccountHome(accountContext, async () =>
+              await recordPoolAccountUsageSuccess({
+                token: accountContext?.bootstrap.credentials.token ?? params.credentials.token,
+                store: accountContext?.providerAccountUsageStore ?? providerAccountUsageStore,
+                service, groupId, groupGeneration, profileId, observedAtMs,
+                assertCurrent: async () => { await assertSessionAccountCurrent(sessionId, accountContext); },
+              })));
         },
         markSignInRecoveredByAnswer: async (input) =>
           await runtimeAuthRecoveryScheduler.markSignInRecoveredByAnswer(input),
@@ -9756,8 +9786,8 @@ export async function startDaemonSessionControlRuntime(
     reportedFailedTurnId?: string,
   ): Promise<unknown> => {
     const rejectedInput = input.classification.rejectedInput;
-    const signInGroupId = input.classification.kind === 'auth_expired' && input.classification.profileId
-      ? input.classification.groupId : null;
+    const signInFailure = isRuntimeAuthSignInFailure(input.classification.kind);
+    const signInGroupId = signInFailure && input.classification.profileId ? input.classification.groupId : null;
     if (signInGroupId && !input.requestedSwitch && connectedServiceTurnDeferralQueue.hasForegroundStop(input.sessionId)) {
       return { status: 'recovery_superseded' as const, reason: 'session_stopped' };
     }
@@ -9765,7 +9795,7 @@ export async function startDaemonSessionControlRuntime(
       ? input.isCurrent ?? sessionRunnerRespawnManager.prepareAutomaticResumeAdmission(input.sessionId)
       : () => false;
     const admittedSource = input.sourceAuthorization?.status === 'authorized' ? input.sourceAuthorization : null;
-    const modelSourceRefusal = input.classification.kind === 'auth_expired' ? null
+    const modelSourceRefusal = signInFailure ? null
       : readModelSourceRefusal(input.sessionId, input.classification.serviceId, input.classification.runtimeIssueFingerprint);
     return await withSessionAccountContext(input.sessionId, async (accountContext) => {
       // A request-time sign-in uses the Session's own wait setting when its pool runs out.
@@ -9879,12 +9909,13 @@ export async function startDaemonSessionControlRuntime(
         const failedTurnId = reportedFailedTurnId ?? (signInRetry && latestLocalTurnId
           && buildRuntimeAuthRecoveryAttemptId(buildTurnSignInReportId(latestLocalTurnId)) === input.interruptedOriginId ? latestLocalTurnId : undefined);
         if (signInRetry && !failedTurnId) return { status: 'recovery_superseded' as const };
-        const isCurrentSignInTurn = () => {
+        const isCurrentSignInInput = () => {
           const tracked = findTrackedSessionByHappySessionId(params.trackedSessionsByKey.values(), input.sessionId);
           return tracked === trackedRecoverySession
-            && (tracked?.activeTurnId ?? tracked?.lastAcceptedTurnId) === failedTurnId;
+            && (tracked?.activeTurnId ?? tracked?.lastAcceptedTurnId) === (rejectedInput ? latestLocalTurnId : failedTurnId)
+            && (!rejectedInput || mayReleaseRefusedInput());
         };
-        if (signInGroupId && !input.requestedSwitch && failedTurnId && !isCurrentSignInTurn()) {
+        if (signInGroupId && !input.requestedSwitch && failedTurnId && !isCurrentSignInInput()) {
           return { status: 'recovery_superseded' as const };
         }
         const inactiveRecoverySession = trackedRecoverySession
@@ -10005,10 +10036,9 @@ export async function startDaemonSessionControlRuntime(
                   const application = trackedRecoverySession && !requestTimeQuota && !usesBrokeredTeamModel(trackedRecoverySession)
                     ? await readSessionApplicationScope(trackedRecoverySession, runtimeAuthServiceKey)
                     : null;
-                  // A failed sign-in has input to restore before a replacement runner
-                  // can drain the waiting messages. Use the Session application that
-                  // carries the exact continuation through that handoff.
-                  if ((signInGroupId && beforeReplacementLaunch)
+                  // Accepted sign-in failures need their Continue admitted before runner replacement.
+                  // A refusal before acceptance keeps its input in Pending until the shared account is adopted.
+                  if ((signInGroupId && beforeReplacementLaunch && !rejectedInput)
                     || application?.status !== 'supported' || application.scope !== 'shared_group_auth_surface'
                     || !generation.activeProfileId) {
                     return await buildRuntimeAuthApplication({
@@ -10094,12 +10124,13 @@ export async function startDaemonSessionControlRuntime(
         const switchCoordinator = runtimeAuthServiceKey
           ? bindRuntimeAuthSwitchCoordinator({ sessionId: input.sessionId, accountContext, serviceKey: runtimeAuthServiceKey,
               qualifiedCoordinator,
-              signInHistory: signInGroupId && !input.requestedSwitch && failedTurnId ? {
-                isCurrent: isCurrentSignInTurn,
+              signInHistory: signInGroupId && !input.requestedSwitch && (rejectedInput || failedTurnId) ? {
+                isCurrent: isCurrentSignInInput,
                 bind: () => bindSignInRefusal({
                   sessionId: input.sessionId, serviceId: runtimeAuthServiceKey, groupId: signInGroupId,
-                  turnId: failedTurnId, inputLocalId: rejectedInput?.localId ?? input.inputLocalId,
-                }),
+                  turnId: rejectedInput ? null : failedTurnId ?? null,
+                  inputLocalId: rejectedInput?.localId ?? input.inputLocalId,
+                }, rejectedInput ? isCurrentSignInInput : undefined),
               } : undefined,
             })
           : null;
@@ -10157,7 +10188,7 @@ export async function startDaemonSessionControlRuntime(
                 recordContinuationInput: (localId: string) => {
                   // The pool can already have moved when this refusal is handled. The
                   // admitted continuation still belongs to the failed Turn's input.
-                  if (signInGroupId && !signInRefusals.has(input.sessionId) && isCurrentSignInTurn()) {
+                  if (signInGroupId && !signInRefusals.has(input.sessionId) && isCurrentSignInInput()) {
                     signInRefusals.set(input.sessionId, {
                       serviceId: runtimeAuthServiceKey, groupId: signInGroupId, turnId: failedTurnId,
                       inputLocalId: input.inputLocalId, revisions: new Map(),
@@ -10574,11 +10605,32 @@ export async function startDaemonSessionControlRuntime(
     signal.throwIfAborted();
     return projection?.sessionId === sessionId ? projection : null;
   };
+  const clearPoolUsageRefusalForExplicitRetry = async (intent: RuntimeAuthRecoveryIntent, signal: AbortSignal) => {
+    const { sessionId, groupId, profileId, classification } = intent;
+    const groupGeneration = classification.groupGeneration;
+    const service = resolveQualifiedConnectedAccountServiceForIngressServiceId(intent.serviceId);
+    if (classification.kind !== 'usage_limit' || !groupId || !profileId || groupGeneration == null || !service
+      || params.resolveQualifiedConnectedAccountV4Support?.() !== 'advertised') return;
+    const observedAtMs = Date.now();
+    await withSessionAccountContext(sessionId, async accountContext =>
+      await withSessionAccountHome(accountContext, async () => await clearQualifiedPoolAccountUsageRefusal({
+        token: accountContext?.bootstrap.credentials.token ?? params.credentials.token,
+        service, groupId, groupGeneration, profileId, observedAtMs,
+        assertCurrent: async () => {
+          await assertSessionAccountCurrent(sessionId, accountContext);
+          signal.throwIfAborted();
+        },
+      })));
+  };
   const runtimeAuthRecoveryScheduler: RuntimeAuthRecoveryScheduler =
     createRuntimeAuthRecoverySchedulerForDaemon({
       activeServerDir: configuration.activeServerDir,
       switchCore: connectedServiceSessionAuthSwitchCore,
       onUsageLimitResumeAdmitted: connectedServiceTurnDeferralQueue.clearForegroundStop,
+      onExplicitPoolRetry: async (intent, signal) => {
+        await clearPoolUsageRefusalForExplicitRetry(intent, signal).catch(error =>
+          logger.debug('[ConnectedServices] Could not clear the pool refusal after a manual retry', error));
+      },
       nowMs: () => Date.now(),
       baseBackoffMs: resolvePositiveIntEnv(
         params.processEnv
@@ -11623,10 +11675,31 @@ export async function startDaemonSessionControlRuntime(
       },
       classifyRuntimeFailure: classifyConnectedServiceRuntimeFailureForTarget,
       recoverRuntimeFailure: recoverExecutionRunRuntimeFailure,
-      recordRuntimeTurnCompleted: async ({ runId }) => {
-        const lifecycle = { sessionId: connectedServiceRecoveryScopeKey({ kind: 'run', runId }),
-          event: 'assistant_message_end' as const, terminalStatus: 'completed' as const };
-        await temporaryThrottleScheduler.recordTurnLifecycle({ ...lifecycle, observedAtMs: Date.now() });
+      recordRuntimeTurnCompleted: async ({ runId, parentSessionId, requesterSessionBootstrap, target, isCurrent }) => {
+        const sessionId = connectedServiceRecoveryScopeKey({ kind: 'run', runId });
+        const observedAtMs = Date.now();
+        const wait = temporaryThrottleScheduler.read(sessionId);
+        await temporaryThrottleScheduler.recordTurnLifecycle({
+          sessionId, observedAtMs, event: 'assistant_message_end', terminalStatus: 'completed',
+        });
+        if (wait?.status !== 'awaiting_outcome' || wait.continuation?.recoveryKind !== 'usage_limit' || !wait.groupId || !wait.profileId
+          || params.resolveQualifiedConnectedAccountV4Support?.() !== 'advertised') return;
+        const selection = target.connectedServiceSelections.find(item => item.serviceId === wait.serviceId);
+        if (selection?.kind !== 'group' || selection.groupId !== wait.groupId || selection.activeProfileId !== wait.profileId
+          || !selection.credentialRevision) return;
+        const service = resolveQualifiedConnectedAccountServiceForIngressServiceId(wait.serviceId);
+        if (!service || !isCurrent()) return;
+        await executionRunAccountAccess.withContext(parentSessionId, async context =>
+          await withSessionAccountHome(context, async () => await recordPoolAccountUsageSuccess({
+            token: context?.bootstrap.credentials.token ?? params.credentials.token,
+            store: context?.providerAccountUsageStore ?? providerAccountUsageStore,
+            service, groupId: selection.groupId, groupGeneration: selection.generation, profileId: selection.activeProfileId, observedAtMs,
+            assertCurrent: async () => {
+              await executionRunAccountAccess.assertCurrent(parentSessionId, context);
+              if (!isCurrent()) throw new Error('runtime_recovery_stale');
+            },
+          })), undefined, undefined, requesterSessionBootstrap).catch(error =>
+          logger.debug('[ConnectedServices] Could not record the Run answer for the pool', error));
       },
       getRunRuntimeTarget: (runKey) =>
         connectedServiceRuntimeRegistry.getRunTargetByRunKey(runKey),

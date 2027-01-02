@@ -394,7 +394,8 @@ export async function handleConnectedServiceRuntimeAuthFailure(input: Readonly<{
         reason: classification.kind,
         observedProfileId: classification.profileId,
         ...(classification.kind === 'usage_limit' && classification.groupGeneration != null
-            ? { observedGroupGeneration: classification.groupGeneration } : {}),
+            ? { observedGroupGeneration: classification.groupGeneration,
+                observedCredentialRevision: classification.expectedCredentialRevision } : {}),
         retryAfterMs: classification.retryAfterMs,
         resetsAtMs: classification.resetsAtMs,
         refusalObservedAtMs: (classification.kind === 'usage_limit' ? classification.rejectedInput?.occurredAt : undefined)

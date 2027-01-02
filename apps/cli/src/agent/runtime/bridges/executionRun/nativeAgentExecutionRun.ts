@@ -1579,7 +1579,8 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
                     createExecutionRunDiagnosticError(normalizedEvent.diagnostic, normalizedEvent.emittedAtMs, params.lease.agentId), { runId },
                 ) : undefined);
             };
-            if (normalizedEvent.kind === 'run-complete' && params.options.connectedServiceRuntimeTurnCompleted) {
+            if (normalizedEvent.kind === 'run-complete' && !normalizedEvent.diagnostic && !refusedTurn
+                && params.options.connectedServiceRuntimeTurnCompleted) {
                 void params.options.connectedServiceRuntimeTurnCompleted().then(settleTurn, settleTurn);
             } else settleTurn();
         } else if (normalizedEvent.kind === 'run-failed') {

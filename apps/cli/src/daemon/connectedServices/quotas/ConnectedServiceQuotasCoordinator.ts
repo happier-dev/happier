@@ -64,6 +64,7 @@ import {
 import {
   isProviderAccountUsageStoreMutationAccepted,
   type ProviderAccountUsageStore,
+  type QuotaClearedPool,
 } from '../accountUsage/store';
 import { computeProviderAccountUsageSnapshotFingerprint } from '../accountUsage/fingerprint';
 import {
@@ -90,6 +91,8 @@ import {
 } from './quotaPersistenceKey';
 import {
   projectConnectedServiceQuotaSnapshotToAuthGroupQuotaEvidence,
+  ACCOUNT_USAGE_REFUSAL_CLEARED_BY_READING,
+  CONFIRMED_ACCOUNT_USAGE_REFUSAL,
   reconcileMemberRuntimeStateWithFreshQuotaEvidence,
 } from '../accountGroups/state/memberRuntimeState';
 import { updateConnectedServiceAuthGroupRuntimeStateWithRetry } from '../accountGroups/runtimeState/updateConnectedServiceAuthGroupRuntimeStateWithRetry';
@@ -1257,7 +1260,7 @@ export class ConnectedServiceQuotasCoordinator {
     explicitRefresh?: boolean;
     groupContexts?: ReadonlyArray<ConnectedServiceQuotaGroupContext> | null;
     groupTargets?: ReadonlyArray<ActiveGroupQuotaSwitchTarget> | null;
-  }>): Promise<readonly string[]> {
+  }>): Promise<readonly QuotaClearedPool[]> {
     const runtime = this.qualifiedConnectedAccountRuntime;
     if (
       runtime?.resolvePeerClass() !== 'advertised_v4'
@@ -1291,7 +1294,7 @@ export class ConnectedServiceQuotasCoordinator {
       }
     }
     const visited = new Set<string>();
-    const poolsWithClearedBlockers = new Set<string>();
+    const poolsWithClearedBlockers: QuotaClearedPool[] = [];
 
     for (const context of contexts) {
       const groupId = context.groupId.trim();
@@ -1302,6 +1305,7 @@ export class ConnectedServiceQuotasCoordinator {
       visited.add(visitKey);
 
       let clearedFields: string[] = [];
+      let accountRefusalCleared = false;
       const updated = await updateConnectedServiceAuthGroupRuntimeStateWithRetry<
         QualifiedConnectedAccountServiceRef,
         QualifiedConnectedAccountGroupV4,
@@ -1333,6 +1337,7 @@ export class ConnectedServiceQuotasCoordinator {
         },
         buildPatch: (group) => {
           clearedFields = [];
+          accountRefusalCleared = false;
           const member = group.members.find((candidate) => (
             isOwnedQualifiedConnectedAccountGroupMemberV4(candidate) && candidate.connectedAccountId.trim() === profileId
           )) ?? null;
@@ -1347,6 +1352,8 @@ export class ConnectedServiceQuotasCoordinator {
           });
           if (!reconciled || reconciled === member.state) return null;
           clearedFields = Object.keys(member.state).filter(key => !(key in reconciled));
+          accountRefusalCleared = member.state.lastFailureCode === CONFIRMED_ACCOUNT_USAGE_REFUSAL
+            && reconciled.lastFailureCode === ACCOUNT_USAGE_REFUSAL_CLEARED_BY_READING;
           return {
             expectedIncarnation: group.incarnation,
             runtimeState: {
@@ -1378,9 +1385,11 @@ export class ConnectedServiceQuotasCoordinator {
         logger.warn('[DAEMON RUN] Connected-service quota positive-evidence reconciliation failed', { serviceId: input.serviceId, groupId });
         return null;
       });
-      if (updated && clearedFields.length > 0) poolsWithClearedBlockers.add(groupId);
+      if (updated && clearedFields.length > 0) poolsWithClearedBlockers.push({
+        serviceId: input.serviceId, groupId, ...(accountRefusalCleared ? { accountRefusalCleared: true } : {}),
+      });
     }
-    return [...poolsWithClearedBlockers];
+    return poolsWithClearedBlockers;
   }
 
   private async admitAccountStorage(signal?: AbortSignal): Promise<QuotaAccountStorage> {
@@ -3985,8 +3994,7 @@ export class ConnectedServiceQuotasCoordinator {
     // A new refusal can block a pool after the prior reading already showed headroom.
     // Publish the committed clear even when there is no meter transition to publish.
     if (advanced && (accepted || clearedPools.length > 0)) {
-      store.publishAdvancedSnapshot?.(accepted ? previous : advanced, advanced,
-        clearedPools.map(groupId => ({ serviceId, groupId })));
+      store.publishAdvancedSnapshot?.(accepted ? previous : advanced, advanced, clearedPools);
     }
     const notify = this.onAccountUsageSnapshotAccepted;
     if (accepted && notify) {

@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { buildUsageLimitIssueFingerprint, ConnectedServiceCredentialRevisionV1Schema, ExternalActionExecutionAuthorizationBindingV1Schema, SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol';
 import { resolveSessionBirthSettingsV1 } from '@happier-dev/protocol/teams/managedDefaults';
+import { buildTurnSignInReportId } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
 import { createDaemonControlApp } from './controlServer';
 import { RuntimeAuthRecoveryScheduler } from './connectedServices/runtimeAuth/RuntimeAuthRecoveryScheduler';
 import { handleConnectedServiceRuntimeAuthFailure } from './connectedServices/runtimeAuth/handleConnectedServiceRuntimeAuthFailure';
@@ -536,6 +537,73 @@ describe('registered runtime-auth failure recovery', () => {
       await app.close(); await removeTempDir(directory);
     }
   });
+  it('keeps each refused Turn attached to its report when two Sessions join one pool move', async () => {
+    const serviceId = 'happier.agent.codex/openai-codex';
+    const reports = [
+      { sessionId: 'moves-pool', failedTurnId: 'first-refused-turn', inputLocalId: 'first-refused-input' },
+      { sessionId: 'joins-move', failedTurnId: 'second-refused-turn', inputLocalId: 'second-refused-input' },
+    ] as const;
+    const commitStarted = Promise.withResolvers<void>();
+    const joining = Promise.withResolvers<void>();
+    const finishCommit = Promise.withResolvers<void>();
+    let state: ConnectedServiceAuthGroupSwitchState = {
+      serviceId, groupId: 'pool', activeProfileId: 'work', generation: 1,
+      policy: { ...DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2, strategy: 'priority', autoSwitch: true },
+      members: ['work', 'backup'].map((profileId, priority) => ({ profileId, priority, enabled: true, createdAtMs: 1 })),
+      memberStatesByProfileId: new Map([['work', { credentialHealthStatus: 'needs_reauth' }]]),
+    };
+    const coordinator = new ConnectedServiceAuthGroupSwitchCoordinator({
+      leases: new InMemoryConnectedServiceAuthGroupSwitchLeaseRegistry(),
+      nowMs: () => 1_000,
+      loadState: async () => state,
+      commitSwitch: async ({ toProfileId }) => {
+        commitStarted.resolve();
+        await finishCommit.promise;
+        return state = { ...state, activeProfileId: toProfileId, generation: state.generation + 1 };
+      },
+      applyGeneration: async () => ({ ok: true, mode: 'hot_apply' }),
+    });
+    const recovered: Array<[string, string | undefined, string | undefined]> = [];
+    const app = createDaemonControlApp({
+      getChildren: () => [], machineId: 'machine', controlToken: 'token',
+      stopSession: async () => ({ status: 'not_found' }),
+      spawnSession: async () => ({ type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.UNEXPECTED, errorMessage: 'unused' }),
+      requestShutdown: () => {}, onHappySessionWebhook: () => {},
+      handleConnectedServiceRuntimeAuthFailure: async ({ sessionId, classification, inputLocalId }, failedTurnId) => {
+        const move = coordinator.switchAfterClassifiedFailure({
+          sessionId, serviceId, groupId: 'pool', reason: classification.kind ?? 'unknown',
+          observedProfileId: classification.profileId, observedGroupGeneration: classification.groupGeneration ?? undefined,
+        });
+        if (sessionId === reports[1].sessionId) joining.resolve();
+        const result = await move;
+        recovered.push([sessionId, inputLocalId, failedTurnId]);
+        return { status: 'switch_attempted', result };
+      },
+    });
+    const report = (input: typeof reports[number]) => reportConnectedServiceRuntimeAuthFailureToDaemon({
+      ...input,
+      createReportId: () => buildTurnSignInReportId(input.failedTurnId),
+      classification: { kind: 'refresh_failed', serviceId, profileId: 'work', groupId: 'pool',
+        groupGeneration: 1, resetsAtMs: null, planType: null, rateLimits: null, source: 'structured_provider_error' },
+      notify: async payload => (await app.inject({ method: 'POST', url: '/connected-service-runtime-auth/failure',
+        headers: { 'x-happier-daemon-token': 'token' }, payload })).json(),
+    });
+    const moving = report(reports[0]);
+    try {
+      await Promise.race([commitStarted.promise, moving.then(response => {
+        throw new Error('Expected work to switch: ' + JSON.stringify(response.result));
+      })]);
+      const joined = report(reports[1]);
+      await Promise.race([joining.promise, joined]);
+      finishCommit.resolve();
+      const [moved, followed] = await Promise.all([moving, joined]);
+      expect(moved.result).toMatchObject({ result: { status: 'switched', activeProfileId: 'backup', generation: 2 } });
+      expect(followed.result).toMatchObject({ result: { status: 'observed_generation', activeProfileId: 'backup', generation: 2 } });
+      expect(recovered).toHaveLength(2);
+      expect(recovered).toEqual(expect.arrayContaining(reports.map(input => [input.sessionId, input.inputLocalId, input.failedTurnId])));
+    } finally { finishCommit.resolve(); await moving; await app.close(); }
+  });
+
   it.each([1, undefined])('defers adopted late reports to scheduler custody (generation=%s)', async groupGeneration => {
     const serviceId = 'happier.agent.codex/openai-codex';
     const tracked = { trackingKey: legacyPidSessionTrackingKey(124), startedBy: 'daemon' as const, happySessionId: 'late-report', pid: 124 };

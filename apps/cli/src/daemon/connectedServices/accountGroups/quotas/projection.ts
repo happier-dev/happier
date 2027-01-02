@@ -66,7 +66,7 @@ export function projectProviderAccountUsageSnapshotToAuthGroupRuntimeState(
 ): ConnectedServiceAuthGroupMemberRuntimeState | null {
   if (snapshot.state !== 'loaded_data' || snapshot.meters.length === 0) return null;
   return buildConnectedServiceAuthGroupRuntimeStateFromMeters({
-    capturedAtMs: snapshot.fetchedAtMs,
+    capturedAtMs: snapshot.observedAtMs || snapshot.fetchedAtMs,
     staleAfterMs: snapshot.staleAfterMs,
     meters: snapshot.meters,
     subscription: snapshot.subscription,

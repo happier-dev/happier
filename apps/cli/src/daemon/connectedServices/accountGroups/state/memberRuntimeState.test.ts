@@ -87,8 +87,9 @@ it.each([false, true])('clears an independent rate deadline while a known usage 
 
 describe('reconcileMemberRuntimeStateWithFreshQuotaEvidence', () => {
   it.each([false, true])('clears same-window exhaustion at the policy cooldown boundary (authenticated=%s)', authenticatedProbe => {
+    const fiveDaysAway = 1_000 + 5 * 24 * 60 * 60_000;
     const state = { lastFailureKind: 'usage_limit', lastFailureProviderLimitId: 'weekly',
-      lastObservedAtMs: 1_000, quotaExhaustedUntilMs: 100_000, providerResetsAtMs: 100_000 };
+      lastObservedAtMs: 1_000, quotaExhaustedUntilMs: fiveDaysAway, providerResetsAtMs: fiveDaysAway };
     expect(reconcileMemberRuntimeStateWithFreshQuotaEvidence({ state,
       quotaSnapshot: { capturedAtMs: 31_000, staleAfterMs: 60_000, meters: [{ meterId: 'weekly',
         providerLimitId: 'weekly', limitCategory: 'usage_limit', remainingPct: 80, resetAtMs: null }] },

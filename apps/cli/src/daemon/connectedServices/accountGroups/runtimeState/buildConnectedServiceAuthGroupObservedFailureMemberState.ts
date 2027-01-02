@@ -2,6 +2,9 @@ import type {
     ConnectedServiceAuthGroupMemberStateV1,
 } from '@happier-dev/protocol';
 
+import { resolveDurableRecoveryBackoffDelayMs } from '../../recoveryScheduler/durableRecoveryBackoff';
+import { ACCOUNT_USAGE_REFUSAL_CLEARED_BY_READING, CONFIRMED_ACCOUNT_USAGE_REFUSAL } from '../state/memberRuntimeState';
+
 function readNonNegativeNumber(value: unknown): number | null {
     if (
         typeof value !== 'number'
@@ -78,6 +81,10 @@ export function buildConnectedServiceAuthGroupObservedFailureMemberState(
         autoDisablePlanInvalidAccounts?: boolean;
         planType: string | null | undefined;
         observedAtMs: number;
+        confirmedActiveUsageRefusal?: true;
+        retriedAfterReading?: boolean;
+        refusalWindowEndMs?: number | null;
+        continuesUsageRefusal?: boolean;
     }>,
 ): ConnectedServiceAuthGroupMemberStateV1 {
     const state: ConnectedServiceAuthGroupMemberStateV1 = { ...input.existing };
@@ -85,10 +92,20 @@ export function buildConnectedServiceAuthGroupObservedFailureMemberState(
     const providerLimitId = input.providerLimitId?.trim();
     const resetsAtMs = readNonNegativeNumber(input.resetsAtMs);
     const retryAfterMs = readNonNegativeNumber(input.retryAfterMs);
-    const retryAtMs = resetsAtMs ?? (retryAfterMs === null
+    const reportedRetryAtMs = resetsAtMs ?? (retryAfterMs === null
         ? readNonNegativeNumber(input.retryAtMs)
         : input.observedAtMs + retryAfterMs);
-    const usageRetry = { retryAtMs, cooldownMs: input.cooldownMs, observedAtMs: input.observedAtMs };
+    const refusalWindowEndMs = resetsAtMs ?? input.refusalWindowEndMs ?? null;
+    const retryBackoffMs = input.confirmedActiveUsageRefusal
+        ? Math.min(Number.MAX_SAFE_INTEGER - input.observedAtMs, resolveDurableRecoveryBackoffDelayMs(
+            Math.max(input.cooldownMs, input.continuesUsageRefusal ? state.usageLimitEarlyRetryBackoffMs ?? 0 : 0),
+            input.retriedAfterReading ? 1 : 0,
+        ))
+        : undefined;
+    const usageRetry = { retryAtMs: reportedRetryAtMs, cooldownMs: input.cooldownMs, observedAtMs: input.observedAtMs };
+    const retryAtMs = retryBackoffMs !== undefined
+        ? refusalWindowEndMs ?? Math.max(reportedRetryAtMs ?? 0, input.observedAtMs + retryBackoffMs)
+        : reportedRetryAtMs;
     if (input.reason === 'usage_limit' && providerLimitId && FREE_MODEL_LIMIT_IDS.has(providerLimitId)) {
         // Selection looks a refusal's limit up here, so only a request this limit refused skips the account.
         return {
@@ -102,6 +119,11 @@ export function buildConnectedServiceAuthGroupObservedFailureMemberState(
     if (!newerObservation) {
         state.lastFailureKind = input.reason;
         state.lastObservedAtMs = input.observedAtMs;
+        if (input.confirmedActiveUsageRefusal) state.lastFailureCode = CONFIRMED_ACCOUNT_USAGE_REFUSAL;
+        else if (state.lastFailureCode === CONFIRMED_ACCOUNT_USAGE_REFUSAL
+            || state.lastFailureCode === ACCOUNT_USAGE_REFUSAL_CLEARED_BY_READING) delete state.lastFailureCode;
+        if (retryBackoffMs !== undefined) state.usageLimitEarlyRetryBackoffMs = retryBackoffMs;
+        else delete state.usageLimitEarlyRetryBackoffMs;
         if (input.planType) state.lastObservedPlanType = input.planType;
     }
     const lastFailureProviderLimitId = resolveLastFailureProviderLimitId({
@@ -147,7 +169,7 @@ export function buildConnectedServiceAuthGroupObservedFailureMemberState(
             if (retryAtMs === null) return state;
             const deadlineKey = input.reason === 'usage_limit' ? 'quotaExhaustedUntilMs' : 'rateLimitedUntilMs';
             if (!newerObservation) {
-                if (resetsAtMs !== null) state.providerResetsAtMs = resetsAtMs;
+                if (refusalWindowEndMs !== null) state.providerResetsAtMs = refusalWindowEndMs;
                 else if (state.providerResetsAtMs !== retryAtMs) delete state.providerResetsAtMs;
             }
             return { ...state, [deadlineKey]: (newerObservation ? state[deadlineKey] : null) ?? retryAtMs };

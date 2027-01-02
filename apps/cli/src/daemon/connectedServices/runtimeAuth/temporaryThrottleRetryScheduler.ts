@@ -27,6 +27,8 @@ import {
   type ConnectedServiceRuntimeAuthFailureKind,
 } from './types';
 
+import type { QuotaRecoveryWakeMatch } from '../recoveryScheduler/DurableBackoffRecoveryScheduler';
+
 type TemporaryThrottleIntentStatus = 'waiting' | 'checking' | 'awaiting_outcome' | 'cancelled' | 'exhausted';
 
 export type ConnectedServiceTemporaryThrottleContinuationIntent = Readonly<{
@@ -571,7 +573,7 @@ export class ConnectedServiceTemporaryThrottleRetryScheduler {
   async wakeMatchingQuotaRecoveries(input: Readonly<{
     store: ProviderAccountUsageStore;
     fetchedAtMs: number;
-    matches(intent: ConnectedServiceTemporaryThrottleRetryIntent, context: RunQuotaWake): Promise<boolean>;
+    matches(intent: ConnectedServiceTemporaryThrottleRetryIntent, context: RunQuotaWake): Promise<QuotaRecoveryWakeMatch>;
   }>): Promise<void> {
     const eligible = (intent: ConnectedServiceTemporaryThrottleRetryIntent | null): intent is ConnectedServiceTemporaryThrottleRetryIntent =>
       isRestorableRunWait(intent) && intent.followPoolAfterGeneration === undefined
@@ -583,11 +585,13 @@ export class ConnectedServiceTemporaryThrottleRetryScheduler {
       const intent = this.#scheduler.read(sessionId, { schedule: false });
       if (!eligible(intent)) continue;
       wakes.push((async () => {
-        if (!await input.matches(intent, context)) return;
+        const match = await input.matches(intent, context);
+        if (!match) return;
         await this.#scheduler.wake({
           sessionId, reason: 'quota_observed',
           expectedCurrent: current => this.#runWaiters.get(sessionId) === waiter && !waiter.signal.aborted && context.isCurrent()
             && eligible(current) && current.armedAtMs === intent.armedAtMs && current.issueFingerprint === intent.issueFingerprint,
+          ...(typeof match === 'function' ? { admit: match } : {}),
         });
       })());
     }

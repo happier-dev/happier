@@ -11,7 +11,7 @@ import { continueConnectedServiceRecoveryForScope, GENERIC_CONTINUATION_RESUME_P
 import { createContinuationLocalId } from './continuationLocalId';
 import type { ScopedSessionRequester } from '@/daemon/spawn/scopedSessionLaunch';
 import { sendSessionContinuationMessage } from './sendSessionContinuationMessage';
-import type { ConnectedServiceRuntimeAuthFailureKind } from '../runtimeAuth/types';
+import { isRuntimeAuthSignInFailure, type ConnectedServiceRuntimeAuthFailureKind } from '../runtimeAuth/types';
 
 export type { ConnectedServiceContinuationInterruption } from './continuationResumePrompt';
 
@@ -166,7 +166,7 @@ export function createConnectedServiceContinuationMessageDispatcher(
           ...(queuedInputOnly ? { queuedInputOnly } : {}),
           continueBeforeQueuedInput: input.continueBeforeQueuedInput === true
             || (input.interruption === 'provider_failed_turn'
-              && (input.recoveryKind === 'usage_limit' || input.recoveryKind === 'auth_expired')),
+              && (input.recoveryKind === 'usage_limit' || isRuntimeAuthSignInFailure(input.recoveryKind))),
           ...(input.pendingQueueDeliveryTiming ? { pendingQueueDeliveryTiming: input.pendingQueueDeliveryTiming } : {}),
         });
         return sent.suppressed ? { status: 'suppressed_newer_user_input' as const } : {

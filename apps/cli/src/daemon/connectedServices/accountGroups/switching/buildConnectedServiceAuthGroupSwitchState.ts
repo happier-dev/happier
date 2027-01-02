@@ -42,6 +42,7 @@ function memberStateFromApiState(
         ...(readNumberState(state.cooldownUntilMs) === undefined ? {} : { cooldownUntilMs: readNumberState(state.cooldownUntilMs) }),
         ...(readNumberState(state.exhaustedUntilMs) === undefined ? {} : { exhaustedUntilMs: readNumberState(state.exhaustedUntilMs) }),
         ...(readNumberState(state.quotaExhaustedUntilMs) === undefined ? {} : { quotaExhaustedUntilMs: readNumberState(state.quotaExhaustedUntilMs) }),
+        ...(state.usageLimitEarlyRetryBackoffMs === undefined ? {} : { usageLimitEarlyRetryBackoffMs: state.usageLimitEarlyRetryBackoffMs }),
         ...(readNumberState(state.rateLimitedUntilMs) === undefined ? {} : { rateLimitedUntilMs: readNumberState(state.rateLimitedUntilMs) }),
         ...(readNumberState(state.capacityLimitedUntilMs) === undefined ? {} : { capacityLimitedUntilMs: readNumberState(state.capacityLimitedUntilMs) }),
         ...(readNumberState(state.authInvalidUntilMs) === undefined ? {} : { authInvalidUntilMs: readNumberState(state.authInvalidUntilMs) }),
@@ -95,6 +96,7 @@ export function applyConnectedServiceAuthGroupUserSelectedActiveMember<
     if (next.lastFailureKind && USER_OVERRIDABLE_LIMITER_FAILURE_KINDS.has(next.lastFailureKind)) {
         delete next.lastFailureKind;
         delete next.lastFailureProviderLimitId;
+        delete next.usageLimitEarlyRetryBackoffMs;
     }
     const memberStatesByProfileId = new Map(state.memberStatesByProfileId);
     memberStatesByProfileId.set(profileId, next);

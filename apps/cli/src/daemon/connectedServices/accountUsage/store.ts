@@ -50,7 +50,11 @@ export type PreparedProviderAccountUsageAdoption = Readonly<{
     commit(): ProviderAccountUsageAdoptionResult;
 }>;
 
-export type QuotaClearedPool = Readonly<{ serviceId: ConnectedServiceUsageSourceV1['serviceId']; groupId: string }>;
+export type QuotaClearedPool = Readonly<{
+    serviceId: ConnectedServiceUsageSourceV1['serviceId'];
+    groupId: string;
+    accountRefusalCleared?: true;
+}>;
 
 type SnapshotAdvancedListener = (
     previous: ProviderAccountUsageSnapshotV1 | null, snapshot: ProviderAccountUsageSnapshotV1,

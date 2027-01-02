@@ -64,6 +64,17 @@ it('restores a missing plan limiter without replacing a newer rate-limit observa
 });
 
 describe('buildConnectedServiceAuthGroupObservedFailureMemberState', () => {
+    it('uses the account cooldown when a confirmed refusal names no reset', () => {
+        const refusedAtMs = 1_000;
+        const cooldownMs = 45_000;
+        const state = buildConnectedServiceAuthGroupObservedFailureMemberState({
+            existing: {}, reason: 'usage_limit', quotaScope: 'account', confirmedActiveUsageRefusal: true,
+            retryAtMs: null, cooldownMs, planType: null, observedAtMs: refusedAtMs,
+        });
+        expect(state).toMatchObject({ quotaExhaustedUntilMs: refusedAtMs + cooldownMs });
+        expect(state).not.toHaveProperty('providerResetsAtMs');
+    });
+
     it.each([
         ['usage_limit', 'quotaExhaustedUntilMs'],
         ['rate_limit', 'rateLimitedUntilMs'],

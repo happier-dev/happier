@@ -309,7 +309,7 @@ import { publishSessionWorkflowOriginInvalidation } from '@/agent/runtime/sessio
 import type { WorkflowRunReturnOffer } from '@/agent/runtime/session/contextOnly/workflowOriginInput';
 import { resolveWorkerReturnRecipient, type StartedByV1 } from '@happier-dev/protocol/sessions/relations/startedByV1';
 import type { PendingMessageRequestedActionV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
-import { hasRestingExecutionRunInputTurn, projectExecutionRunPublicState, projectExecutionRunStateForRequester, readBackendExecutionRunTurnInFlight, readExecutionRunTurnInFlight, readExecutionRunUsageLimitWait, type ExecutionRunPublicStateUpdateOptions } from './publicState';
+import { hasRestingExecutionRunInputTurn, isExecutionRunWaitingForUsageLimit, projectExecutionRunPublicState, projectExecutionRunStateForRequester, readBackendExecutionRunTurnInFlight, readExecutionRunTurnInFlight, readExecutionRunUsageLimitWait, type ExecutionRunPublicStateUpdateOptions } from './publicState';
 import { ExecutionRunPermissionOfferSchema, ExecutionRunQuestionOfferSchema, isExecutionRunActive,
   type ExecutionRunGetResponse } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { readExecutionRunAttentionRequestIds } from '@happier-dev/protocol/execution/runs/runPrimitives';
@@ -1291,7 +1291,9 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
             const target = selectedAuth.kind === 'group' ? { ...selectedAuth, profileId: null }
               : selectedAuth.kind === 'profile' ? selectedAuth : undefined;
             const display = { status, resetAtMs, nextCheckAtMs, reason: event.reason };
-            controller.recoveryWait = { turnId: event.turnId, display, target };
+            const visible = { display, target };
+            const wait = { turnId: event.turnId, ...(event.interruptedInput ? {} : { visible }) };
+            controller.recoveryWait = wait;
             this.runs.set(runId, { ...run, interruptedInput: event.interruptedInput, usageLimitRecovery: event.interruptedInput ? display : undefined,
               ...(event.providerSessionId ? { resumeHandle: {
                 kind: 'provider_session.v1', backendTarget: readBackendTargetRefV2(run.backendTarget), providerSessionId: event.providerSessionId,
@@ -1304,7 +1306,9 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
               void this.enqueueMarkerWrite(runId, () => retainExecutionRunState(checkpoint)).then(() => {
                 const current = this.runs.get(runId);
                 if (!isExecutionRunControllerCurrent({ runId, controller, controllers: this.controllers })
+                  || controller.recoveryWait !== wait
                   || current?.interruptedInput !== event.interruptedInput) return;
+                controller.recoveryWait = { ...wait, visible };
                 this.emitPublicStateUpdated(runId, { alreadyRetained: true });
               }).catch(() => {
                 logger.warn('[EXECUTION RUN] Run checkpoint unavailable', { runId, code: 'execution_run_state_unavailable' });
@@ -3539,7 +3543,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       const turnInFlight = readExecutionRunTurnInFlight(projected, controller ?? null,
         controller?.kind === 'voice_agent' ? this.voiceAgentManager.isTurnInFlight(controller.voiceAgentId) : undefined);
       if (!isExecutionRunActive({ status: run.status, runClass: run.runClass, turnInFlight })
-        && !readExecutionRunUsageLimitWait(run, controller)
+        && !isExecutionRunWaitingForUsageLimit(run, controller)
         && !this.readRunAttention(run, controller)
         && !this.waitsForProjectSetupAnswer(run, controller ?? null)) continue;
       if (consider(readRetainedExecutionRunStarter(run)) === 'this_request') return 'this_request';
@@ -3561,7 +3565,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         || stoppingRunIds?.has(run.runId)) continue;
       if (!isExecutionRunActive({ status: run.status, runClass: run.runClass })) continue;
       const controller = this.controllers.get(run.runId);
-      if (readExecutionRunUsageLimitWait(run, controller)) continue;
+      if (isExecutionRunWaitingForUsageLimit(run, controller)) continue;
       const projected = { ...run, inputTurns: this.projectInputTurns(run, controller) };
       const turnInFlight = readExecutionRunTurnInFlight(projected, controller ?? null,
         controller?.kind === 'voice_agent' ? this.voiceAgentManager.isTurnInFlight(controller.voiceAgentId) : undefined);
@@ -4183,7 +4187,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     const run = this.runs.get(runId);
     if (run?.status !== 'running' || !isInstalledAccountExecutionRun({ run, installedAccountId: requesterAccountId })) return undefined;
     const controller = this.controllers.get(runId);
-    return controller?.kind === 'backend' ? controller.recoveryWait?.target : undefined;
+    return controller?.kind === 'backend' ? controller.recoveryWait?.visible?.target : undefined;
   }
 
   projectDetachedRunOffers(run: ExecutionRunState, attention: ExecutionRunPublicState['attention']): Pick<ExecutionRunGetResponse, 'permissionOffers' | 'questionOffers'> {

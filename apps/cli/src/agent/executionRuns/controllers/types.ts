@@ -83,8 +83,10 @@ export type ExecutionRunBackendController = {
   reviewProgress?: import('@happier-dev/protocol').ExecutionRunPublicState['reviewProgress'];
   recoveryWait?: Readonly<{
     turnId: string;
-    display: NonNullable<import('@happier-dev/protocol').ExecutionRunPublicState['usageLimitRecovery']>;
-    target?: import('@happier-dev/protocol').ExecutionRunGetResponse['usageLimitRecoveryTarget'];
+    visible?: Readonly<{
+      display: NonNullable<import('@happier-dev/protocol').ExecutionRunPublicState['usageLimitRecovery']>;
+      target?: import('@happier-dev/protocol').ExecutionRunGetResponse['usageLimitRecoveryTarget'];
+    }>;
   }>;
   ownedProcessStop?: ReturnType<typeof import('@/processes/terminate/terminateProcessTree').createProcessTreeStopper>;
   backendSupportsResume: boolean;

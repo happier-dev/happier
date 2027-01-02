@@ -1174,7 +1174,11 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
           }
         }
         const signInRetry = pooledSignIn && report.ok === true && report.statusCode === 'recovery_retry_scheduled';
-        const retainInputHold = (keepPending && !handedPendingToHome) || (report.ok === true
+        // A whole-Session Stop cancels the wait before it retires the runner. Keep its input
+        // parked until exit so the cancelled wait cannot release older Pending messages.
+        const sessionStopping = presentsScopedWait && isRecord(report.result)
+          && report.result.kind === 'ended' && report.result.reason === 'session_stopped';
+        const retainInputHold = sessionStopping || (keepPending && !handedPendingToHome) || (report.ok === true
           && readRuntimeAuthRecoveryDeferredRestartReason(report.result) !== null);
         if (shouldExit) return retainInputHold;
         try {

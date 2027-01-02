@@ -24,7 +24,7 @@ import { resolveUsageLimitContinuationOriginId, usageLimitContinuationAttemptId 
 import type { TrackedSession } from "@/daemon/types";
 import { updateSessionMetadataWithRetry } from '@/session/metadata/updateSessionMetadataWithRetry';
 import { sendSessionContinuationMessage } from '@/daemon/connectedServices/continuation/sendSessionContinuationMessage';
-import type { ConnectedServiceRuntimeFailureClassification, ReadRuntimeAuthModelSourceSelection } from "@/daemon/connectedServices/runtimeAuth/types";
+import { isRuntimeAuthSignInFailure, type ConnectedServiceRuntimeFailureClassification, type ReadRuntimeAuthModelSourceSelection } from "@/daemon/connectedServices/runtimeAuth/types";
 import { runSelectionPostSwitchRecovery } from "@/daemon/connectedServices/sessionAuthSwitch/runSelectionPostSwitchRecovery";
 import { createConnectedServiceContinuationMessageDispatcher, type ConnectedServiceContinuationInterruption, type RuntimeAuthRecoveryContinuationAdmission } from "@/daemon/connectedServices/continuation/createConnectedServiceContinuationMessageDispatcher";
 import type { ConnectedServiceSessionAuthSwitchReason } from "@/daemon/connectedServices/runtimeAuth/connectedServiceSessionAuthSwitchCore";
@@ -240,8 +240,7 @@ export function createConnectedServiceContinuationHandler(
     // Pending can receive both switches while this Turn still projects failed.
     // Key a sign-in continuation by the report's Turn, independent of the replacement account.
     const signInAttemptId = signInTurnId ? buildRuntimeAuthRecoveryAttemptId(buildTurnSignInReportId(signInTurnId))
-      : input.switchReason === 'automatic_runtime_failure' && (params.recoveryKind === 'auth_expired'
-        || params.recoveryKind === 'refresh_failed') ? reportedOriginId : undefined;
+      : input.switchReason === 'automatic_runtime_failure' && isRuntimeAuthSignInFailure(params.recoveryKind) ? reportedOriginId : undefined;
     const interruptedOriginId = endedWait && interruptedSession
       ? resolveUsageLimitContinuationOriginId(interruptedSession.latestTurnId,
         readLatestUsageLimitFailureIssue(interruptedSession)?.agentTurnId, endedWait.issueFingerprint)

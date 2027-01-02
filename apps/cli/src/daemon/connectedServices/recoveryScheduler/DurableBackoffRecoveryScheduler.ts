@@ -1,9 +1,20 @@
 import { setTimeout, clearTimeout } from 'node:timers';
 import { randomUUID } from 'node:crypto';
 
+import { resolveDurableRecoveryBackoffDelayMs } from './durableRecoveryBackoff';
+
 import { logger } from '@/ui/logger';
 
 import { sanitizeConnectedServiceDiagnosticString } from '../runtimeAuth/sanitizeConnectedServiceDiagnosticString';
+
+export type QuotaRecoveryWakeMatch = boolean | (() => boolean);
+
+type RecoveryWake<TIntent> = Readonly<{
+  sessionId: string;
+  reason: string;
+  expectedCurrent?: (intent: TIntent) => boolean;
+  admit?: (checking: TIntent) => boolean;
+}>;
 
 type RecoveryStatus = 'waiting' | 'checking' | 'cancelled' | 'exhausted';
 
@@ -454,7 +465,7 @@ export class DurableBackoffRecoveryScheduler<TIntent> {
     await Promise.all(wakes);
   }
 
-  async wake(input: Readonly<{ sessionId: string; reason: string; expectedCurrent?: (intent: TIntent) => boolean }>): Promise<Readonly<{ status: string }>> {
+  async wake(input: RecoveryWake<TIntent>): Promise<Readonly<{ status: string }>> {
     if (this.#disposed) return { status: 'disposed' };
     const existingWake = this.#wakePromisesBySessionId.get(input.sessionId);
     if (existingWake) {
@@ -480,7 +491,7 @@ export class DurableBackoffRecoveryScheduler<TIntent> {
     await this.#wakePromisesBySessionId.get(sessionId)?.catch(() => undefined);
   }
 
-  async #performWake(input: Readonly<{ sessionId: string; reason: string; expectedCurrent?: (intent: TIntent) => boolean }>): Promise<Readonly<{ status: string }>> {
+  async #performWake(input: RecoveryWake<TIntent>): Promise<Readonly<{ status: string }>> {
     const current = this.read(input.sessionId);
     if (!current || (input.expectedCurrent && !input.expectedCurrent(current)) || this.#getStatus(current) === 'cancelled') {
       return { status: 'inactive' };
@@ -568,6 +579,9 @@ export class DurableBackoffRecoveryScheduler<TIntent> {
           };
         }
         const checking = this.#markChecking(durableIntent, nextAttemptCount);
+        if (input.admit && !input.admit(checking)) {
+          return { ...stored, result: { status: 'inactive' as const, intent: durableIntent } };
+        }
         return {
           intent: checking,
           effectClaimToken,
@@ -659,7 +673,10 @@ export class DurableBackoffRecoveryScheduler<TIntent> {
       }
 
       checking = this.#markChecking(current, nextAttemptCount);
-      if (!await this.#replaceIfCurrent(input.sessionId, current, checking)) return { status: 'inactive' };
+      if (!await this.#replaceIfCurrent(input.sessionId, current, checking, undefined,
+        latest => (!input.expectedCurrent || input.expectedCurrent(latest)) && (!input.admit || input.admit(checking)))) {
+        return { status: 'inactive' };
+      }
     }
     this.#inheritedClaims.delete(input.sessionId);
     const nextAttemptCount = this.#getAttemptCount(checking);
@@ -792,6 +809,7 @@ export class DurableBackoffRecoveryScheduler<TIntent> {
     expected: TIntent,
     replacement: TIntent | null,
     effectClaimToken?: string,
+    canReplace?: (current: TIntent) => boolean,
   ): Promise<boolean> {
     if (effectClaimToken && this.#store?.transact) {
       return await this.#settleDurableClaim(sessionId, effectClaimToken, intent => (
@@ -801,7 +819,7 @@ export class DurableBackoffRecoveryScheduler<TIntent> {
     return await this.transact({
       sessionId,
       transaction: (current) => {
-        if (!current || !this.#isSameIntentVersion(current, expected)) {
+        if (!current || !this.#isSameIntentVersion(current, expected) || (canReplace && !canReplace(current))) {
           return { intent: current, result: false };
         }
         return { intent: replacement, result: true };
@@ -852,7 +870,7 @@ export class DurableBackoffRecoveryScheduler<TIntent> {
   resolveNextRetryAtMs(attemptCount: number): number {
     const delayMs = Math.min(
       this.#maxBackoffMs,
-      this.#baseBackoffMs * (2 ** attemptCount),
+      resolveDurableRecoveryBackoffDelayMs(this.#baseBackoffMs, attemptCount),
     );
     const jitterMs = Math.max(0, Math.floor(this.#jitterMs()));
     return this.#nowMs() + delayMs + jitterMs;

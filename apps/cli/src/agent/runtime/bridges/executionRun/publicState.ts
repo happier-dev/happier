@@ -48,8 +48,17 @@ export function readExecutionRunUsageLimitWait(
   controller?: ExecutionRunController | null,
 ): ExecutionRunPublicState['usageLimitRecovery'] {
   if (run.status !== 'running') return undefined;
-  if (controller?.kind === 'backend') return controller.recoveryWait?.display;
+  if (controller?.kind === 'backend') return controller.recoveryWait?.visible?.display;
   return run.usageLimitRecovery;
+}
+
+export function isExecutionRunWaitingForUsageLimit(
+  run: Pick<ExecutionRunState, 'status' | 'usageLimitRecovery'>,
+  controller?: ExecutionRunController | null,
+): boolean {
+  return run.status === 'running' && (controller?.kind === 'backend'
+    ? controller.recoveryWait !== undefined
+    : run.usageLimitRecovery !== undefined);
 }
 
 export function projectExecutionRunPublicLaunchOrigin(run: ExecutionRunState): ExecutionRunLaunchOrigin | undefined {

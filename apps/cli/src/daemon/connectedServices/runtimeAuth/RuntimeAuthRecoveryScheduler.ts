@@ -1,6 +1,7 @@
 import { USER_CANCELLED_USAGE_LIMIT_WAIT } from '@/session/usageLimitRecoveryControls/mergeUsageLimitRecoveryIntent';
 import { buildRuntimeAuthRecoveryAttemptId } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
 import { setTimeout, clearTimeout } from 'node:timers';
+import type { QuotaRecoveryWakeMatch } from '../recoveryScheduler/DurableBackoffRecoveryScheduler';
 import { isDeepStrictEqual } from 'node:util';
 import { waitForChange } from '@/utils/async/waitForChange';
 import { classifyDaemonServerWorkError } from '@/daemon/serverWork';
@@ -272,7 +273,6 @@ export type RuntimeAuthRecoveryProofByIdentityInput = Readonly<{
   observedAtMs?: number;
 }>;
 
-const DEFAULT_RUNTIME_AUTH_RECOVERY_MAX_BACKOFF_MS = 60_000;
 const DEFAULT_RUNTIME_AUTH_RECOVERY_DEGRADED_BACKOFF_MS = 60_000;
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -1207,6 +1207,7 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
       requestedResumePromptMode?: 'standard' | 'off' | 'custom';
     }) => Promise<unknown>;
     onUsageLimitResumeAdmitted?: (sessionId: string) => void;
+    onExplicitPoolRetry?: (intent: RuntimeAuthRecoveryIntent, signal: AbortSignal) => Promise<void>;
     recordDiagnostic?: (event: RuntimeAuthRecoveryDiagnostic) => void;
     durableStore?: DurableBackoffRecoveryStore<RuntimeAuthRecoveryIntent>;
     readInputReportSource?: ReadInputReportSource;
@@ -1218,7 +1219,7 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
     this.#subscribeInputReportSource = deps.subscribeInputReportSource;
     this.#nowMs = deps.nowMs;
     this.#baseBackoffMs = clampPositiveInteger(deps.baseBackoffMs, DEFAULT_RUNTIME_AUTH_RECOVERY_BASE_BACKOFF_MS);
-    const maxBackoffMs = clampPositiveInteger(deps.maxBackoffMs, DEFAULT_RUNTIME_AUTH_RECOVERY_MAX_BACKOFF_MS);
+    const maxBackoffMs = clampPositiveInteger(deps.maxBackoffMs, 60_000);
     this.#degradedBackoffMs = clampPositiveInteger(deps.degradedBackoffMs, DEFAULT_RUNTIME_AUTH_RECOVERY_DEGRADED_BACKOFF_MS);
     this.#jitterMs = deps.jitterMs ?? (() => 0);
     this.#onUsageLimitResumeAdmitted = deps.onUsageLimitResumeAdmitted;
@@ -1328,6 +1329,10 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
               if (turnAtMs != null && turnAtMs > timing.classificationObservedAtMs) {
                 return { status: 'recovery_superseded', reason: `later_turn_${event}` };
               }
+            }
+            if (context.reason === 'resume_unproven' && kind === 'usage_limit' && intent.groupId !== null) {
+              await deps.onExplicitPoolRetry?.(intent, context.signal);
+              context.signal.throwIfAborted();
             }
             return continueAfterReset
               ? alreadyAwaitingContinuationProof
@@ -2217,7 +2222,7 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
 
   async wakeMatchingQuotaRecoveries(input: Readonly<{
     fetchedAtMs: number;
-    matches: (intent: RuntimeAuthRecoveryIntent) => boolean | Promise<boolean>;
+    matches: (intent: RuntimeAuthRecoveryIntent) => QuotaRecoveryWakeMatch | Promise<QuotaRecoveryWakeMatch>;
     owns: (sessionId: string) => Promise<boolean>;
   }>): Promise<void> {
     await this.#wakeSettledWaits({
@@ -2227,6 +2232,20 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
         && readUsageLimitPoolHold(intent.classification) !== 'ask',
       owns: input.owns,
       matches: input.matches,
+    });
+  }
+
+  async wakePoolWaitersAfterAccountUsageSuccess(input: Readonly<{
+    serviceId: string;
+    groupId: string;
+    observedAtMs: number;
+    owns: (sessionId: string) => Promise<boolean>;
+  }>): Promise<void> {
+    await this.wakeMatchingQuotaRecoveries({
+      fetchedAtMs: input.observedAtMs,
+      owns: input.owns,
+      matches: intent => intent.serviceId === input.serviceId && intent.groupId === input.groupId
+        && intent.lastError === 'no_eligible_member',
     });
   }
 
@@ -2259,7 +2278,7 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
     reason: string;
     eligible: (intent: RuntimeAuthRecoveryIntent) => boolean;
     owns?: (sessionId: string) => Promise<boolean>;
-    matches?: (intent: RuntimeAuthRecoveryIntent) => boolean | Promise<boolean>;
+    matches?: (intent: RuntimeAuthRecoveryIntent) => QuotaRecoveryWakeMatch | Promise<QuotaRecoveryWakeMatch>;
   }>): Promise<void> {
     const eligible = (intent: RuntimeAuthRecoveryIntent) => intent.status === 'waiting'
       && intent.resumePromptMode !== 'off'
@@ -2272,10 +2291,13 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
       wakes.push((async () => {
         if (input.owns && !await input.owns(sessionId)) return;
         await Promise.all(intents.map(async intent => {
-          if (input.matches && !await input.matches(intent)) return;
+          const match = input.matches ? await input.matches(intent) : true;
+          if (!match) return;
+          const key = this.#keyForIntent(intent);
           await this.#scheduler.wake({
-            sessionId: this.#keyForIntent(intent), reason: input.reason,
+            sessionId: key, reason: input.reason,
             expectedCurrent: current => current.attemptId === intent.attemptId && eligible(current),
+            ...(typeof match === 'function' ? { admit: match } : {}),
           });
         }));
       })());

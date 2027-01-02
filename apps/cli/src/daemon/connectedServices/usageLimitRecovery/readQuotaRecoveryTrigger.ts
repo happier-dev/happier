@@ -26,6 +26,12 @@ function allowanceMeters(meters: readonly ConnectedServiceQuotaMeterV1[]) {
     meter.applicable && (meter.limitCategory === 'usage_limit' || meter.limitCategory === 'rate_limit'));
 }
 
+/** Screen for possible headroom before the pool policy selects the applicable limits. */
+export function hasQuotaRecoveryHeadroom(meters: readonly ConnectedServiceQuotaMeterV1[]): boolean {
+  return meters.some(hasConnectedServiceQuotaCreditHeadroom)
+    || allowanceMeters(meters).some(meter => readConnectedServiceQuotaMeterHeadroom(meter) === true);
+}
+
 /** Whether a fresh reading lets the work go on: the limit that stopped it and every limit of the whole account are free. Null: it doesn't tell, also when it leaves out the limit that stopped the work. */
 export function readQuotaLimitState(
   meters: readonly ConnectedServiceQuotaMeterV1[],
@@ -62,17 +68,25 @@ export function readQuotaRecoveryProviderBindings(providerId: string) {
   };
 }
 
+export function isNewLiveQuotaObservation(
+  previous: ProviderAccountUsageSnapshotV1 | null,
+  snapshot: ProviderAccountUsageSnapshotV1,
+  nowMs: number,
+): boolean {
+  return snapshot.state === 'loaded_data' && snapshot.source !== 'cached'
+    && (!previous || previous.fetchedAtMs < snapshot.fetchedAtMs)
+    && isConnectedServiceQuotaObservationFresh({
+      observedAtMs: snapshot.fetchedAtMs, nowMs, maxAgeMs: snapshot.staleAfterMs,
+    });
+}
+
 /** A gain in allowance or backup capacity can wake a check, but cannot authorize continuation. */
 export function readQuotaRecoveryTrigger(
   previous: ProviderAccountUsageSnapshotV1 | null,
   snapshot: ProviderAccountUsageSnapshotV1,
   nowMs: number,
 ) {
-  if (snapshot.state !== 'loaded_data' || snapshot.source === 'cached'
-    || (previous && previous.fetchedAtMs >= snapshot.fetchedAtMs)
-    || !isConnectedServiceQuotaObservationFresh({
-      observedAtMs: snapshot.fetchedAtMs, nowMs, maxAgeMs: snapshot.staleAfterMs,
-    })) return null;
+  if (!isNewLiveQuotaObservation(previous, snapshot, nowMs)) return null;
   const priorById = new Map(allowanceMeters(previous?.meters ?? []).map(meter => [meter.meterId, meter]));
   const recovered = allowanceMeters(snapshot.meters).filter(meter => {
     if (readConnectedServiceQuotaMeterHeadroom(meter) !== true) return false;

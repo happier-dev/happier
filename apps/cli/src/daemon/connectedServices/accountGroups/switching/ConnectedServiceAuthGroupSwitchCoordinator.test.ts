@@ -57,6 +57,7 @@ class TestGenerationConflictError extends Error {
 describe('ConnectedServiceAuthGroupSwitchCoordinator', () => {
   it.each([
     { proof: 'unavailable', generationReported: true },
+    { proof: 'verified_usage', generationReported: false },
     { proof: 'unsupported', generationReported: true },
     { proof: 'unsupported', generationReported: false },
     { proof: 'needs_reauth', generationReported: false },
@@ -87,6 +88,10 @@ describe('ConnectedServiceAuthGroupSwitchCoordinator', () => {
         probes.push(activeProfileId);
         if (activeProfileId === 'primary' && proof === 'unavailable') {
           return { status: 'incomplete', reason: 'probe_unavailable', requestedProfileCount: 1, completedProfileCount: 0, retryAtMs: 50_000 };
+        }
+        if (activeProfileId === 'primary' && proof === 'verified_usage') {
+          return { status: 'complete', requestedProfileCount: 1, completedProfileCount: 1,
+            credentialProof: { kind: 'verified', acquiredAtMs: 1_000 } };
         }
         return { status: 'complete', requestedProfileCount: 1, completedProfileCount: 1,
           credentialProof: { kind: activeProfileId === 'primary' ? 'unsupported' : 'rejected' } };

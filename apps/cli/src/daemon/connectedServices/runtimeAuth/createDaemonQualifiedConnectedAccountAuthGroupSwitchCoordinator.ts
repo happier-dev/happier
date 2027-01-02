@@ -14,6 +14,7 @@ import {
 } from '@/api/client/qualifiedConnectedAccountApi';
 import type { TeamCredentialQuotaReader } from '@/providers/broker/teamCredentialQuotaClient';
 import { buildConnectedServiceAuthGroupRuntimeStateFromMeters } from '../accountGroups/quotas/projection';
+import { projectConnectedServiceAuthGroupQuotaSnapshot } from '../accountGroups/selection/selectConnectedServiceAuthGroupCandidate';
 import type { ConnectedServiceAuthGroupMemberRuntimeState } from '../accountGroups/selection/selectConnectedServiceAuthGroupCandidate';
 import {
     ConnectedServiceAuthGroupSwitchCoordinator,
@@ -38,7 +39,7 @@ import {
     buildQualifiedConnectedAccountAuthGroupAccountUsageView,
     type AccountUsageStoreForAuthGroupSwitchState,
 } from '../accountGroups/switching/buildConnectedServiceAuthGroupSwitchStateFromAccountUsage';
-import { reconcileMemberRuntimeStateWithFreshQuotaEvidence } from '../accountGroups/state/memberRuntimeState';
+import { ACCOUNT_USAGE_REFUSAL_CLEARED_BY_READING, CONFIRMED_ACCOUNT_USAGE_REFUSAL, clearAccountUsageRefusal, reconcileMemberRuntimeStateWithFreshQuotaEvidence } from '../accountGroups/state/memberRuntimeState';
 import type { ConnectedServiceAuthGroupQuotaProbeResult } from '../accountGroups/quotas/preTurnQuotaProbe';
 import type { ConnectedServiceQuotaRecoveryCreditConsumeResult } from '../quotas/ConnectedServiceQuotasCoordinator';
 
@@ -51,6 +52,59 @@ type QualifiedConnectedAccountAuthGroupApi = Readonly<{
         typeof updateQualifiedConnectedAccountGroupRuntimeStateV4;
     updateMember?: typeof updateQualifiedConnectedAccountGroupMemberV4;
 }>;
+
+type QualifiedPoolAccountUsageRefusal = Readonly<{
+    token: string;
+    service: QualifiedConnectedAccountServiceRef;
+    groupId: string;
+    profileId: string;
+    groupGeneration: number;
+    observedAtMs: number;
+    assertCurrent: () => Promise<void>;
+    api?: Pick<QualifiedConnectedAccountAuthGroupApi, 'readGroup' | 'updateRuntimeState'>;
+    onCleared?: () => void | Promise<void>;
+}>;
+
+/** A provider answer attributed to this exact pool identity can also resume other Sessions. */
+export const recordQualifiedPoolAccountUsageSuccess = clearQualifiedPoolAccountUsageRefusal;
+
+export async function clearQualifiedPoolAccountUsageRefusal(input: QualifiedPoolAccountUsageRefusal): Promise<void> {
+    const api = input.api ?? defaultQualifiedConnectedAccountAuthGroupApi;
+    const ref = { service: input.service, groupId: input.groupId };
+    let cleared = false;
+    await updateConnectedServiceAuthGroupRuntimeStateWithRetry({
+        serviceId: input.service, groupId: input.groupId, expectedGeneration: input.groupGeneration,
+        loadGroup: async () => {
+            await input.assertCurrent();
+            const group = await api.readGroup({ token: input.token, group: ref, shareInFlight: true });
+            if (group) assertExactGroup(group, input.service, input.groupId);
+            return group;
+        },
+        buildPatch: (group: QualifiedConnectedAccountGroupV4) => {
+            if (group.activeConnectedAccountId !== input.profileId) return null;
+            const member = group.members.find(candidate => isOwnedQualifiedConnectedAccountGroupMemberV4(candidate)
+                && candidate.connectedAccountId === input.profileId);
+            if (!member) return null;
+            const state = clearAccountUsageRefusal(member.state, input.observedAtMs);
+            return state === member.state ? null : { expectedIncarnation: group.incarnation,
+                runtimeState: { memberStates: [{ connectedAccountId: input.profileId, state }] } };
+        },
+        update: async patch => {
+            await input.assertCurrent();
+            const updated = await api.updateRuntimeState({
+                token: input.token,
+                patch: {
+                    service: input.service, groupId: input.groupId, expectedGeneration: patch.expectedGeneration,
+                    expectedIncarnation: patch.expectedIncarnation, expectedRuntimeStateRevision: patch.expectedRuntimeStateRevision,
+                    runtimeState: patch.runtimeState,
+                },
+            });
+            cleared = true;
+            return updated;
+        },
+    });
+    if (cleared) await input.onCleared?.();
+}
 
 const defaultQualifiedConnectedAccountAuthGroupApi:
     QualifiedConnectedAccountAuthGroupApi = {
@@ -424,6 +478,8 @@ export function createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator(
                     return group;
                 },
                 buildPatch: (group) => {
+                    if (input.confirmedActiveUsageRefusal && (group.activeConnectedAccountId !== observedAccountId
+                        || group.incarnation !== input.loaded.incarnation)) return null;
                     const member = group.members.find(
                         (candidate) => isOwnedQualifiedConnectedAccountGroupMemberV4(candidate)
                             && candidate.connectedAccountId === observedAccountId,
@@ -434,6 +490,24 @@ export function createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator(
                         state: member.state, quotaSnapshot: refuted.quotaSnapshot, policy: group.policy, nowMs: params.nowMs(),
                         refutedUsageLimit: refuted,
                     }) : null;
+                    const previousQuota = input.confirmedActiveUsageRefusal
+                        ? projectConnectedServiceAuthGroupQuotaSnapshot(input.loaded.memberStatesByProfileId.get(observedAccountId)?.quotaSnapshot ?? null, group.policy)
+                        : null;
+                    const previous = input.confirmedActiveUsageRefusal && reconcileMemberRuntimeStateWithFreshQuotaEvidence({
+                        state: member.state, quotaSnapshot: previousQuota, policy: group.policy, nowMs: observedAtMs,
+                    });
+                    const previousWindowEnd = (previous || null)?.providerResetsAtMs ?? member.state.providerResetsAtMs;
+                    const hadUsageRefusal = member.state.lastFailureCode === CONFIRMED_ACCOUNT_USAGE_REFUSAL
+                        || member.state.lastFailureCode === ACCOUNT_USAGE_REFUSAL_CLEARED_BY_READING;
+                    const previousLimitId = member.state.lastFailureProviderLimitId?.trim();
+                    const currentLimitId = input.providerLimitId?.trim();
+                    const sameRefusal = hadUsageRefusal
+                        && (previousWindowEnd == null || previousWindowEnd > observedAtMs)
+                        && (input.resetsAtMs == null || previousWindowEnd == null || previousWindowEnd === input.resetsAtMs)
+                        && (!previousLimitId || !currentLimitId || previousLimitId === currentLimitId);
+                    const qualifiedRetry = sameRefusal && previous
+                        && previous.lastFailureCode === ACCOUNT_USAGE_REFUSAL_CLEARED_BY_READING
+                        && (previous.lastObservedAtMs ?? observedAtMs) < observedAtMs;
                     if (refuted && (!reconciled || reconciled === member.state
                         || group.activeConnectedAccountId !== observedAccountId
                         || group.incarnation !== input.loaded.incarnation
@@ -448,6 +522,10 @@ export function createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator(
                                 state:
                                     reconciled ?? buildConnectedServiceAuthGroupObservedFailureMemberState({
                                         existing: member.state,
+                                        confirmedActiveUsageRefusal: input.confirmedActiveUsageRefusal,
+                                        retriedAfterReading: Boolean(qualifiedRetry),
+                                        continuesUsageRefusal: sameRefusal,
+                                        refusalWindowEndMs: sameRefusal ? previousWindowEnd : null,
                                         reason: input.reason,
                                         limitCategory:
                                             input.limitCategory,

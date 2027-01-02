@@ -8,6 +8,8 @@ import type { ConnectedServiceQuotaMeterV1, ProviderAccountSubscriptionV1 } from
 import { mapCodexRateLimitSnapshotToUsageMeters } from '../../../../../../../packages/plugins/codex/src/agent/auth/services/quota/rateLimitSnapshot';
 import { buildConnectedServiceAuthGroupRuntimeStateFromMeters } from '../quotas/projection';
 import { buildConnectedServiceAuthGroupObservedFailureMemberState } from '../runtimeState/buildConnectedServiceAuthGroupObservedFailureMemberState';
+import { parseClaudeSubscriptionUsageMeters } from '../../../../../../../packages/plugins/claude/src/agent/auth/services/quota/subscriptionFetcher';
+import { reconcileMemberRuntimeStateWithFreshQuotaEvidence } from '../state/memberRuntimeState';
 import { mergePersistedMemberRuntimeState } from '../switching/buildConnectedServiceAuthGroupSwitchState';
 import { resolveRuntimeAuthRecoveryResultDisposition } from '../../runtimeAuth/resolveRuntimeAuthRecoveryResultDisposition';
 
@@ -23,6 +25,81 @@ import {
 } from './selectConnectedServiceAuthGroupCandidate';
 
 const basePolicy = DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2;
+
+it.each(['Codex', 'Claude'] as const)('uses unrefused accounts before an account cleared by a reading (%s)', provider => {
+  const observedAtMs = 1_000;
+  const nowMs = observedAtMs + basePolicy.cooldownMs + 1;
+  const resetsAtMs = nowMs + 5 * 24 * 60 * 60_000;
+  const reading = buildConnectedServiceAuthGroupRuntimeStateFromMeters({
+    capturedAtMs: nowMs, staleAfterMs: 120_000,
+    meters: provider === 'Codex' ? mapCodexRateLimitSnapshotToUsageMeters({
+      rateLimits: { primary: { usedPercent: 5, windowDurationMins: 300, resetsAt: resetsAtMs / 1000 } },
+    }) : parseClaudeSubscriptionUsageMeters({
+      five_hour: { utilization: 5, resets_at: new Date(resetsAtMs).toISOString() },
+    }),
+  });
+  const blocked = buildConnectedServiceAuthGroupObservedFailureMemberState({
+    existing: {}, reason: 'usage_limit', retryAfterMs: null, resetsAtMs, cooldownMs: basePolicy.cooldownMs,
+    planType: null, observedAtMs, confirmedActiveUsageRefusal: true,
+  });
+  const cleared = reconcileMemberRuntimeStateWithFreshQuotaEvidence({
+    state: blocked, quotaSnapshot: reading.quotaSnapshot ?? null, policy: basePolicy, nowMs, authenticatedProbe: true,
+  });
+  expect(cleared?.quotaExhaustedUntilMs).toBeUndefined();
+  const select = (state: ConnectedServiceAuthGroupMemberRuntimeState) => selectConnectedServiceAuthGroupCandidate({
+    nowMs, activeProfileId: 'refused-now', reason: 'usage_limit', quotaScope: 'account',
+    policy: { ...basePolicy, strategy: 'priority' },
+    members: [member('refused-now', 0, 0), member('freed', 1, 1), member('unknown', 2, 2), member('ready', 3, 3)],
+    memberStatesByProfileId: new Map([['freed', mergePersistedMemberRuntimeState(reading, state)], ['ready', reading]]),
+    usageLimitRecoveryStartedAtMs: observedAtMs,
+  });
+  for (const state of [blocked, cleared ?? {}]) {
+    const selection = select(state);
+    expect(selection.selected?.profileId).toBe('ready');
+    expect(selection.decisionTrace.orderedEligibleCandidates.map(candidate => candidate.profileId)).toEqual(['ready', 'unknown', 'freed']);
+  }
+});
+
+it.each(['Codex', 'Claude'] as const)('forgets a refused account after its usage window ends (%s)', provider => {
+  const weekMs = 7 * 24 * 60 * 60_000;
+  const refusedAtMs = weekMs;
+  const oldResetAtMs = refusedAtMs + weekMs;
+  const nowMs = refusedAtMs + 3 * weekMs;
+  const readingAt = (capturedAtMs: number, resetsAtMs: number) => buildConnectedServiceAuthGroupRuntimeStateFromMeters({
+    capturedAtMs, staleAfterMs: 120_000,
+    meters: provider === 'Codex' ? mapCodexRateLimitSnapshotToUsageMeters({
+      rateLimits: { secondary: { usedPercent: 1, windowDurationMins: weekMs / 60_000, resetsAt: resetsAtMs / 1000 } },
+    }) : parseClaudeSubscriptionUsageMeters({
+      seven_day: { utilization: 1, resets_at: new Date(resetsAtMs).toISOString() },
+    }),
+  });
+  const blocked = buildConnectedServiceAuthGroupObservedFailureMemberState({
+    existing: {}, reason: 'usage_limit', retryAfterMs: null, resetsAtMs: oldResetAtMs,
+    cooldownMs: basePolicy.cooldownMs, planType: null, observedAtMs: refusedAtMs, confirmedActiveUsageRefusal: true,
+  });
+  const earlyAtMs = refusedAtMs + basePolicy.cooldownMs;
+  const early = reconcileMemberRuntimeStateWithFreshQuotaEvidence({
+    state: blocked, quotaSnapshot: readingAt(earlyAtMs, oldResetAtMs).quotaSnapshot ?? null,
+    policy: basePolicy, nowMs: earlyAtMs, authenticatedProbe: true,
+  });
+  expect(early?.quotaExhaustedUntilMs).toBeUndefined();
+
+  const reading = readingAt(nowMs, nowMs + weekMs);
+  for (const state of [blocked, early ?? {}]) {
+    const reconciled = reconcileMemberRuntimeStateWithFreshQuotaEvidence({
+      state, quotaSnapshot: reading.quotaSnapshot ?? null, policy: basePolicy, nowMs, authenticatedProbe: true,
+    });
+    expect(reconciled).toEqual({});
+    const selection = selectConnectedServiceAuthGroupCandidate({
+      nowMs, activeProfileId: 'refused-now', reason: 'usage_limit', quotaScope: 'account',
+      policy: { ...basePolicy, strategy: 'priority' },
+      members: [member('refused-now', 0, 0), member('old-refusal', 1, 1), member('ready', 2, 2)],
+      memberStatesByProfileId: new Map([['old-refusal', mergePersistedMemberRuntimeState(reading, state)], ['ready', reading]]),
+      usageLimitRecoveryStartedAtMs: refusedAtMs,
+    });
+    expect(selection.selected?.profileId).toBe('old-refusal');
+  }
+});
 
 describe('expiry-first selection', () => {
   function state(left: number, reset: number | null, subscription?: ProviderAccountSubscriptionV1, secondReset?: number | null) {

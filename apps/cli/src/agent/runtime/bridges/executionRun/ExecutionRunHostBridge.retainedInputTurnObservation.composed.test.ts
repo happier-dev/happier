@@ -24,6 +24,9 @@ import type { RpcHandlerMap, RpcHandlerContext } from '@/api/rpc/types';
 import { registerExecutionRunActionRpcHandlers } from '@/rpc/handlers/executionRuns/actionRpcRegistration';
 import { ExecutionRunPublicStateSchema, ExecutionRunWaitResultSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { createDeferred } from '@/testkit/async/deferred';
+import { withTempDir } from '@/testkit/fs/tempDir';
+import { reloadConfiguration } from '@/configuration';
+import { readRetainedExecutionRunRecord } from '@/daemon/executionRunRegistry';
 import { getAgentStaticModels } from '@happier-dev/agents';
 
 import type { ExecutionRunBackendController } from '@/agent/executionRuns/controllers/types';
@@ -579,6 +582,29 @@ describe('ExecutionRunHostBridge retained exact input observation', () => {
             expect(settled).not.toHaveProperty('usageLimitRecoveryTarget');
         } finally { await attachment.release(); }
     });
+
+    it('publishes a detached Run wait after retaining the interrupted input', () =>
+        withTempDir('happier-detached-run-wait-', async home => {
+            vi.stubEnv('HAPPIER_HOME_DIR', home);
+            reloadConfiguration();
+            const { manager, attachment, emitRuntimeEvent } = composeRetainedRun(undefined, undefined, false, 'sidechain-1', undefined, true);
+            const interruptedInput = { turnId: 'refused-turn', continuationInputId: 'continuation', text: 'Continue.', reachedAgent: true };
+            try {
+                const updated = manager.waitForRunStateChange('run-1', AbortSignal.timeout(5_000));
+                emitRuntimeEvent({ kind: 'recovery-waiting', turnId: interruptedInput.turnId, reason: 'usage_limit',
+                    recovery: { status: 'waiting', resetAtMs: 200, nextCheckAtMs: 100, selectedAuth: { kind: 'own' } },
+                    providerSessionId: 'provider-session', interruptedInput });
+                const beforeCheckpoint = manager.getPublic('run-1');
+                await updated;
+                expect(beforeCheckpoint?.usageLimitRecovery).toBeUndefined();
+                expect(manager.getPublic('run-1')?.usageLimitRecovery).toMatchObject({ status: 'waiting' });
+                await expect(readRetainedExecutionRunRecord('run-1')).resolves.toMatchObject({ state: { interruptedInput } });
+            } finally {
+                await attachment.release();
+                vi.unstubAllEnvs();
+                reloadConfiguration();
+            }
+        }));
 
     it('observes a protected attached Run after its admitted requester settings are unavailable', async () => {
         const { manager, internals, attachment, emitRuntimeEvent } = composeRetainedRun();

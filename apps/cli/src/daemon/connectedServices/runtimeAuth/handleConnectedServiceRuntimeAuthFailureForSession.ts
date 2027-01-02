@@ -231,9 +231,11 @@ export function applyAuthorizedRuntimeAuthFailureSourceBinding(
   }
   return applyConnectedServiceRuntimeAuthFailureSourceBinding(classification, {
     ...binding,
-    // Routing authority identifies the current account. Only the report identifies its refused credential.
-    credentialRevision: classification.kind === 'auth_expired'
-      ? classification.expectedCredentialRevision
+    // Keep the refusal's evidence separate from the current binding used for routing.
+    // Adding a generation would make a predecessor report require modern proof on replay.
+    generation: classification.kind === 'usage_limit' ? classification.groupGeneration ?? null : binding.generation,
+    credentialRevision: classification.kind === 'usage_limit' ? null
+      : classification.kind === 'auth_expired' ? classification.expectedCredentialRevision
       : binding.credentialRevision as ConnectedServiceRuntimeFailureClassification['expectedCredentialRevision'],
   });
 }

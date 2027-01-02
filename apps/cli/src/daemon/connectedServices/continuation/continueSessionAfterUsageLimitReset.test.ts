@@ -1038,6 +1038,27 @@ describe('continueSessionAfterUsageLimitReset', () => {
       expect(http.post).toHaveBeenCalledTimes(model === 'unchanged' ? 1 : 0);
     });
 
+    it.runIf(active).each(['auth_expired', 'refresh_failed'] as const)(
+      'continues a Turn refused by the pool before a waiting input (%s)', async recoveryKind => {
+        const afterMove = selection({ source: 'connected', selection: 'group', groupId: 'pool-1', profileId: 'B' });
+        const { rawSession, metadata } = fixture({ active, lastRuntimeIssue: {
+          ...signedOut('pool-1', 'A'), failureCause: { phase: 'authentication', failureReason: recoveryKind },
+        } });
+        rawSession.metadata = JSON.stringify({ ...metadata, connectedServices: afterMove });
+        http.post.mockImplementation(async (_url: string, body: { deliveryMode?: string }) => {
+          // Home already has a waiting person input when the continuation arrives.
+          const suppressed = body.deliveryMode === 'continuation_if_no_queued_user_input';
+          return { status: 200, data: { didWrite: !suppressed, terminal: false, ...(suppressed ? { suppressed: true } : {}) } };
+        });
+        await expect(createConnectedServiceContinuationHandler({
+          credentials, interruptedOriginId: 'refused-input', resumePromptMode: 'standard', recoveryKind,
+          resolveInterruption: () => 'provider_failed_turn',
+        })(buildRuntimeGroupSwitchContinuation({
+          tracked: null, sessionId, serviceId, groupId: 'pool-1', activeProfileId: 'B', generation: 2, action: 'hot_applied',
+        }))).resolves.toMatchObject({ status: 'enqueued', localId: expect.any(String) });
+      },
+    );
+
     it('sends one continuation when the person commits a choice after the automatic handoff reads the Session', async () => {
       const afterAutomaticCommit = selection({ source: 'connected', selection: 'group', groupId: 'pool-1', profileId: 'B' });
       const chosen = selection({ source: 'connected', selection: 'profile', profileId: 'E' });
