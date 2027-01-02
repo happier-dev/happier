@@ -780,7 +780,8 @@ describe('Home and Teams Action family', () => {
   it.each(['review_access_forbidden', 'review_not_found', 'review_round_not_admitted'] as const)(
     'preserves the strict %s refusal at the shared Home error boundary', (error) => {
       expect(readHomeDomainActionErrorV1({ error })).toEqual({ code: error, details: { error } });
-      expect(readHomeDomainActionErrorV1({ error, unexpected: true })).toBeNull();
+      // A newer Home may add fields to its answer; they are left out.
+      expect(readHomeDomainActionErrorV1({ error, unexpected: true })).toEqual({ code: error, details: { error } });
     },
   );
 
