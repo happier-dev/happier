@@ -26,7 +26,7 @@ const savedSet = (scene: Scene) => ({ automationId: 'set', revision: 1, enabled:
     triggers: [{ id: 'nightly', revision: 1, enabled: true, createdAt: 1, updatedAt: 1, nextRunAt: null, triggerDefinitionEnvelope: null,
         kind: 'schedule', schedule: { kind: 'cron', scheduleExpr: '0 2 * * *', everyMs: null, timezone: null } }],
     ...(scene === 'limit' ? { context: { spendingLimits: { nightly: firstMonthlySpendingLimit('money_billed', -new Date().getTimezoneOffset()) } } } : {}) }) as unknown as WorkflowTriggerSetV1;
-const PULL_REQUEST = { clientId: 'pr', trigger: { kind: 'pluginEvent', enabled: true, sourceInstanceId: 'shop', sourceConfig: {}, displayLabel: 'A pull request opens in acme/shop', observationTransport: { kind: 'durablePush', endpointMaterializationRef: { machineId: 'machine-1' } },
+const PULL_REQUEST = { clientId: 'pr', trigger: { kind: 'pluginEvent', enabled: true, sourceInstanceId: 'shop', sourceConfig: {}, displayLabel: 'acme/shop', observationTransport: { kind: 'durablePush', endpointMaterializationRef: { machineId: 'machine-1' } },
     eventRef: { pluginId: 'happier.scm.forge.github', localId: 'automation/pull-request-opened-v1' } } } as unknown as WorkflowTriggerDraft['adds'][number];
 
 /** Dev-only: the editor of a suite whose triggers say which tests they run, and of a test with its files. No RPC is issued. */

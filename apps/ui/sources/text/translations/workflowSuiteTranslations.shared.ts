@@ -77,13 +77,20 @@ export type WorkflowSuiteCopy = Readonly<{
         onPullRequest: string; comment: string; commentNever: string; commentOnFailure: string; commentAlways: string; statusOnly: string;
         pictures: string; picturesAll: string; picturesFailed: string; picturesNone: string; picturesNote: string;
         preview: string; previewFrom: (params: Readonly<{ when: string }>) => string; previewNoRun: string; previewNoRunNote: string; previewPassed: string; previewNoComment: string;
-        previewNever: string; previewNothing: string; previewAuthor: string; previewReaders: string; previewStatus: string; previewPassedPictures: string; previewPictureUnread: string;
+        previewNever: string; previewNothing: string; previewAuthor: string;
+        /** Who can read the comment in the repository a pull request start names. */
+        previewPrivate: (params: Readonly<{ repository: string }>) => string; previewPublic: (params: Readonly<{ repository: string }>) => string;
+        previewAudienceUnknown: (params: Readonly<{ repository: string }>) => string; previewNoRepository: string; previewAudienceChecking: (params: Readonly<{ repository: string }>) => string;
+        previewCommentStays: string; previewNoMatch: string; previewNoMatchNote: string; previewTrying: string; previewKeep: string;
+        previewStatus: string; previewPassedPictures: string; previewPictureUnread: string;
         repair: string; repairNote: string;
         repairAgent: string; repairAgentTest: string; repairAgentTestNote: string; repairAgentStep: string;
         repairAgentWho: (params: Readonly<{ section: string }>) => string;
         /** The line beside the trigger. */
         result: string; posted: string; postedWithNames: string; change: string;
     }>;
+    /** The window a suite is started from: what is chosen there leaves the suite as it is saved. */
+    runWindow: Readonly<{ title: (params: Readonly<{ name: string }>) => string; thisRunOnly: string }>;
     /** The page a suite opens on. `testCount` leads its line of facts. */
     page: Readonly<{
         testCount: (params: Count) => string; showAll: (params: Count) => string;

@@ -198,7 +198,7 @@ export function WorkflowTriggerSentenceLines(
     />
   );
   return (
-    <View style={workflowSentenceStyles.sentence}>
+    <View style={[workflowSentenceStyles.sentence, phone && props.lines.length > 1 ? styles.apart : null]}>
       {props.lines.length === 0 ? props.hideEmptyPrompt ? null : (
         <View style={workflowSentenceStyles.line}>
           {/* As labelled rows (the phone builder sheet) "Run now" sits on the When row like every other slot. */}
@@ -574,6 +574,8 @@ function WorkflowTriggerInputPane({ fields }: Readonly<{ fields: ReturnType<type
 
 const styles = StyleSheet.create((theme) => ({
   historyLink: { textDecorationLine: 'underline' },
+  /** On a phone a trigger's own chips wrap: the next trigger stands further off than they do. */
+  apart: { gap: theme.space.s16 },
   fill: { flex: 1, minHeight: 0 },
   settings: { paddingHorizontal: theme.space.s16, paddingBottom: theme.space.s16, gap: theme.space.s8 },
   output: { paddingHorizontal: theme.space.s16 },

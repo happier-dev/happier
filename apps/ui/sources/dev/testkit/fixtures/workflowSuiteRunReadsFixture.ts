@@ -17,11 +17,13 @@ export const KEPT_TEST_FILM: Extract<WorkflowInvocationFilmV1, { status: 'kept' 
 export function answerWorkflowSuiteRunReads(suite: WorkflowSuiteRunFixture, input: Readonly<{
     title: string;
     film: (invocationId: string) => WorkflowInvocationFilmV1 | undefined;
+    /** A pull request whose files touch no test: the Run was accepted with an empty selection. */
+    noneSelected?: boolean;
 }>): Pick<WorkflowRunDetailActions, 'getRun' | 'listInvocations' | 'getInvocation'> {
     const { definition, frozenChildren, invocations, progressById, run } = suite;
     return {
         getRun: async () => ({ run, definition, authoredDefinition: definition, checkpoint: null,
-            acceptedContext: { inputs: {}, frozenChildren, metadata: { title: input.title } } }) as unknown as Awaited<ReturnType<WorkflowRunDetailActions['getRun']>>,
+            acceptedContext: { inputs: {}, frozenChildren, metadata: { title: input.title }, ...(input.noneSelected ? { testSelection: { tests: [] } } : {}) } }) as unknown as Awaited<ReturnType<WorkflowRunDetailActions['getRun']>>,
         listInvocations: async ({ cursor }) => {
             const from = Number(cursor ?? 0);
             const page = invocations.slice(from, from + 4);

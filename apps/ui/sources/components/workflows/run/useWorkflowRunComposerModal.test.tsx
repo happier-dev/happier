@@ -4,6 +4,7 @@ import { View } from 'react-native';
 
 import { renderScreen, standardCleanup, withPopoverWebGlobals } from '@/dev/testkit';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { createWorkflowDefinitionFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 
 import { findExperimentStarter } from '@/components/experiments/experimentStarter';
@@ -231,6 +232,30 @@ describe('useWorkflowRunComposerModal', () => {
         expect(mounted.screen.getTextContent()).toContain('repeatResult.reuse.repeatTitle');
         expect(mounted.screen.findHostByTestId('workflow-run-reuse-again')).not.toBeNull();
         expect(mounted.screen.findHostByTestId('workflow-run-inputs-run')).not.toBeNull();
+    });
+
+    it('asks for a suite in its own titled window, which Cancel leaves without a start; another Workflow stays at its button', async () => {
+        const block = { kind: 'workflow', id: 'checkout', name: 'Checkout', workflowRef: '00000000-0000-4000-8000-000000000501', input: {} } as const;
+        const ordinary = createWorkflowDefinitionFixture({ blocks: [block] });
+        const onRun = vi.fn();
+        const onCancel = vi.fn();
+        const open = (definition: typeof ordinary) => present({ open: true, waitForStart: true, props: sheetProps({
+            definition, workflowName: 'Nightly', machineId: 'machine-1', directory: '/repo', onRun, onCancel }) });
+        const plain = await open(ordinary);
+        expect(plain.visible()[0]).toMatchObject({ chrome: { header: 'none' } });
+        expect(plain.screen.findHostByTestId('workflow-run-inputs-cancel')).toBeNull();
+        await plain.unmountPresenter();
+
+        const suite = await open({ ...ordinary, purpose: 'suite' });
+        expect(suite.visible()[0]).toMatchObject({ chrome: { header: 'question' } });
+        expect(suite.screen.getTextContent()).toContain('workflowSuites.runWindow.title');
+        expect(suite.screen.getTextContent()).toContain('workflowSuites.runWindow.thisRunOnly');
+        expect(suite.screen.findAllHostsByTestId('workflow-run-inputs-run')).toHaveLength(1);
+        await suite.screen.pressByTestIdAsync('workflow-run-inputs-run');
+        expect(onRun).toHaveBeenCalledTimes(1);
+        await suite.screen.pressByTestIdAsync('workflow-run-inputs-cancel');
+        expect(onCancel).toHaveBeenCalledTimes(1);
+        expect(onRun).toHaveBeenCalledTimes(1);
     });
 
     it('presents nothing until the caller has both intent and a read definition', async () => {

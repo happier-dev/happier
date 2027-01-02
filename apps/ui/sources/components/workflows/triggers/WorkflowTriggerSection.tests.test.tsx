@@ -12,7 +12,7 @@ import { act, renderScreen, standardCleanup } from '@/dev/testkit';
 import { t } from '@/text';
 
 import { WorkflowSettingsOpenerContext } from '../editor/workflowSettingsReveal';
-import { WorkflowPullRequestStartContext } from './WorkflowTriggerTestsRow';
+import { WorkflowPullRequestRepositoriesContext, WorkflowPullRequestStartContext } from './WorkflowTriggerTestsRow';
 import { WorkflowTriggerSection } from './WorkflowTriggerSection';
 import { EMPTY_WORKFLOW_TRIGGER_DRAFT, projectWorkflowTriggerRows, readWorkflowTriggerTestSelection, type WorkflowTriggerDraft } from './workflowTriggerDraft';
 
@@ -179,4 +179,19 @@ it('shows what the page puts under a pull request start, instead of the line abo
     expect(started.findByTestId('choices')).not.toBeNull();
     expect(readText(started)).toBeUndefined();
     expect((await show(EMPTY_WORKFLOW_TRIGGER_DRAFT)).findByTestId('choices')).toBeNull();
+});
+
+it('tells what stands there which repositories the pull requests are in', async () => {
+    const Names = () => <Text testID="repositories">{JSON.stringify(React.useContext(WorkflowPullRequestRepositoriesContext))}</Text>;
+    const show = async (adds: WorkflowTriggerDraft['adds'], githubRepository?: string) => (await renderScreen(<WorkflowPullRequestStartContext.Provider value={<Names />}>
+        <WorkflowTriggerSection testIDPrefix="p" set={savedSet()} draft={{ ...EMPTY_WORKFLOW_TRIGGER_DRAFT, adds }} status="ready" presentation="sentence"
+            {...(githubRepository === undefined ? {} : { startContext: { repositoryFile: { githubRepository } } as never })}
+            onRetry={() => {}} onChangeDraft={() => {}} whereSummary={null} whereTarget={project} inputs={[]} definition={suite('suite')} />
+    </WorkflowPullRequestStartContext.Provider>)).findByTestId('repositories')?.props.children as string | undefined;
+    const from = (clientId: string, nameWithOwner: string) => ({ clientId, trigger: { ...pullRequest.trigger, sourceInstanceId: clientId,
+        sourceConfig: { v: 1, repository: { nameWithOwner } } } as never });
+    expect(await show([from('a', 'acme/shop'), from('b', 'acme/shop'), from('c', 'acme/docs')])).toBe('["acme/shop","acme/docs"]');
+    // A source that doesn't say its repository leaves it open, except in a file: its pull requests are its own repository's.
+    expect(await show([pullRequest])).toBe('[null]');
+    expect(await show([pullRequest], 'acme/site')).toBe('["acme/site"]');
 });

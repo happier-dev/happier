@@ -42,6 +42,17 @@ export function bringsPullRequestFiles(when: TriggerWhenValue | null): boolean {
 /** What the page shows under these triggers while a pull request starts the Workflow: a suite's choices about its result. */
 export const WorkflowPullRequestStartContext = React.createContext<React.ReactNode>(null);
 
+const UNKNOWN_REPOSITORY: readonly (string | null)[] = [null];
+/** The repositories ("owner/name") whose pull requests start it, for what stands there; null for a start that doesn't say. */
+export const WorkflowPullRequestRepositoriesContext = React.createContext(UNKNOWN_REPOSITORY);
+
+/** The repository a pull request start's own source names. */
+export function readPullRequestStartRepository(sourceConfig: unknown): string | null {
+    const repository = sourceConfig !== null && typeof sourceConfig === 'object' && 'repository' in sourceConfig ? sourceConfig.repository : null;
+    const name = repository !== null && typeof repository === 'object' && 'nameWithOwner' in repository ? repository.nameWithOwner : null;
+    return typeof name === 'string' && name.trim() !== '' ? name.trim() : null;
+}
+
 /** Said where a pull request trigger is added or read: its result, with test names, appears on the pull request. */
 export function WorkflowTriggerResultRow(props: Readonly<{
     testIDPrefix: string;

@@ -34,6 +34,7 @@ import {
   type WorkflowInputDefinition,
   type WorkflowValidationIssue,
 } from '@happier-dev/protocol/workflows/workflowV1';
+import { listWorkflowSuiteTestsV1 } from '@happier-dev/protocol/workflows/workflowStartPreparationV1';
 import { validateWorkflowDefinition } from '@happier-dev/protocol/workflows/workflowValidationV1';
 import { parseWorkflowDefinitionRefV1 } from '@happier-dev/protocol/workflows/workflowDefinitionRefV1';
 import type { InputOptionsConsumerV1 } from '@happier-dev/protocol/inputs';
@@ -212,6 +213,9 @@ const styles = StyleSheet.create((theme) => ({
   start: { alignItems: 'flex-end', gap: theme.space.s4 },
   rootFill: { flexGrow: 1 },
   footerAtFoot: { marginTop: 'auto' },
+  /** A window's own foot says the status, so what is left here keeps no room while it says nothing. */
+  footerInWindow: { paddingBottom: 0 },
+  statusInWindow: { minHeight: 0 },
   footerStacked: { flexDirection: 'column', alignItems: 'stretch' },
   statusStacked: { flex: 0 },
   shortcut: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s4 },
@@ -547,7 +551,7 @@ export function WorkflowRunComposer(
   // While an earlier request is unsettled, the review is that request: its inputs, Roles and Team.
   const retained = props.retainedRequest ?? null;
   const reuseReview = props.reuseReview;
-  const reviewWindow = reuseReview ? props.reviewWindow : undefined;
+  const reviewWindow = props.reviewWindow;
   const changedRepeat = reuseReview?.choice === 'changed';
   const startsPrivately = reuseReview?.choice === 'private';
   const repeatSteps = reuseReview?.choice === 'last' || reuseReview?.choice === 'first' ? reuseReview.choice : undefined;
@@ -1149,6 +1153,7 @@ export function WorkflowRunComposer(
         props.workflowName ??
         t('workflows.start.preview')
       ).replace(/\s*\n\s*/g, ' → ');
+    if (props.definition.purpose === 'suite') return t('workflowSuites.page.testCount', { count: listWorkflowSuiteTestsV1(props.definition).length });
     const first = props.definition.blocks[0];
     const last = props.definition.blocks.at(-1);
     const route = first
@@ -1541,7 +1546,9 @@ export function WorkflowRunComposer(
   const declinedReason = reason !== null && reason === props.startProblem?.message && props.startProblem.declinedByAccountId !== undefined;
   const onlyYou = startsPrivately || (repeatAudience !== null && repeatAudience.visibleTeamId === null && repeatAudience.discussion === undefined && repeatAudience.sessionIds.length === 0);
   const reviewQuestion = React.useMemo(() => {
-    if (!reuseReview) return null;
+    if (!reviewWindow) return null;
+    if (!reuseReview) return { title: t('workflowSuites.runWindow.title', { name: props.workflowName ?? t('workflows.start.workflow') }),
+      subtitle: t('workflowSuites.runWindow.thisRunOnly') };
     const { choice, acceptedInputs } = reuseReview;
     const period = props.inputs.map(input => typeof input.defaultFrom === 'object' ? acceptedInputs[input.name] : undefined).find(isJsonObject);
     const month = period && typeof period.startDate === 'string' && typeof period.endDate === 'string'
@@ -1555,13 +1562,13 @@ export function WorkflowRunComposer(
     return choice === 'changed' ? { title: t('repeatResult.reuse.changedTitle', { name }), subtitle: t('repeatResult.reuse.changedBody') }
       : choice !== 'repeat' ? { title: t('repeatResult.again'), subtitle: t(onlyYou ? 'repeatResult.reuse.stepsOnlyYouBody' : 'repeatResult.reuse.stepsBody') }
       : { title: t('repeatResult.reuse.repeatTitle', { name }), subtitle: t(onlyYou ? 'repeatResult.reuse.onlyYouBody' : 'repeatResult.reuse.exactBody') };
-  }, [onlyYou, props.inputs, props.workflowName, reuseReview]);
+  }, [onlyYou, props.inputs, props.workflowName, reuseReview, reviewWindow]);
   const submitRef = React.useRef(submit);
   submitRef.current = submit;
   const windowStatus = declinedReason ? null : reason !== null && reason === props.startProblem?.message && refusedInput
     ? `${resolveWorkflowInputTitle(refusedInput.definition)} · ${reason}` : reason;
   const windowStatusTone = readinessOnly || props.startProblem?.accessibilitySemantics === 'status' ? undefined : 'danger' as const;
-  const windowPrimary = startsPrivately || retained?.unresolved === true ? startLabel : t('repeatResult.reuse.repeatIt');
+  const windowPrimary = !reuseReview || startsPrivately || retained?.unresolved === true ? startLabel : t('repeatResult.reuse.repeatIt');
   const windowPrimaryDisabled = props.pendingApproval != null || (disabled && props.pending !== true);
   const windowPrimaryLoading = props.pending === true && props.pendingApproval == null;
   const windowHint = reason ?? visibilityHint;
@@ -1572,7 +1579,7 @@ export function WorkflowRunComposer(
         {/* One press starts it there, so this stays in view with the button, however long the review is. On a phone it
             takes the line of "Only you get it", which the question's subtitle says too. */}
         {shownRequesterDisclosure ? <RequesterDisclosureFoot model={shownRequesterDisclosure} testID={`${prefix}-runs-on`} /> : null}
-        <ModalCardFooterActions phoneCancel note={null} cancel={{ onPress: reviewWindow.onClose }} lead={windowStatus === null && onlyYou && !(phone && shownRequesterDisclosure) ? <OnlyYou text={t('repeatResult.reuse.onlyYouGet')} /> : undefined}
+        <ModalCardFooterActions phoneCancel note={null} cancel={{ onPress: reviewWindow.onClose, testID: `${prefix}-cancel` }} lead={windowStatus === null && onlyYou && !(phone && shownRequesterDisclosure) ? <OnlyYou text={t('repeatResult.reuse.onlyYouGet')} /> : undefined}
         status={windowStatus} statusTestID={`${prefix}-reason-text`} {...(windowStatusTone ? { statusTone: windowStatusTone } : {})}>
         {canChooseOwnMachine ? <RoundButton testID={`${prefix}-choose-own-machine`} title={t('workflows.start.chooseOwnMachine')} accessibilityHint={windowHint}
           onPress={() => setMachinePickerRequest(request => request + 1)} />
@@ -1591,7 +1598,7 @@ export function WorkflowRunComposer(
             {/* Hosted, the workflow's chip is its identity and the chip's popover previews it (description,
                 steps, inputs); a second header above the composer would repeat it (owner 08). */}
             {(props.definition || reuseReview) && props.workflowName && !composerHosted && props.identityOnPage !== true && reviewWindow === undefined ? <WorkflowStartDetailsLead
-              name={props.workflowName} description={main === null || props.preview === stepNamesPreview ? undefined : props.preview} summary={summary}
+              name={props.workflowName} description={main === null || props.preview === stepNamesPreview ? undefined : props.preview} summary={summary} suite={props.definition?.purpose === 'suite'}
               source={workflowSource === 'artifact' ? t('workflows.start.library')
                 : workflowSource === 'builtin' ? t('workflows.start.builtin')
                   : workflowSource === 'plugin' ? t('workflows.plugins.fromPlugins') : undefined}
@@ -1700,9 +1707,9 @@ export function WorkflowRunComposer(
       <View style={[columnStyle, phoneSheet ? styles.footerAtFoot : null]}>
         <View
           testID={`${prefix}-footer`}
-          style={[columnInnerStyle, styles.footer, phoneSheet ? styles.footerStacked : null]}
+          style={[columnInnerStyle, styles.footer, phoneSheet ? styles.footerStacked : null, reviewWindow ? styles.footerInWindow : null]}
         >
-          <View testID={`${prefix}-status`} style={[styles.status, phoneSheet ? styles.statusStacked : null]}>
+          <View testID={`${prefix}-status`} style={[styles.status, phoneSheet ? styles.statusStacked : null, reviewWindow ? styles.statusInWindow : null]}>
             {/* What Start still needs sits directly under the composer card, before the facts about the Run
                 (FIN-DESIGN-ACCEPT-10 P6). */}
             {reason === null || reasonInStatusLine || (reviewWindow !== undefined && !declinedReason) ? null : (

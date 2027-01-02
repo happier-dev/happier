@@ -42,6 +42,13 @@ export type WorkflowRunComposerModalProps = React.ComponentProps<typeof Workflow
     experimentSettings?: Parameters<React.ComponentProps<typeof WorkflowRunComposerComponent>['onRun']>[7];
 }>;
 
+/**
+ * A finished Run used again is a question of its own window (lab agents-at-work, story 4), and so is a suite: what is
+ * chosen there is for this Run only, and leaves the suite as it is saved. Trying out an unsaved one stays at its button.
+ */
+const asksInWindow = (props: WorkflowRunComposerModalProps): boolean => props.reuseReview !== undefined
+    || (props.definition?.purpose === 'suite' && !props.testRun);
+
 function WorkflowRunComposerModal(
     props: WorkflowRunComposerModalProps & CustomModalInjectedProps & Readonly<{
         keyboardContext: KeyboardShortcutContextSnapshot;
@@ -51,8 +58,7 @@ function WorkflowRunComposerModal(
     // The modal owns dismissal (`onRequestClose`); the anchored composer has no Cancel row.
     const { keyboardContext, accountLifetime, offeredVersions: _offeredVersions, experimentSeed: _experimentSeed, experimentSettings: _experimentSettings, onClose, setChrome, ...composerProps } = props;
     const gutter = useFlowSheetGutterPx();
-    // A finished Run used again is a question of its own window (lab agents-at-work, story 4).
-    const reviews = composerProps.reuseReview !== undefined;
+    const reviews = asksInWindow(composerProps);
     const reviewWindow = React.useMemo(() => reviews && setChrome ? { onClose, setChrome } : undefined, [onClose, reviews, setChrome]);
     return <WorkflowAccountLifetimeProvider value={accountLifetime}><KeyboardShortcutContextBridge snapshot={keyboardContext}>
         {/* The identity lead and form share the card's edge at every width. */}
@@ -117,7 +123,7 @@ export function useWorkflowRunComposerModal(params: Readonly<{
     // A test run tries out the Workflow as it is being written, so it always asks for that Workflow's inputs.
     const definition = params.props?.testRun || params.props?.reuseReview ? undefined : params.props?.definition;
     const experiment = React.useMemo(() => isUnchangedExperimentStarter(definition), [definition]);
-    const question = params.props?.reuseReview !== undefined;
+    const question = params.props !== null && asksInWindow(params.props);
     useWorkflowCardModal({
         open,
         component: experiment ? WorkflowExperimentStartModal : WorkflowRunComposerModal,

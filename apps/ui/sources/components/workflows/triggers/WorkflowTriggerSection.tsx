@@ -76,7 +76,7 @@ import { TriggerSetOffCard } from './TriggerSetOffCard';
 import { TriggerTurnOffPendingCard } from './TriggerTurnOffPendingCard';
 import { TriggerCustodyAction, TriggerCustodyItem, TriggerSavedOlderLine, useTriggerPresetCustody, type TriggerCustody } from './TriggerArmCustodyRow';
 import { TriggerRow } from './TriggerRow';
-import { bringsPullRequestFiles, offersWorkflowTriggerTests, WorkflowPullRequestStartContext, WorkflowTriggerResultRow, WorkflowTriggerTestsRow } from './WorkflowTriggerTestsRow';
+import { bringsPullRequestFiles, offersWorkflowTriggerTests, readPullRequestStartRepository, WorkflowPullRequestRepositoriesContext, WorkflowPullRequestStartContext, WorkflowTriggerResultRow, WorkflowTriggerTestsRow } from './WorkflowTriggerTestsRow';
 import { EnvironmentTriggerController, TriggerRunsOnRow } from './TriggerRunsOnRow';
 import { useWorkflowDefinitionLibrary } from '../library/workflowLibraryReads';
 import { describeWorkflowOperationProblem, formatWorkflowVisibilityTeamFailure } from '../presentation/workflowProblemPresentation';
@@ -460,6 +460,14 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
     const showsEvent = [...rowWhens, ...pending.map((item) => item.when)].some((when) => when?.kind === 'pluginEvent');
     const bringsSession = rowWhens.every((when) => when !== null && isSessionLifecycleWhen(when));
     const startWhens = [...rowWhens, ...pending.map((item) => item.when)];
+    const pullRequestRepositoryKey = underPullRequestStart === null ? '[]' : JSON.stringify([...new Set(startWhens.flatMap((when, index) => {
+        if (when?.kind !== 'pluginEvent' || !bringsPullRequestFiles(when)) return [];
+        const row = rows[index];
+        const source = when.value?.sourceConfig ?? (row === undefined ? undefined : sourceSeedForRow(row)?.source.sourceConfig);
+        // A file's pull requests are those of the checkout it is in.
+        return [readPullRequestStartRepository(source) ?? githubRepository];
+    }))]);
+    const pullRequestRepositories = React.useMemo(() => JSON.parse(pullRequestRepositoryKey) as readonly (string | null)[], [pullRequestRepositoryKey]);
     const runsBeforeActions = rowWhens.some((when) => when?.kind === 'action' && when.phase === 'before');
     // The Home decides at write whether a before-trigger reaches other people's Actions (R22); until it says so
     // (a new trigger, no subject, a subject the author only views) it runs on the author's own Actions.
@@ -937,7 +945,9 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
                 )}
                 {queryEstimates}
                 {scheduleEditor}
-                {rows.length > 0 && startWhens.some(bringsPullRequestFiles) ? underPullRequestStart : null}
+                {rows.length > 0 && startWhens.some(bringsPullRequestFiles) ? <WorkflowPullRequestRepositoriesContext.Provider value={pullRequestRepositories}>
+                    {underPullRequestStart}
+                </WorkflowPullRequestRepositoriesContext.Provider> : null}
             </View>
         );
     }

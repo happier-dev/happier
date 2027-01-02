@@ -74,7 +74,8 @@ it('comments when something fails and sends no pictures until somebody chooses, 
     expect(shown(again.screen)).toEqual(['always', 'failed']);
     await act(async () => { choice(again.screen, 'comment')!.props.onSelectTab('on_failure'); });
     await act(async () => { choice(again.screen, 'pictures')!.props.onSelectTab('none'); });
-    expect(buildWorkflowDefinitionCandidate(again.store.get())).toEqual(untouched);
+    // A None somebody chose stays one; nobody having chosen is something else.
+    expect(buildWorkflowDefinitionCandidate(again.store.get())).toEqual({ ...untouched, pullRequests: { pictures: 'none' } });
 });
 
 it('takes the commit status along with Never, and gives back what the file said', async () => {
