@@ -1,7 +1,8 @@
 import { installationXWingPublicKeyFixture, installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { afterEach, beforeEach, describe, expect, it, onTestFailed, onTestFinished, vi } from 'vitest';
-import { ExternalActionExecutionAuthorizationV1Schema, type ReviewedActionChildHttpProofV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { bindExternalActionExecutionAuthorizationHttpPathV1, ExternalActionExecutionAuthorizationV1Schema, type ReviewedActionChildHttpProofV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
+import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { createExternalActionAuthorizedRequestHeaders, dispatchOriginalAccountAction, projectExternalActionRequesterHttpAuthorization } from '@/api/externalActionExecutionAuthorization';
 import { createHttpTeamCredentialDirectMaterialClient } from '@/daemon/connectedServices/directMaterial/teamCredentialDirectMaterialClient';
@@ -28,7 +29,8 @@ import { ACTION_INVOKE_ACTION_ID_V1, ACTION_OPTIONS_RESOLVE_ACTION_ID_V1 } from 
 import {
   DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1, DEPLOYMENT_DEPLOY_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1,
   DEPLOYMENT_ROLLBACK_ACTION_ID_V1,
-  DEPLOYMENT_LOGS_READ_ACTION_ID_V1, DEPLOYMENT_OBSERVATION_GET_ACTION_ID_V1, DEPLOYMENT_TARGET_LINK_ACTION_ID_V1, DEPLOYMENT_TEARDOWN_ACTION_ID_V1,
+  DEPLOYMENT_LOGS_READ_ACTION_ID_V1, DEPLOYMENT_OBSERVATION_GET_ACTION_ID_V1, DEPLOYMENT_PROMOTE_ACTION_ID_V1,
+  DEPLOYMENT_TARGET_LINK_ACTION_ID_V1, DEPLOYMENT_TEARDOWN_ACTION_ID_V1,
 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { projectDeploymentReviewedCandidateV1 } from '@happier-dev/protocol/deployments/deploymentCandidatePublicationV1';
 import { bindPresentUserActionConfirmationV1 } from '@happier-dev/protocol/actions/executor/approvalReview';
@@ -259,6 +261,51 @@ describe('two-Account finite broker Action through the real generic registry and
     expect(diagnostic).toHaveBeenCalledWith('[provider-broker-action]', { stage: 'dispose', outcome: 'failed' });
   });
 
+  it('refuses automatic Promote at the Home when a Team member may deploy to only one Environment', async () => {
+    const fixture = await startTeamCredentialActionRuntimeFixture({
+      personalShare: false, railwayRole: null, vercelTeam: true, requesterMode: 'plain',
+    });
+    const { shared, homeId } = fixture;
+    await fixture.setColleagueRole('member');
+    const { environmentId } = await fixture.createSavedEnvironment(shared.broker.id, 'members');
+    const { db } = await import('../../../../server/sources/storage/db');
+    const source = await db.deploymentEnvironment.findUniqueOrThrow({ where: { id: environmentId } });
+    const content = { contentArtifactId: source.contentArtifactId, contentHeaderVersion: source.contentHeaderVersion,
+      contentBodyVersion: source.contentBodyVersion };
+    const destination = await db.deploymentEnvironment.create({ data: {
+      projectSourceId: source.projectSourceId, createdByAccountId: shared.custodian.id, controllerMachineId: shared.broker.id,
+      purpose: 'standard', protection: 'production', deployerMode: 'members', ...content,
+    } });
+    const link = await db.deploymentTargetLink.create({ data: {
+      environmentId, role: 'runtime', sourceKind: 'host', hostTargetId: 'own-server', targetKind: 'ownServer',
+      state: 'deployed', ...content,
+    } });
+    const retained = await db.deployment.create({ data: {
+      environmentId, targetLinkId: link.id, operation: 'deploy', state: 'succeeded', requestKey: crypto.randomUUID(),
+      actionOperationId: crypto.randomUUID(), requestedByAccountId: shared.custodian.id, ...content,
+    } });
+    const mint = () => fixture.app.inject({
+      method: 'POST', url: bindExternalActionExecutionAuthorizationHttpPathV1(DEPLOYMENT_PROMOTE_ACTION_ID_V1),
+      headers: { authorization: `Bearer ${fixture.recipientCredentials.token}`, [AUTHORITY_CEILING_HEADER_V1]: 'account_automation' },
+      payload: { v: 1, machineId: shared.broker.id, envelope: { v: 1, requestId: crypto.randomUUID(),
+        target: { kind: 'machine', machineId: shared.broker.id },
+        input: { serverId: homeId, environmentId: destination.id, sourceEnvironmentId: source.id,
+          sourceDeploymentId: retained.id, artifact: 'image', requestKey: crypto.randomUUID() },
+      } },
+    });
+    const admitted = await mint();
+    expect(admitted.statusCode, admitted.body).toBe(200);
+    for (const [allowed, denied] of [[destination.id, source.id], [source.id, destination.id]] as const) {
+      await fixture.setEnvironmentDeployerMode(allowed, 'members');
+      await fixture.setEnvironmentDeployerMode(denied, 'managers');
+      const refused = await mint();
+      expect(refused.statusCode, refused.body).toBe(403);
+      expect(refused.json()).toMatchObject({ error: 'credential_scope_denied' });
+    }
+    expect(fixture.receivedActionIds).toEqual([]);
+    expect(fixture.vercelProvider.requests).toEqual([]);
+  }, 180_000);
+
   it.each([
     { requesterMode: 'plain', actorKind: 'owner', folder: false, relend: false, deleteGrant: 'none' },
     { requesterMode: 'plain', actorKind: 'member', folder: false, relend: false, deleteGrant: 'none' },
@@ -286,16 +333,10 @@ describe('two-Account finite broker Action through the real generic registry and
     let phase = 'discover Team connection';
     onTestFailed(() => console.error({ phase, brokerOpens: JSON.stringify(fixture.brokerOpens), homeRefusals: fixture.homeRefusals,
       requests: fixture.vercelProvider.requests.map(({ method, path }) => ({ method, path })) }));
-    const execute = async (accountId: string, machineId: string, credentials: typeof fixture.recipientCredentials,
-      actionId: ActionId, input: unknown, confirm: () => Promise<boolean> = async () => true) => {
-      const requestId = crypto.randomUUID();
-      const target = { kind: 'machine' as const, machineId };
-      const context = { surface: 'ui' as const, authority: 'present_user' as const, actionCaller: { kind: 'host' as const },
-        runtimeAccountId: accountId, serverId: homeId, serverIdentityId: homeId, externalActionTarget: target, actionRequestId: requestId };
+    const withAppAccount = async <T>(credentials: typeof fixture.recipientCredentials,
+      run: (account: import('../../../../ui/sources/sync/ops/actions/actionAccountContext').LazyActionAccountContext, signal: AbortSignal) => Promise<T>) => {
       await import('../../../../ui/sources/dev/vitestSetup');
       const { captureLazyActionAccountContext } = await import('../../../../ui/sources/sync/ops/actions/actionAccountContext');
-      const { executeOriginalAccountMachineAction } = await import('../../../../ui/sources/sync/api/externalActionAccountTransport');
-      const { confirmOwnUiRefusal } = await import('../../../../ui/sources/sync/ops/actions/executeMachineActionAtDaemon');
       const { upsertServerProfile, setServerProfileIdentityForUrl, removeServerProfile } = await import('../../../../ui/sources/sync/domains/server/serverProfiles');
       const { TokenStorage } = await import('../../../../ui/sources/auth/storage/tokenStorage');
       const profile = await upsertServerProfile({ serverUrl });
@@ -312,8 +353,23 @@ describe('two-Account finite broker Action through the real generic registry and
       });
       const signal = AbortSignal.timeout(90_000);
       const account = await captureLazyActionAccountContext(profile.id, signal);
-      let result;
       try {
+        return await run(account, signal);
+      } finally {
+        account.dispose();
+        storage.mockRestore();
+        await removeServerProfile(profile.id);
+      }
+    };
+    const execute = async (accountId: string, machineId: string, credentials: typeof fixture.recipientCredentials,
+      actionId: ActionId, input: unknown, confirm: () => Promise<boolean> = async () => true) => {
+      const requestId = crypto.randomUUID();
+      const target = { kind: 'machine' as const, machineId };
+      const context = { surface: 'ui' as const, authority: 'present_user' as const, actionCaller: { kind: 'host' as const },
+        runtimeAccountId: accountId, serverId: homeId, serverIdentityId: homeId, externalActionTarget: target, actionRequestId: requestId };
+      return withAppAccount(credentials, async (account, signal) => {
+        const { executeOriginalAccountMachineAction } = await import('../../../../ui/sources/sync/api/externalActionAccountTransport');
+        const { confirmOwnUiRefusal } = await import('../../../../ui/sources/sync/ops/actions/executeMachineActionAtDaemon');
         let originalAuthorizationToken: string | undefined;
         const send = async (operand: unknown, requesterContext: Parameters<typeof confirmOwnUiRefusal>[2],
           deploymentReview?: Parameters<typeof executeOriginalAccountMachineAction>[0]['deploymentReview']) => {
@@ -330,7 +386,7 @@ describe('two-Account finite broker Action through the real generic registry and
           if (!response) throw new Error('Vercel requester transport returned no result');
           return response;
         };
-        result = await send(input, context);
+        let result = await send(input, context);
         if ((actionId === DEPLOYMENT_DEPLOY_ACTION_ID_V1 || actionId === DEPLOYMENT_TEARDOWN_ACTION_ID_V1
           || actionId === DEPLOYMENT_TARGET_LINK_ACTION_ID_V1 || actionId === DEPLOYMENT_ROLLBACK_ACTION_ID_V1)
           && !result.ok && result.errorCode === 'action_interactive_review_required') {
@@ -344,12 +400,8 @@ describe('two-Account finite broker Action through the real generic registry and
               return send(confirmedInput, confirmed, { candidate, originalAuthorizationToken });
             });
         }
-      } finally {
-        account.dispose();
-        storage.mockRestore();
-        await removeServerProfile(profile.id);
-      }
-      return { result, requestId };
+        return { result, requestId };
+      });
     };
     const actor = actorKind === 'owner'
       ? { accountId: shared.custodian.id, machineId: shared.broker.id, credentials: fixture.custodianCredentials }
@@ -570,6 +622,51 @@ describe('two-Account finite broker Action through the real generic registry and
           const memberDeployment = await confirmAndWait(shared.recipient.id, colleague, DEPLOYMENT_DEPLOY_ACTION_ID_V1,
             { ...target, requestKey: crypto.randomUUID() });
           expect(fixture.vercelProvider.servingDeployment).toBe('dpl_orders_2');
+          const readLog = (send: typeof owner, deploymentId: string) =>
+            send(DEPLOYMENT_LOGS_READ_ACTION_ID_V1, { ...target, deploymentId, kind: 'build' });
+          phase = 'Open the member receipt first in the member’s App and then in the owner’s App';
+          const readAppReceipt = async (credentials: typeof fixture.recipientCredentials) => {
+            const query = new URLSearchParams({ serverId: homeId, environmentId: link.environmentId });
+            const metadata = await fixture.app.inject({
+              method: 'GET', url: `/v1/deployments/receipts/${memberDeployment}?${query}`,
+              headers: { authorization: `Bearer ${credentials.token}` },
+            });
+            expect(metadata.statusCode, metadata.body).toBe(200);
+            const receipt = DeploymentActionOutputSchemasV1['deployments.receipts.get'].parse(metadata.json());
+            const { hasDeploymentReceiptContentV1 } = await import('@happier-dev/protocol/deployments/deploymentActionsV1');
+            if (!receipt.ok || !hasDeploymentReceiptContentV1(receipt.deployment)) throw new Error('Missing receipt content');
+            const { deployment } = receipt;
+            const artifact = await withAppAccount(credentials, (account, signal) =>
+              account.readArtifactContent(deployment.contentArtifactId, { signal }));
+            const { readDeploymentReceiptArtifactV1 } = await import('@happier-dev/deployment-protocol/v1');
+            const opened = readDeploymentReceiptArtifactV1(deployment, artifact);
+            expect(opened).toMatchObject({ ok: true, content: { platform: { observation: { providerDeploymentId: 'dpl_orders_2' } } } });
+          };
+          await readAppReceipt(fixture.recipientCredentials);
+          await readAppReceipt(fixture.custodianCredentials);
+          phase = 'Open the member receipt build log as the computer owner';
+          const ownerReadingMember = (await readLog(owner, memberDeployment)).result;
+          expect.soft(ownerReadingMember, JSON.stringify(ownerReadingMember)).toMatchObject({ ok: true, result: {
+            ok: true, kind: 'build', logs: { kind: 'page', page: { text: 'Built dpl_orders_2\n' } },
+          } });
+          phase = 'Refuse the member receipt when requested under a different Environment on the same controller';
+          const otherEnvironment = await fixture.createSavedEnvironment(actor.machineId, 'members', false, 'existing');
+          const beforeForeignRead = fixture.vercelProvider.requests.length;
+          const foreignReceipt = (await owner(DEPLOYMENT_LOGS_READ_ACTION_ID_V1, {
+            serverId: homeId, environmentId: otherEnvironment.environmentId, deploymentId: memberDeployment, kind: 'build',
+          })).result;
+          expect(foreignReceipt, JSON.stringify(foreignReceipt)).toMatchObject({ ok: false, effectAttempted: false });
+          expect(fixture.vercelProvider.requests.slice(beforeForeignRead)).toEqual([]);
+          phase = 'Refuse the same encrypted reader when the Home removes Deploy access';
+          const beforeDeniedReads = fixture.vercelProvider.requests.length;
+          await fixture.setEnvironmentDeployerMode(link.environmentId, 'managers');
+          try {
+            const refused = (await readLog(colleague, memberDeployment)).result;
+            expect(refused, JSON.stringify(refused)).toMatchObject({ ok: false, effectAttempted: false });
+          } finally {
+            await fixture.setEnvironmentDeployerMode(link.environmentId, 'members');
+          }
+          expect(fixture.vercelProvider.requests.slice(beforeDeniedReads)).toEqual([]);
           phase = 'Confirm rollback to the owner’s first deployment as the member with Can use';
           const beforeRollback = fixture.vercelProvider.requests.length;
           const confirmRollback = vi.fn(async () => true);
@@ -594,8 +691,6 @@ describe('two-Account finite broker Action through the real generic registry and
             },
           });
           phase = 'Read the build logs as owner and member';
-          const readLog = (send: typeof owner, deploymentId: string) =>
-            send(DEPLOYMENT_LOGS_READ_ACTION_ID_V1, { ...target, deploymentId, kind: 'build' });
           for (const [send, deploymentId, id] of [[owner, firstDeployment, 1], [colleague, firstDeployment, 1],
             [colleague, memberDeployment, 2]] as const) {
             const { result } = await readLog(send, deploymentId);

@@ -895,7 +895,7 @@ api.actions.register('options', async (input, context) => {
     } };
   };
   const createSavedEnvironment = async (controllerMachineId: string, deployerMode: 'managers' | 'members' = 'managers', folder = false,
-    machineAccess: 'view' | 'admin' = folder ? 'view' : 'admin') => {
+    machineAccess: 'view' | 'admin' | 'existing' = folder ? 'view' : 'admin') => {
     // A detached deployment still runs on the controller after the socket call returns.
     const controllerIdentityPath = controllerMachineId === shared.broker.id ? custodianIdentityPath : identityPath;
     if (!Reflect.set(configuration, 'installationIdentityFile', controllerIdentityPath)) throw new Error('Could not configure the deployment controller');
@@ -956,9 +956,10 @@ api.actions.register('options', async (input, context) => {
     if (!artifact.ok) throw new Error(`Fixture Environment artifact refused: ${artifact.error}`);
     if (!sealed) await db.artifactGrant.create({ data: { principalKind: 'team', teamId: shared.team.id, accessLevel: 'admin',
       createdByAccountId: owner, artifactId: artifact.artifact.id } });
-    await db.machineGrant.create({ data: { principalKind: 'team', teamId: shared.team.id, accessLevel: machineAccess,
-      createdByAccountId: owner, machineId: controllerMachineId } });
-    if (encryptedRequester && custodianMachineEncryption && controllerMachineId === shared.broker.id) {
+    if (machineAccess !== 'existing') await db.machineGrant.create({ data: {
+      principalKind: 'team', teamId: shared.team.id, accessLevel: machineAccess, createdByAccountId: owner, machineId: controllerMachineId,
+    } });
+    if (machineAccess !== 'existing' && encryptedRequester && custodianMachineEncryption && controllerMachineId === shared.broker.id) {
       // What the owner's device adds when it shares an encrypted computer.
       const { sealResourceRecipientEnvelopeFixture }: typeof import('../../../../server/sources/testkit/accountEncryption') =
         await import(server + 'testkit/accountEncryption');
