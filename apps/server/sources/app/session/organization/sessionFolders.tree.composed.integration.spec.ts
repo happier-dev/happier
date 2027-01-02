@@ -12,6 +12,7 @@ import {
 } from '@happier-dev/protocol/sessions/organization/batch';
 
 import { executeSessionSectionActionV1 } from '@happier-dev/protocol/actions/sessionFolders';
+import { SESSION_ORGANIZATION_MAX_SCOPED_SNAPSHOT_IDS } from '@happier-dev/protocol/sessions/organization/constants';
 import { compareSessionSectionOrderV1 } from '@happier-dev/protocol/sessions/organization/folders';
 import { openSessionOrganizationDisplayEnvelopeV1 } from '@happier-dev/protocol/sessions/organization/content';
 
@@ -97,6 +98,52 @@ describe('Folders through the SQLite organization route', () => {
                 sessionIds.map(sessionId => ({ sessionId, folderId: subfolder.folderId })),
             ));
             expect(await reload()).toEqual(filed);
+        });
+    });
+
+    it('preserves both prior folders through a bulk move admitted on Plain Home', async () => {
+        const { executeAdmittedSessionSectionAction } = await import('@/app/api/routes/actions/executeAdmittedSessionSectionAction');
+        const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+        const sessionIds = Array.from({ length: SESSION_ORGANIZATION_MAX_SCOPED_SNAPSHOT_IDS + 1 }, () => randomUUID());
+        await db.session.createMany({ data: sessionIds.map(id => ({
+            id, accountId: account.id, tag: id, metadata: '{}', encryptionMode: 'plain',
+        })) });
+        const first = sessionIds[0]!;
+        const last = sessionIds.at(-1)!;
+        const headers = { 'x-test-user-id': account.id };
+        const admissionBoundary = '/test/admitted-folder-move';
+        await withAuthenticatedTestApp(app => {
+            registerSessionOrganizationRoutes(app);
+            app.post(admissionBoundary, { preHandler: app.authenticate }, request => executeAdmittedSessionSectionAction({
+                request, actionId: 'session.folder.set', input: request.body, signal: new AbortController().signal,
+                archiveSession: () => { throw new Error('A folder move cannot archive a Session'); },
+            }));
+        }, async app => {
+            const createFolder = async (name: string) => {
+                const response = await app.inject({ method: 'POST', url: '/v2/session-organization/folders', headers,
+                    payload: { folderKey: name, parentFolderId: null, parentFolderKey: null, sortKey: null,
+                        display: { t: 'plain', v: { name } } } });
+                expect(response.statusCode, response.body).toBe(200);
+                return CreateOrUpdateSessionOrganizationFolderResponseSchema.parse(response.json()).folder.folderId;
+            };
+            const firstFolder = await createFolder('First');
+            const lastFolder = await createFolder('Last');
+            const destination = await createFolder('Destination');
+            for (const [sessionId, folderId] of [[first, firstFolder], [last, lastFolder]]) {
+                const assigned = await app.inject({ method: 'POST', url: SESSION_ORGANIZATION_BATCH_HTTP_PATH_V1, headers,
+                    payload: { sessionIds: [sessionId], op: { kind: 'folder', request: { folderId } } } });
+                expect(SessionOrganizationBatchResponseV1Schema.parse(assigned.json()).results[0]?.ok).toBe(true);
+            }
+            const { result, writeTransactions } = await captureSqliteTransactionModes('SessionFolderAssignment', () =>
+                app.inject({ method: 'POST', url: admissionBoundary, headers, payload: { sessionIds, folderId: destination } }));
+            expect(result.statusCode, result.body).toBe(200);
+            expect(result.json()).toEqual({ ok: true, result: { results: sessionIds.map(sessionId => ({
+                sessionId, ok: true, folderId: destination,
+                previousFolderId: sessionId === first ? firstFolder : sessionId === last ? lastFolder : null,
+            })) } });
+            expect(writeTransactions).toBe(1);
+            expect(await db.sessionFolderAssignment.count({ where: { accountId: account.id, folderId: destination } }))
+                .toBe(sessionIds.length);
         });
     });
 
