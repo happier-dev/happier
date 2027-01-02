@@ -368,12 +368,35 @@ function projectRun(row: WorkflowRunRow, viewerAccountId: string = row.accountId
     };
 }
 
+const mixedRunOutcomeCandidates = [
+    { state: "succeeded" },
+    { state: "skipped", errorCode: "no_work" },
+] as const;
+const failedStepLifecycle = "failed";
+
+function workflowRunHasFailedStepsSql(runIdColumn: "id" | "runId" = "id"): Prisma.Sql {
+    const id = workflowRunSqlIdentifier;
+    const eligible = mixedRunOutcomeCandidates.map(candidate => {
+        const state = prismaRuntime.sql`r.${id("state")} = ${workflowRunSqlEnumValue("AutomationRunState", candidate.state)}`;
+        return "errorCode" in candidate
+            ? prismaRuntime.sql`(${state} AND r.${id("errorCode")} = ${candidate.errorCode})`
+            : state;
+    });
+    return prismaRuntime.sql`CASE WHEN ${prismaRuntime.join(eligible, " OR ")}
+        THEN CASE WHEN EXISTS (
+            SELECT 1 FROM ${id("WorkflowRunInvocation")} i
+            WHERE i.${id("runId")} = r.${id(runIdColumn)}
+                AND i.${id("lifecycle")} = ${workflowRunSqlEnumValue("WorkflowInvocationLifecycle", failedStepLifecycle)}
+        ) THEN 1 ELSE 0 END ELSE 0 END`;
+}
+
 async function readRunsWithFailedStepsInTx(tx: Tx, rows: readonly Pick<WorkflowRunProjectionRow, "id" | "state" | "errorCode">[]) {
-    const ids = rows.filter(row => row.state === "succeeded" || (row.state === "skipped" && row.errorCode === "no_work"))
+    const ids = rows.filter(row => mixedRunOutcomeCandidates.some(candidate =>
+        candidate.state === row.state && (!("errorCode" in candidate) || candidate.errorCode === row.errorCode)))
         .map(row => row.id);
     if (ids.length === 0) return new Set<string>();
     const mixed = await tx.automationRun.findMany({
-        where: { id: { in: ids }, workflowInvocations: { some: { lifecycle: "failed" } } },
+        where: { id: { in: ids }, workflowInvocations: { some: { lifecycle: failedStepLifecycle } } },
         select: { id: true },
     });
     return new Set(mixed.map(row => row.id));
@@ -3244,7 +3267,7 @@ type SourceSummaryRow = {
     sourceArtifactId: string; runId: string; state: WorkflowRunState;
     workflowCustodyState: WorkflowCustodyState;
     canEdit: bigint | number; actionableReview: bigint | number;
-    failureUnseen: bigint | number; invocationAttentionRequired: bigint | number;
+    failureUnseen: bigint | number; invocationAttentionRequired: bigint | number; hasFailedSteps: bigint | number;
     createdAt: Date | bigint | number; startedAt: Date | bigint | number | null; finishedAt: Date | bigint | number | null;
     ordinal: bigint | number; startedOrdinal: bigint | number; needsYouCount: bigint | number; needsYouRunId: string;
     lastSuccessfulRunId: string | null;
@@ -3252,7 +3275,7 @@ type SourceSummaryRow = {
 type TriggerableStatusRow = {
     selectionId: string; runId: string; state: WorkflowRunState; workflowCustodyState: WorkflowCustodyState;
     createdAt: Date | bigint | number; startedAt: Date | bigint | number;
-    failureUnseen: bigint | number; invocationAttentionRequired: bigint | number;
+    failureUnseen: bigint | number; invocationAttentionRequired: bigint | number; hasFailedSteps: bigint | number;
 };
 
 /** Both summary selections retain the same input-order, exact response-byte continuation policy. */
@@ -3308,7 +3331,7 @@ async function querySourceSummaryRowsInTx(tx: Tx, params: Readonly<{
             SELECT r.${id("sourceArtifactId")} AS ${id("sourceArtifactId")}, r.${id("id")} AS ${id("runId")},
                 r.${id("state")} AS ${id("state")}, r.${id("createdAt")} AS ${id("createdAt")},
                 r.${id("startedAt")} AS ${id("startedAt")}, r.${id("finishedAt")} AS ${id("finishedAt")},
-                r.${id("workflowCustodyState")} AS ${id("workflowCustodyState")},
+                r.${id("workflowCustodyState")} AS ${id("workflowCustodyState")}, r.${id("errorCode")} AS ${id("errorCode")},
                 CASE WHEN ${failureUnseen} THEN 1 ELSE 0 END AS ${id("failureUnseen")},
                 CASE WHEN ${invocationAttention} THEN 1 ELSE 0 END AS ${id("invocationAttentionRequired")},
                 CASE WHEN ${editable} THEN 1 ELSE 0 END AS ${id("canEdit")},
@@ -3331,7 +3354,8 @@ async function querySourceSummaryRowsInTx(tx: Tx, params: Readonly<{
                     ORDER BY CASE WHEN ${id("successfulRunId")} IS NULL THEN 1 ELSE 0 END, ${id("createdAt")} DESC, ${id("runId")} DESC
                 ) AS ${id("lastSuccessfulRunId")}
             FROM scored
-        ) SELECT * FROM ranked WHERE ordinal <= ${params.recent}
+        ) SELECT r.*, ${workflowRunHasFailedStepsSql("runId")} AS ${id("hasFailedSteps")}
+            FROM ranked r WHERE ordinal <= ${params.recent}
             OR (${id("startedOrdinal")} = 1 AND ${id("startedAt")} IS NOT NULL)
             ORDER BY ${id("sourceArtifactId")}, ordinal`);
 }
@@ -3345,6 +3369,7 @@ function buildSourceSummarizer(rows: readonly SourceSummaryRow[], recentLimit: n
     }
     const timestamp = (value: Date | bigint | number) => (value instanceof Date ? value : new Date(Number(value))).toISOString();
     const projectRecent = (row: SourceSummaryRow) => ({ runId: row.runId, state: row.state,
+        ...(Number(row.hasFailedSteps) === 1 ? { hasFailedSteps: true as const } : {}),
         workflowCustodyState: row.workflowCustodyState,
         attentionRequired: Number(row.failureUnseen) === 1 || Number(row.actionableReview) === 1,
         failureUnseen: Number(row.failureUnseen) === 1, invocationAttentionRequired: Number(row.invocationAttentionRequired) === 1 });
@@ -3394,9 +3419,10 @@ async function queryLatestTriggerableRowsInTx(tx: Tx, params: Readonly<{
     const id = workflowRunSqlIdentifier;
     const failureUnseen = workflowRunFailureUnseenSql(params.accountId);
     const invocationAttention = workflowRunInvocationAttentionSql();
+    const failedSteps = workflowRunHasFailedStepsSql();
     const rows: TriggerableStatusRow[] = [];
     for (const chunk of portableQueryChunks({ values: params.actualIds, bindingsPerValue: 1,
-        fixedBindings: params.visibility.values.length + failureUnseen.values.length + invocationAttention.values.length + 1 })) {
+        fixedBindings: params.visibility.values.length + failureUnseen.values.length + invocationAttention.values.length + failedSteps.values.length + 1 })) {
         rows.push(...await tx.$queryRaw<TriggerableStatusRow[]>(prismaRuntime.sql`
         WITH ranked AS (
             SELECT r.${id(params.groupingColumn)} AS ${id("selectionId")}, r.${id("id")} AS ${id("runId")},
@@ -3409,7 +3435,8 @@ async function queryLatestTriggerableRowsInTx(tx: Tx, params: Readonly<{
             r.${id("state")} AS ${id("state")}, r.${id("workflowCustodyState")} AS ${id("workflowCustodyState")},
             r.${id("createdAt")} AS ${id("createdAt")}, r.${id("startedAt")} AS ${id("startedAt")},
             CASE WHEN ${failureUnseen} THEN 1 ELSE 0 END AS ${id("failureUnseen")},
-            CASE WHEN ${invocationAttention} THEN 1 ELSE 0 END AS ${id("invocationAttentionRequired")}
+            CASE WHEN ${invocationAttention} THEN 1 ELSE 0 END AS ${id("invocationAttentionRequired")},
+            ${failedSteps} AS ${id("hasFailedSteps")}
         FROM ranked JOIN ${id("AutomationRun")} r ON r.${id("id")} = ranked.${id("runId")}
         WHERE ranked.ordinal = 1`));
     }
@@ -3426,6 +3453,7 @@ function buildTriggerableLastRunProjector(rows: readonly TriggerableStatusRow[],
                 || Number(candidate.startedAt) === Number(row.startedAt) && candidate.runId > row.runId)) row = candidate;
         }
         return row ? { id: row.runId, state: row.state,
+            ...(Number(row.hasFailedSteps) === 1 ? { hasFailedSteps: true as const } : {}),
             workflowCustodyState: row.workflowCustodyState, attentionRequired: Number(row.failureUnseen) === 1 || Number(row.invocationAttentionRequired) === 1,
             failureUnseen: Number(row.failureUnseen) === 1, invocationAttentionRequired: Number(row.invocationAttentionRequired) === 1,
             createdAt: (row.createdAt instanceof Date ? row.createdAt : new Date(Number(row.createdAt))).toISOString(),

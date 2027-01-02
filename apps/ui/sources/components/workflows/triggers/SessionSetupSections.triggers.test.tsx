@@ -476,6 +476,28 @@ it('names an inline Session-lifetime reminder by what it runs in Automations and
   expect(screen.getTextContent()).not.toContain('workflows.triggers.row.workflowUnavailable');
 });
 
+it('distinguishes a completed Session trigger whose Run had failed steps', async () => {
+  const startedAt = '2026-10-01T09:00:00.000Z';
+  const attachment = (id: string) => WorkflowAttachedTriggerV1Schema.parse({
+    automationId: id, triggerId: id, workflowDefinitionId: null, relation: 'direct', enabled: true, revision: 1,
+    summary: { kind: 'sessionLifecycle', events: ['parentTurnCompleted'] },
+    setUpBy: { accountId: 'account-a', displayName: 'Owner' },
+  });
+  const cleanRun = {
+    id: 'clean-run', state: 'succeeded' as const, createdAt: startedAt, startedAt,
+    workflowCustodyState: null, attentionRequired: false, failureUnseen: false, invocationAttentionRequired: false,
+  };
+  const mixedRun = { ...cleanRun, id: 'mixed-run', hasFailedSteps: true as const };
+  contextAttachmentsBySession.set('session-1', [
+    { ...attachment('clean'), lastRun: cleanRun },
+    { ...attachment('mixed'), lastRun: mixedRun },
+  ]);
+
+  const screen = await renderScreen(<SessionAutomationsTestPane />);
+  await vi.waitFor(() => expect(screen.getTextContent()).toContain('workflows.runState.succeeded'));
+  expect(screen.getTextContent()).toContain('workflows.runState.completed_with_failures');
+});
+
 it('names an inline automation in Work by the prompt it sends', async () => {
   const { addWorkflowTrigger } = await import('@/sync/domains/workflows/workflowTriggerActions');
   const [step] = definition.blocks;

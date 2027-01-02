@@ -851,6 +851,7 @@ const WorkflowRunSummariesActionRequestV1Schema = lazyZodSchema(() => z.union([
 const WorkflowRunRecentSummaryV1Schema = lazyZodSchema(() => z.strictObject({
   runId: WorkflowRunIdV1Schema, state: WorkflowRunStateV1Schema,
   workflowCustodyState: WorkflowRunSummaryV1Schema.shape.workflowCustodyState,
+  hasFailedSteps: WorkflowRunSummaryV1Schema.shape.hasFailedSteps,
   attentionRequired: z.boolean(), failureUnseen: z.boolean(), invocationAttentionRequired: z.boolean(),
 }));
 const sourceSummariesResultShape = () => ({

@@ -44,11 +44,12 @@ async function withActionHome(
   const artifacts = registerPlainArtifactRoutes(app, accountId);
   options?.configureHome?.(app);
   const sessionId = 'c123456789012345678901234';
-  app.get('/v1/features/authenticated', async () => ({ ...features,
-    features: { ...features.features, workflows: { enabled: true } } }));
+  const workflowFeatures = { ...features, features: {
+    ...features.features, workflows: { ...features.features.workflows, enabled: true },
+  } };
+  app.get('/v1/features/authenticated', async () => workflowFeatures);
   const serverHttpBaseUrl = await app.listen({ host: '127.0.0.1', port: 0 });
-  const snapshot = { status: 'ready' as const, provenance: 'authenticated' as const,
-    features: { ...features, features: { ...features.features, workflows: { enabled: true } } } };
+  const snapshot = { status: 'ready' as const, provenance: 'authenticated' as const, features: workflowFeatures };
   const resolveServerFeaturesSnapshot = async () => snapshot;
   const cli = createCliActionExecutorFromCredentials({ credentials, serverId: configuration.activeServerId,
     serverApiUrl: serverHttpBaseUrl, serverIdentityId: 'srv_workflow_mcp', resolveServerFeaturesSnapshot });
@@ -160,6 +161,7 @@ it.each(['cli', 'mcp', 'bound MCP'] as const)(
   'reads Home Run membership and summary, returns a missing Run, and cancels it at once through %s', async surface => {
     const runId = '18888888-8888-4888-8888-888888888888';
     const missingRunId = '19999999-9999-4999-8999-999999999999';
+    const mixedRunId = '1bbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
     const automationId = '1aaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
     const machineId = 'retained-workflow-machine';
     const store = createWorkflowRunStorageTestkit({ runId, machineId, accountId, origin: { kind: 'automation', automationId } });
@@ -180,7 +182,7 @@ it.each(['cli', 'mcp', 'bound MCP'] as const)(
       } });
       expect(await invoke('workflow.run.summaries', { automationIds: [automationId] })).toMatchObject({
         isError: false, result: {
-          automationSummaries: [{ automationId, lastRun: { id: runId, state: 'cancelled' } }],
+          automationSummaries: [{ automationId, lastRun: { id: mixedRunId, state: 'succeeded', hasFailedSteps: true } }],
           remainingAutomationIds: [],
         },
       });
@@ -197,9 +199,10 @@ it.each(['cli', 'mcp', 'bound MCP'] as const)(
             if (operation === 'summaries') {
               const summaryRequest = WorkflowActionInputSchemasV1['workflow.run.summaries'].parse(readRequest);
               if ('automationIds' in summaryRequest && summaryRequest.automationIds.includes(automationId)) {
-                const { id, state, workflowCustodyState, attentionRequired, failureUnseen, invocationAttentionRequired, createdAt } = store.run();
-                return { automationSummaries: [{ automationId, lastRun: { id, state, workflowCustodyState, attentionRequired,
-                  failureUnseen, invocationAttentionRequired, createdAt, startedAt: createdAt } }], remainingAutomationIds: [] };
+                const { workflowCustodyState, createdAt } = store.run();
+                return { automationSummaries: [{ automationId, lastRun: { id: mixedRunId, state: 'succeeded', hasFailedSteps: true,
+                  workflowCustodyState, attentionRequired: false, failureUnseen: false, invocationAttentionRequired: false,
+                  createdAt, startedAt: createdAt } }], remainingAutomationIds: [] };
               }
             }
             if (operation === 'get' && requestedRunId === missingRunId) {
@@ -274,7 +277,9 @@ it.each(['session', 'workflowRun'] as const)(
   });
   const caller = { surface: 'mcp' as const, authority: 'account_automation' as const,
     actionCaller: kind === 'session' ? { kind: 'session' as const, sessionId, starterDepth: 0, turnDepth: 0 }
-      : { kind: 'workflowRun' as const, runId },
+      : { kind: 'workflowRun' as const, runId, authorization: {
+        principal: { kind: 'session' as const, sessionId }, admittedPermissionCeiling: 'read-only' as const,
+      } },
     agentStartContext: authority, sessionAgentSpawnPolicyV1: { v: 1 as const } };
   const nested = WorkflowDefinitionV1Schema.parse({ version: 1, blocks: [
     { kind: 'workflow', id: 'nested', workflowRef: pluginSource.workflow, input: {} },

@@ -43,6 +43,15 @@ describe('describeWorkflowLastTestStop', () => {
 });
 
 describe('projectWorkflowRunStrip', () => {
+    it('says a Run completed with failures and marks it as an unsuccessful outcome', () => {
+        const strip = projectWorkflowRunStrip({ needsYouCount: 0, needsYouRunId: null, recent: [
+            { ...recent({ runId: 'mixed', state: 'succeeded' }), hasFailedSteps: true },
+            recent({ runId: 'clean', state: 'succeeded' }),
+        ] });
+        expect(strip.cells.slice(-2).map(cell => cell.kind)).toEqual(['ok', 'failed']);
+        expect(strip.accessibilityLabel).toBe('Last 2 runs: 1 completed, workflows.runState.completed_with_failures');
+    });
+
     it('counts a Run whose tests were not set up apart from the failed ones', () => {
         const strip = projectWorkflowRunStrip({ needsYouCount: 0, needsYouRunId: null, recent: [
             { ...recent({ runId: 'r2', state: 'failed', failureUnseen: true, attentionRequired: true }), errorCode: 'workflow_not_set_up' },

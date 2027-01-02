@@ -7,6 +7,7 @@ import { formatWorkflowProblemMessage } from '@/components/workflows/presentatio
 import { formatTriggerSummary } from '@/components/workflows/triggers/formatTriggerSummary';
 import { useWorkflowTriggerSets } from '@/components/workflows/triggers/useWorkflowTriggerSets';
 import { isTerminalWorkflowRunState } from '@/components/work/status/resolveWorkStatusTone';
+import { readWorkflowRunWorkStatusFacts } from '@/components/work/status/workflowWorkStatusFacts';
 import { Modal } from '@/modal';
 import { resolvePortableServerIdentityForRoutingId } from '@/sync/domains/server/resolvePortableServerIdentityForRoutingId';
 import { useActiveServerAccountScopeLifetime } from '@/sync/store/hooks';
@@ -32,6 +33,7 @@ export function WaysToHelpEntry({ sessionId, serverId }: Readonly<{ sessionId: s
     const sentryName = useWayPluginName(SENTRY_PLUGIN_ID);
     const [pending, setPending] = React.useState(false);
     const run = schedule ? attached?.find(row => row.automationId === schedule.set.automationId && row.triggerId === schedule.trigger.id)?.lastRun : null;
+    const runFacts = run ? readWorkflowRunWorkStatusFacts(run) : null;
     const openWhen = () => showWaysToHelpSheet({ sessionId, serverId, schedule: true });
     return <WaysToHelpRow onChoose={() => showWaysToHelpSheet({ sessionId, serverId })} repeating={schedule ? {
         summary: formatTriggerSummary(schedule.trigger),
@@ -39,7 +41,8 @@ export function WaysToHelpEntry({ sessionId, serverId }: Readonly<{ sessionId: s
         on: isWaysScheduleOn(schedule), pending,
         timeZone: schedule.trigger.schedule.kind === 'once' ? null : schedule.trigger.schedule.timezone,
         nextAt: isWaysScheduleOn(schedule) ? schedule.trigger.nextRunAt ?? null : null,
-        last: run ? { at: Date.parse(run.startedAt), title: run.state === 'skipped' ? t('waysToHelp.nothing') : run.state === 'succeeded' ? t('waysToHelp.foundOne')
+        last: run ? { at: Date.parse(run.startedAt), title: runFacts?.outcome === 'completed_with_failures' ? runFacts.word
+            : run.state === 'skipped' ? t('waysToHelp.nothing') : run.state === 'succeeded' ? t('waysToHelp.foundOne')
             : isTerminalWorkflowRunState(run.state) ? t('waysToHelp.failed') : t('waysToHelp.looking') } : null,
         // Turning it on again shows first what it may read.
         onToggle: (on) => {

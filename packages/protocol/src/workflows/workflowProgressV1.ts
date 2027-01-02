@@ -446,7 +446,7 @@ export function workflowRunPresentedFailureAt(summary: Pick<WorkflowRunSummaryV1
 /** Latest-started Run facts shared by Automation and selected-trigger summaries. */
 export const WorkflowRunLastStartedSummaryV1Schema = lazyZodSchema(() => z.strictObject({
   ...z.pick(WorkflowRunSummaryV1Schema, { id: true, state: true, workflowCustodyState: true,
-    attentionRequired: true, failureUnseen: true, invocationAttentionRequired: true, createdAt: true }).shape,
+    attentionRequired: true, failureUnseen: true, invocationAttentionRequired: true, hasFailedSteps: true, createdAt: true }).shape,
   startedAt: z.string().check(z.iso.datetime()),
 }));
 export type WorkflowRunLastStartedSummaryV1 = z.infer<typeof WorkflowRunLastStartedSummaryV1Schema>;

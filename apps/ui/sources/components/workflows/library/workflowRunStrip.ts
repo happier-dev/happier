@@ -73,11 +73,13 @@ export function projectWorkflowRunStrip(summary: SummaryInput): WorkflowRunStrip
     let completed = 0;
     let failed = 0;
     let notSetUp = 0;
+    const mixedCompletionWords: string[] = [];
     const runCells = recent.map((run) => {
-        if (run.state === 'succeeded') completed += 1;
+        const facts = readWorkflowRunWorkStatusFacts(run);
+        if (facts.outcome === 'completed_with_failures') mixedCompletionWords.push(facts.word);
+        else if (run.state === 'succeeded') completed += 1;
         // Acknowledgement clears emphasis; the accessible history still names the failed outcome.
         if (describeWorkflowRunState({ state: run.state, errorCode: run.errorCode }).variant === 'danger') failed += 1;
-        const facts = readWorkflowRunWorkStatusFacts(run);
         if (facts.outcome === 'not_set_up') notSetUp += 1;
         const status = resolveWorkStatusTone({ kind: 'workflow_run', facts });
         if (status.tone === 'danger') {
@@ -92,6 +94,7 @@ export function projectWorkflowRunStrip(summary: SummaryInput): WorkflowRunStrip
     const parts = [
         completed > 0 ? t('workflows.destination.strip.completed', { count: completed }) : null,
         failed > 0 ? t('workflows.destination.strip.failed', { count: failed }) : null,
+        ...mixedCompletionWords,
         notSetUp > 0 ? t('workflowSuites.counts.countNotSetUp', { count: notSetUp }) : null,
         summary.needsYouCount > 0 ? t('workflows.destination.strip.needsYou', { count: summary.needsYouCount }) : null,
     ].filter((part): part is string => part !== null);

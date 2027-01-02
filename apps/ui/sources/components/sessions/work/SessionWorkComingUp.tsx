@@ -177,7 +177,7 @@ export function projectComingUp(
     if (lastRun && status?.state === 'failed')
       failed.push({ row, failedRunId: lastRun.id, statusWord: status.word });
     else if (!row.off && !row.sourceGone && !row.subtitlePending && (!summary || !isSpentOnceSchedule(summary))) {
-      healthy.push({ row, failedRunId: null, statusWord: null });
+      healthy.push({ row, failedRunId: null, statusWord: status?.failedOutcome ? status.word : null });
     }
   }
   const shown = healthy.slice(0, COMING_UP_HEALTHY_ROWS);

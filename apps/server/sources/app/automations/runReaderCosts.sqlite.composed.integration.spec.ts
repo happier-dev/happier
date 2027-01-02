@@ -92,6 +92,11 @@ it('returns only Runs with a current frozen Team audience across lists and summa
                 evidence,
             }),
         } });
+        if (index === 0 || !visible) {
+            await db.workflowRunInvocation.create({ data: {
+                runId: run.id, sequence: 1n, memberOrdinal: 0n, lifecycle: 'failed', contentEnvelope: 'fixture',
+            } });
+        }
         rows.push({ sourceArtifactId: artifact.id, automationId: automation.id, triggerId, runId: run.id, visible });
     }
     await db.teamMembership.update({ where: { id: formerMember.id }, data: { status: 'suspended' } });
@@ -107,6 +112,16 @@ it('returns only Runs with a current frozen Team audience across lists and summa
     expect(triggers.triggerSummaries.map(row => [row.triggerId, row.lastRun?.id ?? null]))
         .toEqual(rows.map(row => [row.triggerId, row.visible ? row.runId : null]));
     const combined = await summarizeWorkflowRuns({ ...input, sourceArtifactIds, automationIds, recent: 2 });
+    expect(list.runs[1]).toHaveProperty('hasFailedSteps', true);
+    for (const [mixed, clean] of [
+        [triggers.triggerSummaries[0]?.lastRun, triggers.triggerSummaries[1]?.lastRun],
+        [combined.automationSummaries[0]?.lastRun, combined.automationSummaries[1]?.lastRun],
+        [combined.summaries[0]?.lastRun, combined.summaries[1]?.lastRun],
+        [combined.summaries[0]?.recent[0], combined.summaries[1]?.recent[0]],
+    ]) {
+        expect(mixed).toHaveProperty('hasFailedSteps', true);
+        expect(clean).not.toHaveProperty('hasFailedSteps');
+    }
     expect(combined.automationSummaries.map(row => [row.automationId, row.lastRun?.id ?? null]))
         .toEqual(rows.map(row => [row.automationId, row.visible ? row.runId : null]));
     expect(combined.summaries.map(row => [row.sourceArtifactId, row.lastRun?.runId ?? null, row.recent.map(run => run.runId)]))
