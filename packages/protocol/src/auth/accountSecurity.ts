@@ -1,4 +1,4 @@
-import { createAnswerReadSchema } from '../json/storedReadSchema.js';
+import { createAnswerReadSchema, exactAnswerPart } from '../json/storedReadSchema.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 
@@ -26,12 +26,12 @@ export const AccountIdentityConnectActionInputV1Schema = lazyZodSchema(() => z.s
   provider: z.literal('mtls'),
   intent: z.enum(['connect', 'replace']),
 }));
-export const AccountMtlsIdentityConnectChallengeV1Schema = lazyZodSchema(() => z.strictObject({
+export const AccountMtlsIdentityConnectChallengeV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   success: z.literal(true),
   pending: z.string().check(z.minLength(1)),
   intent: AccountIdentityConnectActionInputV1Schema.shape.intent,
   identity: z.strictObject({ displayName: z.nullable(z.string()) }),
-}));
+})));
 export const AccountIdentityConnectActionOutputV1Schema = lazyZodSchema(() => z.strictObject({
   connected: z.literal(true),
 }));
@@ -102,12 +102,12 @@ export const AccountSecurityGetRequestV1Schema = lazyZodSchema(() =>
 export const AccountHistoricalEncryptionKeyForgetInputV1Schema = lazyZodSchema(
   () => z.strictObject({}),
 );
-export const AccountHistoricalEncryptionKeyForgetResultV1Schema = lazyZodSchema(
+export const AccountHistoricalEncryptionKeyForgetResultV1Schema = createAnswerReadSchema(lazyZodSchema(
   () =>
     z.strictObject({
       status: z.enum(['forgotten', 'nothing_retained', 'cancelled']),
     }),
-);
+));
 export type AccountHistoricalEncryptionKeyForgetResultV1 = z.infer<
   typeof AccountHistoricalEncryptionKeyForgetResultV1Schema
 >;
@@ -134,7 +134,7 @@ export const AccountEncryptionAutomationTemplatesRecoverResultV1Schema =
 export type AccountEncryptionAutomationTemplatesRecoverResultV1 = z.infer<
   typeof AccountEncryptionAutomationTemplatesRecoverResultV1Schema
 >;
-export const AccountSecurityGetResponseV1Schema = lazyZodSchema(() =>
+export const AccountSecurityGetResponseV1Schema = createAnswerReadSchema(lazyZodSchema(() =>
   z.strictObject({
     v: z.literal(1),
     recoveryKeyRotation: z.optional(z.literal('available')),
@@ -146,12 +146,12 @@ export const AccountSecurityGetResponseV1Schema = lazyZodSchema(() =>
         status: z.literal('enrolled'),
         revision: CredentialRevisionV1Schema,
         // Present for Plain Accounts, whose current password is proven with the derived key.
-        kdf: z.optional(PasswordEnvelopeKdfV1Schema),
+        kdf: z.optional(exactAnswerPart(PasswordEnvelopeKdfV1Schema)),
       }),
       z.strictObject({ status: z.literal('not_enrolled'), revision: z.null() }),
     ]),
   }),
-);
+));
 export type AccountSecurityGetResponseV1 = z.infer<
   typeof AccountSecurityGetResponseV1Schema
 >;
@@ -248,12 +248,12 @@ export const PlainPasswordResetSubmitRequestV1Schema = lazyZodSchema(() =>
   }),
 );
 
-export const PlainPasswordResetSubmitResponseV1Schema = lazyZodSchema(() =>
+export const PlainPasswordResetSubmitResponseV1Schema = createAnswerReadSchema(lazyZodSchema(() =>
   z.strictObject({
     v: z.literal(1),
     status: z.literal('password_reset'),
   }),
-);
+));
 
 export const PasswordMutationPreparationRequestV1Schema = lazyZodSchema(() =>
   z.union([
@@ -299,19 +299,19 @@ export const PasswordMutationPreparationResponseV1Schema = lazyZodSchema(() =>
   ]),
 );
 
-export const AccountPasswordMutationResponseV1Schema = lazyZodSchema(() =>
+export const AccountPasswordMutationResponseV1Schema = createAnswerReadSchema(lazyZodSchema(() =>
   z.strictObject({
     v: z.literal(1),
     status: z.enum(['enrolled', 'updated', 'removed']),
   }),
-);
+));
 
-export const AccountEmailChangeRequestResponseV1Schema = lazyZodSchema(() =>
+export const AccountEmailChangeRequestResponseV1Schema = createAnswerReadSchema(lazyZodSchema(() =>
   z.strictObject({
     v: z.literal(1),
     status: z.literal('verification_sent'),
   }),
-);
+));
 
 export const AccountSecurityServerErrorV1Schema = lazyZodSchema(() =>
   z.strictObject({
@@ -344,7 +344,7 @@ export const AccountSecurityServerErrorV1Schema = lazyZodSchema(() =>
  * Account Security handler runs; keeping it here prevents route-local loose
  * objects while preserving that provider recovery hint.
  */
-export const AccountSecurityRouteErrorV1Schema = lazyZodSchema(() =>
+export const AccountSecurityRouteErrorV1Schema = createAnswerReadSchema(lazyZodSchema(() =>
   z.union([
     AccountSecurityServerErrorV1Schema,
     z.strictObject({
@@ -355,7 +355,7 @@ export const AccountSecurityRouteErrorV1Schema = lazyZodSchema(() =>
       provider: z.string().check(z.minLength(1)),
     }),
   ]),
-);
+));
 
 export type AccountPasswordEnrollRequestV1 = z.infer<
   typeof AccountPasswordEnrollRequestV1Schema

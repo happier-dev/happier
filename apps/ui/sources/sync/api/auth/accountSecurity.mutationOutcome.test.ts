@@ -69,6 +69,29 @@ describe('Account Security mutation transport settlement', () => {
         await expect(submitAccountPasswordChange(request, input)).rejects.toMatchObject({ code: 'outcome_unknown' });
     });
 
+    it('allows added Account Security answer fields and refuses added password KDF parameters', async () => {
+        const projection = {
+            v: 1,
+            encryptionMode: 'plain',
+            nativeEmail: 'person@example.test',
+            password: { status: 'enrolled', revision: 4, kdf: input.newPasswordKey.kdf },
+        };
+        const additive: ServerFetch = async () => Response.json({
+            ...projection,
+            futureProjectionField: true,
+            password: { ...projection.password, futureStatusField: true },
+        });
+        await expect(fetchAccountSecurity(additive)).resolves.toEqual(projection);
+
+        const unknownKdf: ServerFetch = async () => Response.json({
+            ...projection,
+            password: { ...projection.password, kdf: { ...projection.password.kdf, futureParameter: 1 } },
+        });
+        await expect(fetchAccountSecurity(unknownKdf)).rejects.toMatchObject({
+            issues: [expect.objectContaining({ code: 'unrecognized_keys', path: ['password', 'kdf'], keys: ['futureParameter'] })],
+        });
+    });
+
     it('does not treat a failed projection read as a mutation', async () => {
         const failure = new HappyError('unavailable', true, { kind: 'server', status: 503 });
         const request: ServerFetch = async (_path, _init, options) => {

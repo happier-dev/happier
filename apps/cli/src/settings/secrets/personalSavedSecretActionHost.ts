@@ -3,7 +3,7 @@ import { createPersonalSavedSecretActionExecuteV1, createSavedSecretVaultLinkDra
 import { personalSavedSecretResourceMutationActionIdV1 } from '@happier-dev/protocol/account/settings/personalSavedSecretActionIdsV1';
 import { formatSharedSavedSecretRefV1, projectSavedSecretUsedByV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { prepareSavedSecretResourceUpdateContentV1, sealSavedSecretResourceStoredContentV1, type SavedSecretExternalSourceV1, type SavedSecretStorageRefusalV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
-import { SharedSavedSecretMutationOutputV1Schema, SharedSavedSecretDeleteOutputV1Schema, SharedSavedSecretUpdateInputV1Schema, SharedSavedSecretPromoteOutputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
+import { SharedSavedSecretMutationOutputV1Schema, SharedSavedSecretDeleteOutputV1Schema, SharedSavedSecretUpdateInputV1Schema, SharedSavedSecretPromoteOutputV1AnswerSchema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import { listAccountSettingsSavedSecretReferences } from '@happier-dev/protocol/account/settings/savedSecretMutationOwner';
 import { PluginSecretSourceStoreResultV1Schema, type PluginSecretSourceListResultV1, type PluginSecretSourceStoreResultV1 } from '@happier-dev/protocol/plugins/contributions/public-types';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
@@ -422,7 +422,7 @@ export function createCliPersonalSavedSecretActionExecute(params: CliOwnedSavedS
                 const resources = await Promise.all(drafts.map(draft => prepareSavedSecretResourceCreateForOperation({ credentials: params.credentials, accountId,
                     accountMode: storage.mode, displayName: draft.name, kind: draft.kind, source: draft.source, signal: context.signal })));
                 const [first, ...additionalSavedSecretResources] = resources;
-                SharedSavedSecretPromoteOutputV1Schema.parse(await mutate({ ...first,
+                SharedSavedSecretPromoteOutputV1AnswerSchema.parse(await mutate({ ...first,
                     additionalSavedSecretResources, nextSettings: null, profileMutations: [],
                     referenceCensus: { scope: 'catalogs', accountMode: storage.mode, catalogs: {} } }));
                 return { secrets: resources.map(resource => ({ secretId: resource.resourceId, secretRef: formatSharedSavedSecretRefV1(resource.resourceId) })) };

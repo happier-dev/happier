@@ -5,6 +5,7 @@ import { DEFAULT_LIVE_ACTIVITY_REMOTE_UPDATE_CAPABILITY_DIAGNOSTICS } from '../.
 import { FeaturesResponseSchema } from '../featuresResponseSchema.js';
 import { DEFAULT_AUTH_CAPABILITIES } from './authCapabilities.js';
 import { CapabilitiesSchema } from './capabilitiesSchema.js';
+import { GuestCliIdentityV1Schema } from './guestCliIdentityV1.js';
 
 describe('CapabilitiesSchema (server capabilities)', () => {
 
@@ -133,12 +134,17 @@ describe('CapabilitiesSchema (server capabilities)', () => {
     expect(CapabilitiesSchema.parse({ guestCli })).toHaveProperty('guestCli', guestCli);
     for (const invalid of [
       { ...guestCli, source: 'public-release' },
-      { ...guestCli, zzNewField: true },
-      { ...guestCli, payloads: [{ ...payload, zzNewField: true }] },
       { ...guestCli, payloads: [{ ...payload, sha256: 'A'.repeat(64) }] },
       { ...guestCli, payloads: [{ ...payload, target: { os: 'windows', arch: 'x64' } }] },
       { ...guestCli, payloads: [{ ...payload, url: 'file:///tmp/cli.tar.gz' }] },
     ]) expect(CapabilitiesSchema.parse({ guestCli: invalid }).guestCli).toBeUndefined();
+    // A newer Home may say more about itself and its archive. The pins stay, the added fields go.
+    expect(CapabilitiesSchema.parse({
+      guestCli: { ...guestCli, zzNewField: true, payloads: [{ ...payload, zzNewField: true }] },
+    }).guestCli).toEqual(guestCli);
+    // What an admission keeps stays exact.
+    expect(GuestCliIdentityV1Schema.safeParse({ ...guestCli, zzNewField: true }).success).toBe(false);
+    expect(GuestCliIdentityV1Schema.safeParse({ ...guestCli, payloads: [{ ...payload, zzNewField: true }] }).success).toBe(false);
   });
   it('reads a newer Home whose lists name something this release does not know, and keeps what it knows', () => {
     const parsed = CapabilitiesSchema.parse({

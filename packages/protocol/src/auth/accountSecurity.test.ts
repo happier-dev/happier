@@ -124,7 +124,7 @@ describe('Account Security request schemas', () => {
     expect(PasswordMutationPreparationRequestV1Schema.safeParse({ ...base, mode: 'e2ee' }).success).toBe(false);
   });
 
-  it('keeps domain recovery errors strict and typed for Action transports', () => {
+  it('keeps server recovery errors exact and reads typed route refusals', () => {
     expect(AccountSecurityServerErrorV1Schema.parse({ error: 'conflict' })).toEqual({ error: 'conflict' });
     expect(AccountSecurityServerErrorV1Schema.safeParse({ error: 'email_delivery_unavailable' }).success).toBe(true);
     expect(AccountSecurityServerErrorV1Schema.safeParse({ error: 'password_hash_overloaded' }).success).toBe(true);
@@ -137,11 +137,11 @@ describe('Account Security request schemas', () => {
       error: 'provider-required',
       provider: 'github',
     });
-    expect(AccountSecurityRouteErrorV1Schema.safeParse({
+    expect(AccountSecurityRouteErrorV1Schema.parse({
       error: 'provider-required',
       provider: 'github',
-      detail: 'secret',
-    }).success).toBe(false);
+      detail: 'fixture',
+    })).toEqual({ error: 'provider-required', provider: 'github' });
   });
 
   it('assembles one canonical E2EE mutation proof and rejects a substituted envelope', async () => {

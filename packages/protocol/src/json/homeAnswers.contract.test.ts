@@ -112,8 +112,64 @@ it('reads the same Home answer when a newer Home adds fields', async () => {
     ];
     console.info(`Home answer discovery: ${answers.length} schemas in ${discoveryMs} ms`);
     // Observe registrations during imports and lazy resolution. Every call uses the real policy.
+    for (const [name, entry] of Object.entries(exactAnswers)) {
+        // CX112 owns the Team credential page and its exact parts.
+        if (name === 'TeamCredentialResourcePageV1Schema') continue;
+        expect.soft(entry.letter ?? '', name).toMatch(/^[ABCDE]$/);
+        expect.soft(entry.reason.trim(), name).not.toBe('');
+    }
     const registrations = vi.spyOn(policy, 'exactAnswerPart');
     try {
+        const { AccountEncryptionModeResponseSchema, AccountScopedResealCompletionResponseSchema } = await import('../account/encryptionMode.js');
+        const { ExternalOAuthParamsResponseSchema } = await import('../auth/externalOAuth.js');
+        const { AccountRefreshCredentialResponseV1Schema, AccountRefreshCredentialErrorV1Schema } = await import('../auth/refreshCredential.js');
+        const { ConnectedAccountAttemptResponseSchema } = await import('../connect/connectedAccountDaemonRpcV1.js');
+        const { CapabilitiesSchema } = await import('../features/payload/capabilities/capabilitiesSchema.js');
+        const { GuestCliIdentityV1Schema } = await import('../features/payload/capabilities/guestCliIdentityV1.js');
+        const { QualifiedConnectedAccountRefreshLeaseResponseV4AnswerSchema } = await import('../connect/qualifiedConnectedAccountsV4.js');
+        const { RequesterSignInRenewalsResponseV1Schema } = await import('../deployments/machineSessionSecretGrantV1.js');
+        const { UserRecipientEnvelopeResponseSchema } = await import('../social/friends.js');
+        const user = {
+            id: 'target', firstName: 'Target', lastName: null, avatar: null, username: 'target',
+            bio: null, status: 'none', publicKey: null, recipientEnvelopeReadiness: { status: 'available' },
+        };
+        const readUser = (readiness: unknown) =>
+            UserRecipientEnvelopeResponseSchema.safeParse({ user: { ...user, recipientEnvelopeReadiness: readiness } });
+        expect.soft(readUser(addField(user.recipientEnvelopeReadiness, []))).toEqual(readUser(user.recipientEnvelopeReadiness));
+        expect.soft(readUser({ status: 'future-status' }).success).toBe(false);
+        const completion = { accountScopedResealComplete: true };
+        expect.soft(AccountScopedResealCompletionResponseSchema.safeParse(addField(completion, []))).toEqual({ success: true, data: completion });
+        expect.soft(AccountScopedResealCompletionResponseSchema.safeParse({ accountScopedResealComplete: 'future-status' }).success).toBe(false);
+        const renewals = { sessions: [{ sessionId: 'session', restoredAt: 123 }] };
+        expect.soft(RequesterSignInRenewalsResponseV1Schema.safeParse(addField(renewals, ['sessions', 0]))).toEqual({ success: true, data: renewals });
+        expect.soft(RequesterSignInRenewalsResponseV1Schema.safeParse({ sessions: [{ sessionId: 'session' }] }).success).toBe(false);
+        const attempt = { status: 'awaitingOAuth', attemptId: 'attempt', callbackUrl: 'https://auth.example.invalid/' };
+        expect.soft(ConnectedAccountAttemptResponseSchema.safeParse({
+            ...attempt, newCallbackData: 'fixture', newSecretData: 'fixture',
+        })).toEqual({ success: true, data: attempt });
+        expect.soft(ConnectedAccountAttemptResponseSchema.safeParse({ ...attempt, status: 'future-status' }).success).toBe(false);
+        const guest = { source: 'public-release', line: '0.3', channel: 'stable' };
+        expect.soft(CapabilitiesSchema.parse({ guestCli: addField(guest, []) }).guestCli).toEqual(guest);
+        expect.soft(CapabilitiesSchema.parse({ guestCli: { ...guest, source: 'future-source' } }).guestCli).toBeUndefined();
+        expect.soft(GuestCliIdentityV1Schema.safeParse(addField(guest, [])).success).toBe(false);
+        const lease = { acquired: false, leaseUntil: 123, ownerId: 'owner', credentialRevision: 'csr_fixture-revision-value' };
+        expect.soft(QualifiedConnectedAccountRefreshLeaseResponseV4AnswerSchema.safeParse(addField(lease, []))).toEqual({ success: true, data: lease });
+        const mode = { mode: 'e2ee', updatedAt: 123 };
+        expect.soft(AccountEncryptionModeResponseSchema.safeParse(addField(mode, []))).toEqual({ success: true, data: mode });
+        for (const invalid of [{ updatedAt: 123 }, { ...mode, mode: 'future-mode' }]) {
+            expect.soft(AccountEncryptionModeResponseSchema.safeParse(addField(invalid, [])).success).toBe(false);
+        }
+        const teamOauth = { url: 'https://auth.example.invalid/', purpose: 'team_admission', teamId: 'team', admissionReference: 'ref' };
+        expect.soft(ExternalOAuthParamsResponseSchema.safeParse(addField(teamOauth, []))).toEqual({ success: true, data: teamOauth });
+        for (const invalid of [
+            { url: teamOauth.url, purpose: teamOauth.purpose },
+            { ...teamOauth, purpose: 'future-purpose' },
+        ]) {
+            expect.soft(ExternalOAuthParamsResponseSchema.safeParse(addField(invalid, [])).success).toBe(false);
+        }
+        const refresh = { token: 'access-token-fixture', refreshCredential: 'refresh-credential-fixture' };
+        expect.soft(AccountRefreshCredentialResponseV1Schema.safeParse(addField(refresh, []))).toEqual({ success: true, data: refresh });
+        expect.soft(AccountRefreshCredentialErrorV1Schema.safeParse(addField({ error: 'invalid_refresh_credential' }, [])).success).toBe(false);
         for (const reader of requiredReaders) expect.soft(discovered).toContainEqual(reader);
         expect.soft(discovered).not.toContainEqual([
             'ManagedIdentityProviderCreateInputV1Schema',

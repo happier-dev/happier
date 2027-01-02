@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '../json/storedReadSchema.js';
 import type { ActionExecutorContext } from '../actions/executor/types.js';
 import { ArtifactBlobReferenceV1Schema } from './artifactBinaryV1.js';
 import { decodeBase64, encodeBase64 } from '../crypto/base64.js';
@@ -10,10 +11,10 @@ import { hmac } from '@noble/hashes/hmac.js';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { z } from '../zodRuntimePolicy.js';
 
-export const ScheduledMediaWorkerRecipientSchema = z.strictObject({
+export const ScheduledMediaWorkerRecipientSchema = createAnswerReadSchema(z.strictObject({
   workerIdentity: z.literal('growth_worker'), recipientKeyId: z.string().check(z.regex(/^[a-f0-9]{64}$/)),
   publicKey: z.string().check(z.minLength(1)),
-});
+}));
 
 export const ScheduledArtifactKeyHandoffSchema = AutomationCloudGrowthMediaKeyHandoffSchema;
 export const ScheduledArtifactMediaHandoffSchema = AutomationCloudGrowthMediaHandoffSchema;

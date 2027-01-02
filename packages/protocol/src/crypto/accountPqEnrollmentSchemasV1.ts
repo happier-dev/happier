@@ -1,3 +1,4 @@
+import { createAnswerReadSchema, exactAnswerPart } from '../json/storedReadSchema.js';
 import { SERVER_IDENTITY_ID_PATTERN } from '../features/payload/capabilities/serverIdentityCapabilities.js';
 import { AccountPqCurrentBindingProofSchema } from './accountPqCurrentBindingSchema.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
@@ -80,17 +81,17 @@ export const AccountPqEnrollmentConflictResponseSchema = lazyZodSchema(() => z.s
   error: z.literal(ACCOUNT_PQ_ENROLLMENT_CONFLICT),
 }));
 
-export const AccountPqEnrollmentMutationResponseV1Schema = lazyZodSchema(() => z.discriminatedUnion('status', [
+export const AccountPqEnrollmentMutationResponseV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.discriminatedUnion('status', [
   z.strictObject({
     status: z.literal('ready'),
     ...AccountPqEnrollmentFactsV1Schema.shape,
     // A Plain Account that already proves itself with this signing key; its conversion to E2EE keeps the key.
     mlDsa65Pk: z.optional(AccountPqEnrollmentKeyFieldsV1Schema.shape.mlDsa65Pk),
   }),
-  z.strictObject({ status: z.literal('enrolled'), enrollment: AccountPqCurrentBindingProofSchema }),
+  z.strictObject({ status: z.literal('enrolled'), enrollment: exactAnswerPart(AccountPqCurrentBindingProofSchema) }),
   z.strictObject({
     status: z.literal('signing_key_enrolled'),
     mlDsa65Pk: AccountPqEnrollmentKeyFieldsV1Schema.shape.mlDsa65Pk,
   }),
-]));
+])));
 export type AccountPqEnrollmentMutationResponseV1 = z.infer<typeof AccountPqEnrollmentMutationResponseV1Schema>;

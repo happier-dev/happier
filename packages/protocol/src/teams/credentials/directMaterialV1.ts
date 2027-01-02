@@ -351,7 +351,7 @@ const TeamCredentialDirectMaterialExpectedV1Schema = lazyZodSchema(() => z.stric
   sourceVersion: SourceVersionSchema,
 }));
 
-export const TeamCredentialDirectMaterialMineResponseV1Schema = lazyZodSchema(() => z.discriminatedUnion('status', [
+export const TeamCredentialDirectMaterialMineResponseV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.discriminatedUnion('status', [
   z.strictObject({
     status: z.literal('ready'),
     recipientMode: z.enum(['plain', 'e2ee']),
@@ -366,7 +366,7 @@ export const TeamCredentialDirectMaterialMineResponseV1Schema = lazyZodSchema(()
     status: z.literal('unavailable'),
     reason: DirectMaterialUnavailableReasonSchema,
   }),
-]));
+])));
 export type TeamCredentialDirectMaterialMineResponseV1 = z.infer<
   typeof TeamCredentialDirectMaterialMineResponseV1Schema
 >;

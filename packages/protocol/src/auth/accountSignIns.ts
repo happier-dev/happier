@@ -15,9 +15,9 @@ export const OTHER_COMPUTER_SIGN_IN_METHOD_V1 = 'other_computer';
 export const AccountSignInForOtherComputerInputSchema = lazyZodSchema(() => z.strictObject({
   machineId: z.string().check(z.trim(), z.minLength(1), z.maxLength(512)),
 }));
-export const AccountSignInForOtherComputerOutputSchema = lazyZodSchema(() => z.strictObject({
+export const AccountSignInForOtherComputerOutputSchema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   token: z.string().check(z.minLength(1)),
-}));
+})));
 
 export const RevokeLegacyAccountSignInsInputSchema = lazyZodSchema(() => z.strictObject({}));
 export const AccountSignInsListInputSchema = lazyZodSchema(() => z.strictObject({
@@ -48,9 +48,9 @@ export const AccountSignInsListOutputAnswerSchema: typeof AccountSignInsListOutp
 
 export type LegacySignInsStatus = z.infer<typeof AccountSignInsListOutputSchema>['legacySignIns'];
 
-export const AccountSignInsRevokeOutputSchema = lazyZodSchema(() => z.strictObject({
+export const AccountSignInsRevokeOutputSchema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   status: z.literal('signed_out'),
-}));
+})));
 
 export const RecordedAccountSignInRequiredSchema = lazyZodSchema(() => z.strictObject({
   error: z.literal('recorded_sign_in_required'),

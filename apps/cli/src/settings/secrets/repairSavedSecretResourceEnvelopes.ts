@@ -4,7 +4,7 @@ import axios from '@/api/client/credentialAxios';
 import { bindHomeDomainHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
 import { SavedSecretResourceEnvelopeCensusRequestV1Schema, SavedSecretResourceEnvelopeCensusResponseV1Schema,
     type SavedSecretResourceEnvelopeCensusRecipientV1 } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
-import { SavedSecretResourceEnvelopeRepairInputV1Schema, SavedSecretResourceEnvelopeRepairOutputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
+import { SavedSecretResourceEnvelopeRepairInputV1Schema, SavedSecretResourceEnvelopeRepairOutputV1AnswerSchema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import { openSavedSecretResourceStoredContentV1, sealSavedSecretResourceRecipientEnvelopesV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 
@@ -104,7 +104,7 @@ async function repairSavedSecretResourceEnvelopes(
         const response = await axios.post(`${base}/v1/account/saved-secrets/resources/envelopes/repair`, repair,
             { headers, signal: input.signal, validateStatus: () => true });
         if (response.status !== 200) return PENDING;
-        const receipt = SavedSecretResourceEnvelopeRepairOutputV1Schema.parse(response.data);
+        const receipt = SavedSecretResourceEnvelopeRepairOutputV1AnswerSchema.parse(response.data);
         if (ownerOnly && (receipt.resourceId !== input.resourceId || receipt.revision !== input.expectedRevision)) return PENDING;
         return waiting ? PENDING : {};
     } finally { resourceDataKey.fill(0); }

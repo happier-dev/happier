@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '../../json/storedReadSchema.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 
@@ -88,7 +89,7 @@ export const SessionPublicLinkSettingsV1Schema = lazyZodSchema(() => z.strictObj
 }));
 export type SessionPublicLinkSettingsV1 = z.infer<typeof SessionPublicLinkSettingsV1Schema>;
 export const SessionPublicLinkGetActionResultV1Schema = lazyZodSchema(() => z.nullable(SessionPublicLinkSettingsV1Schema));
-export const SessionPublicLinkCreateActionResultV1Schema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(SessionPublicLinkSettingsV1Schema, { url: z.optional(z.string().check(z.url())), updated: z.optional(z.literal(true)) })));
+export const SessionPublicLinkCreateActionResultV1Schema = createAnswerReadSchema(lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(SessionPublicLinkSettingsV1Schema, { url: z.optional(z.string().check(z.url())), updated: z.optional(z.literal(true)) }))));
 export const SessionPublicLinkRemoveActionResultV1Schema = lazyZodSchema(() => z.strictObject({ changed: z.boolean() }));
 
 /** The released owner route is additive; project only explicitly public settings. */

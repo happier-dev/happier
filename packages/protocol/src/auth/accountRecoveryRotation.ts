@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '../json/storedReadSchema.js';
 import { sha256 } from '@noble/hashes/sha2.js';
 
 import { lazyZodSchema } from '../lazyZodSchema.js';
@@ -84,8 +85,8 @@ export const accountRecoveryRotationErrorResponsesV1 = {
     })),
     503: lazyZodSchema(() => z.strictObject({ error: z.literal('challenge_unavailable') })),
 };
-export const AccountRecoveryRotationErrorResponseV1Schema = lazyZodSchema(() =>
-    z.union(Object.values(accountRecoveryRotationErrorResponsesV1)));
+export const AccountRecoveryRotationErrorResponseV1Schema = createAnswerReadSchema(lazyZodSchema(() =>
+    z.union(Object.values(accountRecoveryRotationErrorResponsesV1))));
 export type AccountRecoveryRotationErrorCodeV1 = z.infer<typeof AccountRecoveryRotationErrorResponseV1Schema>['error'];
 
 export function computeAccountRecoveryHistoryDigestV1(capsule: Uint8Array): string {

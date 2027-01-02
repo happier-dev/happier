@@ -1,4 +1,4 @@
-import { exactAnswerPart } from '../json/storedReadSchema.js';
+import { createAnswerReadSchema, exactAnswerPart } from '../json/storedReadSchema.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
@@ -21,10 +21,10 @@ export const RotatedAccountContentCredentialV1Schema = lazyZodSchema(() => z.str
   recoveryLocator: z.string().check(z.refine((value) => readCanonicalPaddedBase64DecodedLength(value) === 32)),
 }));
 
-export const AccountEncryptionModeResponseSchema = lazyZodSchema(() => z.strictObject({
+export const AccountEncryptionModeResponseSchema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   mode: AccountEncryptionModeSchema,
   updatedAt: z.number().check(z.int(), z.minimum(0)),
-}));
+})));
 
 export type AccountEncryptionModeResponse = z.infer<typeof AccountEncryptionModeResponseSchema>;
 
@@ -37,10 +37,10 @@ export type AccountRecipientEnvelopeUnavailableReason = z.infer<
   typeof AccountRecipientEnvelopeUnavailableReasonSchema
 >;
 
-export const AccountRecipientKeyUnavailableResponseSchema = lazyZodSchema(() => z.strictObject({
+export const AccountRecipientKeyUnavailableResponseSchema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   error: z.literal('recipient_key_unavailable'),
   reason: AccountRecipientEnvelopeUnavailableReasonSchema,
-}));
+})));
 
 // A public projection of the server's Account readiness decision, without binding material.
 export const AccountRecipientEnvelopeReadinessSchema = lazyZodSchema(() => z.discriminatedUnion('status', [
@@ -104,14 +104,14 @@ export const AccountScopedResealCompletionRequestSchema = lazyZodSchema(() => z.
 
 export type AccountScopedResealCompletionRequest = z.infer<typeof AccountScopedResealCompletionRequestSchema>;
 
-export const AccountScopedResealCompletionResponseSchema = lazyZodSchema(() => z.strictObject({
+export const AccountScopedResealCompletionResponseSchema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   accountScopedResealComplete: z.literal(true),
-}));
+})));
 
-export const AccountScopedWritePolicyChangedResponseSchema = lazyZodSchema(() => z.strictObject({
+export const AccountScopedWritePolicyChangedResponseSchema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   error: z.literal('account_scoped_write_policy_changed'),
   currentness: AccountEncryptionCurrentnessResponseSchema,
-}));
+})));
 
 export const AccountEncryptionCurrentnessErrorResponseSchema = lazyZodSchema(() => z.strictObject({
   error: z.literal('migration-required'),

@@ -1,5 +1,5 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
-import { answerReader } from '../json/storedReadSchema.js';
+import { createAnswerReadSchema, answerReader } from '../json/storedReadSchema.js';
 import type { JsonValue } from '../json/strictJsonValue.js';
 import { z } from '../zodRuntimePolicy.js';
 
@@ -333,7 +333,7 @@ export type ConnectedAccountConfigurationTarget =
   >;
 
 export const ConnectedAccountAttemptResponseSchema =
-  lazyZodSchema(() => z.discriminatedUnion('status', [
+  createAnswerReadSchema(lazyZodSchema(() => z.discriminatedUnion('status', [
     z.strictObject({
       status: z.literal('starting'),
       attemptId: BoundedIdentitySchema,
@@ -430,7 +430,7 @@ export const ConnectedAccountAttemptResponseSchema =
         message: 'retryNotBeforeMs requires rate-limit failure evidence',
       });
     }
-  })));
+  }))));
 export type ConnectedAccountAttemptResponse =
   ReadonlyArrayProperties<
     z.infer<typeof ConnectedAccountAttemptResponseSchema>

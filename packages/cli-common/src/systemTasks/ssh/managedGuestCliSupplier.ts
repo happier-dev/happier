@@ -1,5 +1,5 @@
 import { HomeConnectionDescriptorV1Schema } from '@happier-dev/protocol/auth/accountDirectory';
-import { GuestCliIdentityV1Schema, type GuestCliIdentityV1, type GuestCliPayloadV1 } from '@happier-dev/protocol/features';
+import { GuestCliIdentityV1AnswerSchema, type GuestCliIdentityV1, type GuestCliPayloadV1 } from '@happier-dev/protocol/features';
 import type { ManagedGuestCliBuildInputV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetPreparationBuildInputV1';
 import { ManagedGuestCliBuildTargetV1Schema, projectMachineProvisionerGuestCommandFailure, type ManagedGuestCliBuildTargetV1 } from '@happier-dev/protocol/machines/managed/providerFactsV1';
 import { homeGuestCliVersionIdV1 } from '@happier-dev/protocol/machines/managed/homeGuestCliV1';
@@ -96,7 +96,7 @@ async function readManagedGuestCliHome(input: ManagedGuestCliHomeTransport & Rea
   if (!response.ok) throw new SystemTaskExecutionError('guest_cli_identity_unavailable', `The Home guest CLI identity could not be read (HTTP ${response.status}).`);
   const body: unknown = await response.json();
   const capabilities = body && typeof body === 'object' && 'capabilities' in body ? body.capabilities : undefined;
-  const parsed = GuestCliIdentityV1Schema.safeParse(capabilities && typeof capabilities === 'object' && 'guestCli' in capabilities ? capabilities.guestCli : undefined);
+  const parsed = GuestCliIdentityV1AnswerSchema.safeParse(capabilities && typeof capabilities === 'object' && 'guestCli' in capabilities ? capabilities.guestCli : undefined);
   if (!parsed.success) throw new SystemTaskExecutionError('guest_cli_identity_unavailable', 'This Home does not advertise a valid guest CLI source, release line and channel.');
   return { identity: parsed.data,
     descriptor: body && typeof body === 'object' && 'homeConnectionDescriptor' in body ? body.homeConnectionDescriptor : undefined };

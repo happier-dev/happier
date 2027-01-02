@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '../../../json/storedReadSchema.js';
 import { lazyZodSchema } from '../../../lazyZodSchema.js';
 import { z } from '../../../zodRuntimePolicy.js';
 import { ManagedGuestCliBuildTargetV1Schema } from '../../../machines/managed/guestCliBuildTargetV1.js';
@@ -24,5 +25,13 @@ export const GuestCliIdentityV1Schema = lazyZodSchema(() => z.strictObject({
   payloads: z.optional(z.array(GuestCliPayloadV1Schema)),
 }).check(z.refine(value => value.source === 'home-payload' || value.payloads === undefined,
   { message: 'Only source Homes export CLI payloads.' })));
+
+/**
+ * An advertised capability can add fields; the retained admission pin stays exact.
+ * A field that restricts a payload may not simply be added: older versions leave it out and install anyway.
+ * Raise the stored-content version for it, or stop listing that payload.
+ */
+export const GuestCliIdentityV1AnswerSchema: typeof GuestCliIdentityV1Schema =
+  createAnswerReadSchema(GuestCliIdentityV1Schema);
 
 export type GuestCliIdentityV1 = z.infer<typeof GuestCliIdentityV1Schema>;

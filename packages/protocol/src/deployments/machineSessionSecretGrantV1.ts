@@ -1,4 +1,4 @@
-import { createAnswerReadSchema } from '../json/storedReadSchema.js';
+import { exactAnswerPart, createAnswerReadSchema } from '../json/storedReadSchema.js';
 import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
 import { QualifiedConnectedAccountRefSchema, sameQualifiedConnectedAccountRef } from '../connect/qualifiedConnectedAccountPersistence.js';
 import { z } from '../zodRuntimePolicy.js';
@@ -230,9 +230,9 @@ const sessionTarget = { sessionId: id, machineId: id, installationId: id };
 
 export const REQUESTER_SIGN_IN_RENEWAL_CHANGE_PREFIX_V1 = 'requester-sign-in-renewal:';
 export const REQUESTER_SIGN_IN_RENEWALS_PATH_V1 = '/v1/sessions/machine-secret-grants/requester-sign-in-renewals';
-export const RequesterSignInRenewalsResponseV1Schema = lazyZodSchema(() => z.strictObject({
+export const RequesterSignInRenewalsResponseV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
     sessions: z.array(z.strictObject({ sessionId: id, restoredAt: z.number().check(z.int(), z.nonnegative()) })),
-}));
+})));
 /** Body digested into the installation proof for the Machine's read. */
 export const SessionSecretGrantMachineBodyV1Schema = z.strictObject({ operation: z.literal('read'), ...sessionTarget });
 export type SessionSecretGrantMachineBodyV1 = z.infer<typeof SessionSecretGrantMachineBodyV1Schema>;
@@ -269,12 +269,12 @@ const teamCredentialGrantRefusal = z.union([SessionTeamCredentialBindingRejectio
 export const SessionSecretGrantWithheldV1Schema = lazyZodSchema(() => z.strictObject({ subject: MachineSessionSecretGrantSubjectV1Schema,
     reason: teamCredentialGrantRefusal }));
 export type SessionSecretGrantWithheldV1 = z.infer<typeof SessionSecretGrantWithheldV1Schema>;
-export const SessionSecretGrantResultV1Schema = lazyZodSchema(() => z.union([
-    z.strictObject({ ok: z.literal(true), grants: z.array(MachineSessionSecretGrantV1Schema),
+export const SessionSecretGrantResultV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.union([
+    z.strictObject({ ok: z.literal(true), grants: z.array(exactAnswerPart(MachineSessionSecretGrantV1Schema)),
         withheld: z.optional(z.array(SessionSecretGrantWithheldV1Schema)),
         metadataWrite: z.optional(z.union([SessionMetadataTuplePatchSuccessV1Schema, SessionMetadataVersionConflictV1Schema])) }),
     z.strictObject({ ok: z.literal(false), error: SessionSecretGrantErrorV1Schema, reason: z.optional(teamCredentialGrantRefusal) }),
-]));
+])));
 export type SessionSecretGrantResultV1 = z.infer<typeof SessionSecretGrantResultV1Schema>;
 
 const sessionGrantInstallationSchema = lazyZodSchema(() => z.strictObject({

@@ -1,4 +1,4 @@
-import { createAnswerReadSchema } from '../../../json/storedReadSchema.js';
+import { exactAnswerPart, createAnswerReadSchema } from '../../../json/storedReadSchema.js';
 import { lazyZodSchema } from '../../../lazyZodSchema.js';
 import { z } from '../../../zodRuntimePolicy.js';
 
@@ -324,10 +324,10 @@ export type DaemonLocalServicePublicPreviewCreateRequestV1 = z.infer<
 >;
 
 /** Home's private, finite authorization for the ordinary public-share effect. */
-export const LocalServiceTemporaryPreviewAdmissionV1Schema = lazyZodSchema(() => z.strictObject({
-    binding: LocalServicePreviewDirectBindingV1Schema,
+export const LocalServiceTemporaryPreviewAdmissionV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
+    binding: exactAnswerPart(LocalServicePreviewDirectBindingV1Schema),
     ttlMs: z.number().check(z.int(), z.positive()),
-}));
+})));
 
 /**
  * The daemon-enforced consent gate for public-exposure creation. A create request is only honored

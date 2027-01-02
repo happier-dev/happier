@@ -19,7 +19,7 @@ describe('account/encryptionMode', () => {
       mode: 'plain',
       version: 7,
       updatedAt: 123,
-    }).success).toBe(false);
+    })).toEqual({ success: true, data: { mode: 'plain', updatedAt: 123 } });
     expect(AccountEncryptionCurrentnessResponseSchema.parse({
       mode: 'plain',
       version: 7,

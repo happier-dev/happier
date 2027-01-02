@@ -6,7 +6,7 @@ import { readItemShareAdmissions } from '@/sync/ops/teams/shareRecordTransport';
 import { formatSavedSecretCatalogReferenceV1, formatSavedSecretCatalogFingerprintV1, nameNewSavedSecretsV1, SavedSecretCatalogEntryV1Schema, SavedSecretResourceEnvelopeCensusRequestV1Schema, SavedSecretResourceEnvelopeCensusResponseV1Schema, SavedSecretResourceOwedEnvelopeCensusResponseV1AnswerSchema, type SavedSecretGrantAutomationScopeV1, type SavedSecretResourceEnvelopeCensusRecipientV1, type SavedSecretResourceMaterialV1 } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 import { listAccountSettingsSavedSecretReferences, listSavedSecretReferenceCatalogRefsV1, promotePersonalSavedSecretReference, readSavedSecretTransferSourceV1, type SavedSecretReferenceCatalogsV1 } from '@happier-dev/protocol/account/settings/savedSecretMutationOwner';
 import { makeOwnedSavedSecretIdV1, openSavedSecretResourceStoredContentV1, sealSavedSecretResourceStoredContentV1, SavedSecretResourceContentV1Schema, sealSavedSecretResourceRecipientEnvelopesV1, prepareSavedSecretResourceUpdateContentV1, isHostedWorkerConsentAllowedOnE2eeAccount, isBrokerHostedSavedSecretConsentV1, readBrokerSavedSecretConsentV1, type HostedWorkerSecretConsentV1, type SavedSecretExternalSourceV1, type SavedSecretResourceContentV1, type SavedSecretResourceSourceV1, type SavedSecretResourceStoredContentV1, type SavedSecretStorageRefusalV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
-import { SavedSecretBackupRekeyRequiredV1Schema, type SavedSecretBackupRekeyRequiredV1, SavedSecretResourceActionErrorCodeV1Schema, SHARED_SAVED_SECRET_ACTION_PATHS_V1, SharedSavedSecretCreateInputV1Schema, SharedSavedSecretPromoteInputV1Schema, SharedSavedSecretMutationOutputV1Schema, SavedSecretResourceEnvelopeRepairOutputV1Schema, SharedSavedSecretPromoteOutputV1Schema, SharedSavedSecretUpdateOutputV1AnswerSchema, type SharedSavedSecretUpdateInputV1, type SharedSavedSecretUpdateOutputV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
+import { SavedSecretBackupRekeyRequiredV1Schema, type SavedSecretBackupRekeyRequiredV1, SavedSecretResourceActionErrorCodeV1Schema, SHARED_SAVED_SECRET_ACTION_PATHS_V1, SharedSavedSecretCreateInputV1Schema, SharedSavedSecretPromoteInputV1Schema, SharedSavedSecretMutationOutputV1Schema, SavedSecretResourceEnvelopeRepairOutputV1AnswerSchema, SharedSavedSecretPromoteOutputV1AnswerSchema, SharedSavedSecretUpdateOutputV1AnswerSchema, type SharedSavedSecretUpdateInputV1, type SharedSavedSecretUpdateOutputV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import type { CloudSessionBrokerCredentialTransferV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import type { HostedTermsAcceptance } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 import type { SavedSecret } from '@happier-dev/protocol/profiles/backendProfileSchema';
@@ -383,7 +383,7 @@ async function writeSavedSecretResourceRecipientEnvelopes(params: Readonly<{
             expectedRevision: params.expectedRevision,
             keyEnvelopes,
         },
-        schema: SavedSecretResourceEnvelopeRepairOutputV1Schema,
+        schema: SavedSecretResourceEnvelopeRepairOutputV1AnswerSchema,
         ...(params.signal ? { signal: params.signal } : {}),
     });
     return repaired.ok;
@@ -885,7 +885,7 @@ export async function createSavedSecretResourcesWithConnectedAccountCredentialIn
             // The Connected Account parent already owns admission and approval.
             const outcome = await requestHomeDomain({ scope: params.scope,
                 path: SHARED_SAVED_SECRET_ACTION_PATHS_V1['secrets.shared.promote'], method: 'POST', effect: 'write',
-                input, schema: SharedSavedSecretPromoteOutputV1Schema,
+                input, schema: SharedSavedSecretPromoteOutputV1AnswerSchema,
                 signal: context.invocationSignal, requestAuthority: context });
             context.assertResultCurrent('write');
             if (outcome.ok) {
@@ -955,7 +955,7 @@ export async function createSavedSecretResourcesWithCatalogMutationInContext(
                     nextSettings: null, profileMutations: [], referenceCensus: { scope: 'catalogs', accountMode, catalogs: {} } });
                 const execute = params.executeAdmittedMutation ?? runTeamAction;
                 const outcome = await execute({ scope: params.scope, actionId: 'secrets.shared.promote', input,
-                    parse: value => SharedSavedSecretPromoteOutputV1Schema.parse(value) });
+                    parse: value => SharedSavedSecretPromoteOutputV1AnswerSchema.parse(value) });
                 context.assertResultCurrent('write');
                 if (outcome.kind !== 'succeeded') return projectSavedSecretResourceOperationFailure(outcome.failure);
                 if (outcome.value.resourceId !== first!.input.resourceId) return { ok: false, reason: 'outcome_unknown' };
@@ -1092,7 +1092,7 @@ export async function createSavedSecretResourcesWithCatalogMutationInContext(
                                 },
                             });
                             const outcome = await runTeamAction({ scope: params.scope, actionId: 'secrets.shared.promote', input,
-                                parse: value => SharedSavedSecretPromoteOutputV1Schema.parse(value),
+                                parse: value => SharedSavedSecretPromoteOutputV1AnswerSchema.parse(value),
                                 onApprovalSucceeded: async receipt => {
                                     if (receipt.resourceId !== first.input.resourceId) {
                                         params.onApprovalFailed?.('outcome_unknown');
@@ -1165,7 +1165,7 @@ export async function createSavedSecretResourcesWithCatalogMutationInContext(
             });
             const success = { ok: true as const, resourceRefs, resourceFingerprints };
             const outcome = await runTeamAction({ scope: params.scope, actionId: 'secrets.shared.promote', input,
-                parse: value => SharedSavedSecretPromoteOutputV1Schema.parse(value),
+                parse: value => SharedSavedSecretPromoteOutputV1AnswerSchema.parse(value),
                 onApprovalSucceeded: async receipt => {
                     publishAcknowledgedSavedSecretReferenceCatalogsInContext(context, { catalogs: candidate.catalogs, accountMode, receipt, mutation: input });
                     await params.onApprovalSucceeded?.(success);

@@ -23,6 +23,7 @@ import {
     type AccountScopedCryptoMaterial,
 } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { sealRotatedPasswordEnvelope } from './passwordEnvelope';
+import { derivePasswordAuthenticationKey } from './preparePasswordCredential';
 import { resolveAccountScopedCryptoMaterialFromCredentials } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
 
 const runtimeFetch = vi.hoisted(() => vi.fn());
@@ -287,13 +288,34 @@ describe('native password login', () => {
         expect(runtimeFetch.mock.calls).toHaveLength(1);
     });
 
-    it('rejects malformed prelogin without disclosing password to another route', async () => {
-        runtimeFetch.mockResolvedValue(json({ v: 1, kind: 'password_sign_in', kdf: { ...PASSWORD_ENVELOPE_WRITER_PROFILE_V1, salt: "AAAAAAAAAAAAAAAAAAAAAA" }, expectedAccountId: 'leaked' }));
-        // The strict prelogin schema refuses the unknown field before any password route is chosen.
-        await expect(loginEmailPassword({ target, email: 'person@example.test', password })).rejects.toMatchObject({
-            issues: expect.arrayContaining([expect.objectContaining({ code: 'unrecognized_keys', keys: ['expectedAccountId'] })]),
+    const preloginKdf = { ...PASSWORD_ENVELOPE_WRITER_PROFILE_V1, salt: 'AAAAAAAAAAAAAAAAAAAAAA' };
+    const plainPrelogin = { v: 1, kind: 'password_sign_in', kdf: preloginKdf };
+
+    it('uses the ordinary login route when prelogin includes an extra answer field', async () => {
+        runtimeFetch.mockResolvedValueOnce(json({ ...plainPrelogin, expectedAccountId: 'other-account' }))
+            .mockResolvedValueOnce(json({ token: 'plain-token' }));
+
+        await expect(loginEmailPassword({ target, email: 'person@example.test', password }))
+            .resolves.toEqual({ token: 'plain-token' });
+        expect(runtimeFetch).toHaveBeenCalledTimes(2);
+        const [url, init] = runtimeFetch.mock.calls[1];
+        expect(url).toBe(`${target.endpointUrl}/v1/auth/email/login`);
+        expect(JSON.parse(String(init.body))).toEqual({
+            v: 1, email: 'person@example.test', authKey: await derivePasswordAuthenticationKey(password, preloginKdf),
         });
-        expect(runtimeFetch.mock.calls).toHaveLength(1);
+    });
+
+    it.each([
+        ['unknown kind', { ...plainPrelogin, kind: 'future_kind' }],
+        ['unknown version', { ...plainPrelogin, v: 2 }],
+        ['extra KDF field in password sign-in', { ...plainPrelogin, kdf: { ...preloginKdf, futureParameter: 1 } }],
+        ['extra KDF field in E2EE unlock', { ...plainPrelogin, kind: 'e2ee_password_unlock', kdf: { ...preloginKdf, futureParameter: 1 } }],
+    ])('refuses prelogin with %s before starting another request', async (_label, prelogin) => {
+        runtimeFetch.mockResolvedValueOnce(json(prelogin)).mockResolvedValueOnce(json({ token: 'plain-token' }));
+
+        await expect(loginEmailPassword({ target, email: 'person@example.test', password }))
+            .rejects.toMatchObject({ issues: expect.any(Array) });
+        expect(runtimeFetch).toHaveBeenCalledTimes(1);
     });
 
     it('keeps typed post-factor account disablement without returning credentials', async () => {

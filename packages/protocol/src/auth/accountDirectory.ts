@@ -439,7 +439,7 @@ export const AccountDirectoryLinkPutRequestV1Schema = lazyZodSchema(() => (<T ex
   relink: z._default(z.optional(z.boolean()), false),
 })));
 export type AccountDirectoryLinkPutRequestV1 = z.infer<typeof AccountDirectoryLinkPutRequestV1Schema>;
-export const AccountDirectoryLinkPutResponseV1Schema = AccountDirectoryLinkV1Schema;
+export const AccountDirectoryLinkPutResponseV1Schema = createAnswerReadSchema(AccountDirectoryLinkV1Schema);
 export type AccountDirectoryLinkPutResponseV1 = AccountDirectoryLinkV1;
 export const AccountDirectoryLinkDeleteRequestV1Schema = lazyZodSchema(() => z.strictObject({ v: z.literal(1) }));
 export type AccountDirectoryLinkDeleteRequestV1 = z.infer<typeof AccountDirectoryLinkDeleteRequestV1Schema>;
@@ -590,10 +590,10 @@ export const HomeLoginRedemptionApprovalRequiredV1Schema = lazyZodSchema(() => z
 }));
 export type HomeLoginRedemptionApprovalRequiredV1 = z.infer<typeof HomeLoginRedemptionApprovalRequiredV1Schema>;
 
-export const HomeLoginRedemptionResultV1Schema = lazyZodSchema(() => z.union([
+export const HomeLoginRedemptionResultV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.union([
   HomeLoginRedemptionResponseV1Schema,
   HomeLoginRedemptionApprovalRequiredV1Schema,
-]));
+])));
 
 export const HomeDeviceApprovalRequestV1Schema = lazyZodSchema(() => z.strictObject({
   approvalId: BoundedIdentifierSchema,
@@ -610,7 +610,7 @@ export const HomeDeviceApprovalRequestV1Schema = lazyZodSchema(() => z.strictObj
 export type HomeDeviceApprovalRequestV1 = z.infer<typeof HomeDeviceApprovalRequestV1Schema>;
 
 /** Lane 05 defines no approval-list cardinality cap; consumers must not invent one. */
-export const HomeDeviceApprovalListV1Schema = lazyZodSchema(() => z.array(HomeDeviceApprovalRequestV1Schema));
+export const HomeDeviceApprovalListV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.array(HomeDeviceApprovalRequestV1Schema)));
 export type HomeDeviceApprovalListV1 = z.infer<typeof HomeDeviceApprovalListV1Schema>;
 
 export const HomeDeviceApprovalDecisionRequestV1Schema = lazyZodSchema(() => z.strictObject({

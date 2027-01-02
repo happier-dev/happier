@@ -1,3 +1,4 @@
+import { createAnswerReadSchema, exactAnswerPart } from '../json/storedReadSchema.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import { ConnectedAccountAttemptResponseSchema, ConnectedAccountDaemonCommandSchema, type ConnectedAccountAttemptResponse } from '../connect/connectedAccountDaemonRpcV1.js';
@@ -28,7 +29,7 @@ export type AgentSignInScope = z.output<typeof AgentSignInScopeSchema>;
 export function isSharedAgentSignInScope(scope: AgentSignInScope | null | undefined): scope is 'machineOwner' | 'sharedAgent' {
   return scope === 'machineOwner' || scope === 'sharedAgent';
 }
-export const AgentSignInStatusResponseSchema = lazyZodSchema(() => z.strictObject({
+export const AgentSignInStatusResponseSchema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   status: z.enum(['signedIn', 'signedOut', 'unknown']),
   /** Canonical executable presence; null or omission means it could not be established. */
   installed: z.optional(z.nullable(z.boolean())),
@@ -39,14 +40,14 @@ export const AgentSignInStatusResponseSchema = lazyZodSchema(() => z.strictObjec
   checkedAt: z.number(),
   nativeLogin: z.enum(['login_terminal', 'status_only', 'manual_only', 'unsupported']),
   connectedServices: z.array(z.strictObject({ serviceId: z.string(), title: z.string() })),
-}));
-export const AgentSignInPrepareResponseSchema = lazyZodSchema(() => z.union([
-  z.strictObject({ method: z.literal('native'), launch: DaemonTerminalLaunchIntentSchema,
+})));
+export const AgentSignInPrepareResponseSchema = createAnswerReadSchema(lazyZodSchema(() => z.union([
+  z.strictObject({ method: z.literal('native'), launch: exactAnswerPart(DaemonTerminalLaunchIntentSchema),
     /** The same scope the daemon's Status reports, from the same producer; absent when it reports none. */
     signInScope: z.optional(AgentSignInScopeSchema) }),
-  z.strictObject({ method: z.literal('connected'), command: ConnectedAccountDaemonCommandSchema }),
+  z.strictObject({ method: z.literal('connected'), command: exactAnswerPart(ConnectedAccountDaemonCommandSchema) }),
   z.strictObject({ ok: z.literal(false), errorCode: z.enum(['agent_login_unsupported', 'connected_service_unsupported']), error: z.string() }),
-]));
+])));
 export const MachinesAgentsSignInStartInputSchema = lazyZodSchema(() => z.safeExtend(
   AgentSignInPrepareRequestSchema,
   { machineId: z.string().check(z.trim(), z.minLength(1)) },

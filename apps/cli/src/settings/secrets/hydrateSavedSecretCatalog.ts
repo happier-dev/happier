@@ -35,7 +35,7 @@ import { createAccountScopedStoredContentHistoryReader, type AdmittedAccountWrit
 import tweetnacl from 'tweetnacl';
 import { parseSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 
-import { SharedSavedSecretPromoteInputV1Schema, SharedSavedSecretPromoteOutputV1Schema,
+import { SharedSavedSecretPromoteInputV1Schema, SharedSavedSecretPromoteOutputV1AnswerSchema,
   SharedSavedSecretCreateInputV1Schema, type SharedSavedSecretCreateInputV1,
   type SavedSecretReferenceCensusV1, type SavedSecretCatalogMutationsV1,
   type SavedSecretOpaquePresetReferencesV1, type SavedSecretOpaquePresetRewritesV1,
@@ -207,7 +207,7 @@ export async function captureSavedSecretReferenceCatalogsForOperation(input: Rea
 }
 
 export type SavedSecretPromotionOperationResultV1 =
-  | Readonly<{ status: 'applied' } & ReturnType<typeof SharedSavedSecretPromoteOutputV1Schema.parse>>
+  | Readonly<{ status: 'applied' } & ReturnType<typeof SharedSavedSecretPromoteOutputV1AnswerSchema.parse>>
   | Readonly<{ status: 'conflict' | 'unavailable' }>
   | Readonly<{ status: 'invalid'; authorizationFailure?: ActionFailureCauseV1 }>
   | Readonly<{ status: 'outcome_unknown'; resourceObserved?: true }>;
@@ -781,7 +781,7 @@ export async function promoteSavedSecretResourceForOperation(input: Readonly<{
     if (response.status === 409) return { status: 'conflict' };
     if (response.status === 404) return { status: 'unavailable' };
     if (response.status >= 200 && response.status < 300) {
-      const result = SharedSavedSecretPromoteOutputV1Schema.safeParse(response.data);
+      const result = SharedSavedSecretPromoteOutputV1AnswerSchema.safeParse(response.data);
       if (result.success && result.data.resourceId === mutation.resourceId) return { status: 'applied', ...result.data };
     } else if (response.status >= 400 && response.status < 500) return { status: 'invalid' };
   } catch (error) {

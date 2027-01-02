@@ -66,9 +66,9 @@ describe('Team credential direct material v1', () => {
     const admittedResource = { teamId: value.teamId };
     expect(TeamCredentialDirectMaterialMineResponseV1Schema.parse({ ...response, admittedResource }))
       .toEqual({ ...response, admittedResource });
-    expect(TeamCredentialDirectMaterialMineResponseV1Schema.safeParse({
+    expect(TeamCredentialDirectMaterialMineResponseV1Schema.parse({
       ...response, admittedResource: { ...admittedResource, displayName: 'Acme service' },
-    }).success).toBe(false);
+    })).toEqual({ ...response, admittedResource });
   });
 
   it('projects retired stored fields in plain and encrypted material without weakening recipient binding', async () => {

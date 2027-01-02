@@ -441,7 +441,7 @@ describe('connected-account daemon machine RPC', () => {
         await rejected;
         expect(outgoing).toEqual([]);
     });
-    it('sends only daemon-owned OAuth callback fields and rejects malformed responses', async () => {
+    it('sends only daemon-owned OAuth callback fields and drops unknown response fields', async () => {
         answers.push({ status: 'connected', attemptId: 'attempt-1', account: { service, accountId: 'account-1' } });
         const { runConnectedAccountAuthenticationCommand } = await import('./connectedAccountDaemon');
         const completion = { code: 'code-1', callbackUrl: 'http://127.0.0.1/callback', state: 'state-1' };
@@ -453,7 +453,8 @@ describe('connected-account daemon machine RPC', () => {
         expect(payload.command).toMatchObject({ completion });
         expect(JSON.stringify(payload)).not.toContain('pkceVerifier');
         answers.push({ status: 'awaitingManual', attemptId: 'attempt-2', secret: 'must-not-pass' });
-        await expect(runConnectedAccountAuthenticationCommand({ serverId, machineId: 'machine-1', command: { operation: 'read', attemptId: 'attempt-2' } })).rejects.toThrow();
+        await expect(runConnectedAccountAuthenticationCommand({ serverId, machineId: 'machine-1', command: { operation: 'read', attemptId: 'attempt-2' } }))
+            .resolves.toEqual({ status: 'awaitingManual', attemptId: 'attempt-2' });
     });
     it('preserves daemon unavailability as a typed response', async () => {
         answers.push({ status: 'unavailable', code: 'connected_account_daemon_runtime_unavailable' });

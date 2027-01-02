@@ -1,3 +1,4 @@
+import { createAnswerReadSchema, exactAnswerPart } from '../json/storedReadSchema.js';
 import { computeCanonicalDomainSeparatedDigest } from '../crypto/canonicalDigest.js';
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 import { KEY_CHALLENGE_SIGNATURE_MAX_BASE64_LENGTH, KeyChallengeProofSuiteSchema, type KeyChallengeContinuationV1 } from './keyChallenge.js';
@@ -29,11 +30,11 @@ const TeamOAuthParamsResponseSchema = (<T extends z.ZodMiniObject>(schema: T) =>
   admissionReference: z.string().check(z.trim(), z.minLength(1), z.maxLength(512)),
 }));
 
-export const ExternalOAuthParamsResponseSchema = z.union([
+export const ExternalOAuthParamsResponseSchema = createAnswerReadSchema(z.union([
   AccountDirectoryOAuthParamsResponseSchema,
   TeamOAuthParamsResponseSchema,
   ExternalOAuthParamsBaseResponseSchema,
-]);
+]));
 export type ExternalOAuthParamsResponse = z.infer<typeof ExternalOAuthParamsResponseSchema>;
 
 export const ExternalOAuthErrorResponseSchema = z.strictObject({ error: z.string().check(z.minLength(1)) });
@@ -43,10 +44,10 @@ const TeamArtifactCustodyLossCountSchema = z.int().check(z.minimum(0));
 const ProviderResetConfirmationSchema = z.union([z.literal('preview'), TeamArtifactCustodyLossCountSchema]);
 export type ProviderResetConfirmation = z.infer<typeof ProviderResetConfirmationSchema>;
 
-export const ProviderResetConfirmationRequiredSchema = z.strictObject({
+export const ProviderResetConfirmationRequiredSchema = createAnswerReadSchema(z.strictObject({
   error: z.literal('provider_reset_confirmation_required'),
   teamArtifactCustodyLossCount: TeamArtifactCustodyLossCountSchema,
-});
+}));
 
 export const ExternalOAuthFinalizeAuthRequestSchema = z.strictObject({
     pending: z.string().check(z.minLength(1)),
@@ -97,12 +98,12 @@ export function createExternalOAuthFinalizeContinuationV1(input: Readonly<{
 }
 
 
-export const ExternalOAuthFinalizeAuthSuccessResponseSchema = z.strictObject({
+export const ExternalOAuthFinalizeAuthSuccessResponseSchema = createAnswerReadSchema(z.strictObject({
     success: z.literal(true),
     token: z.string().check(z.trim(), z.minLength(1)),
     accountCreated: z.optional(z.literal(true)),
-    teamInvitationContinuation: z.optional(TeamInvitationPostAuthContinuationV1Schema),
-  });
+    teamInvitationContinuation: z.optional(exactAnswerPart(TeamInvitationPostAuthContinuationV1Schema)),
+  }));
 export type ExternalOAuthFinalizeAuthSuccessResponse = z.infer<typeof ExternalOAuthFinalizeAuthSuccessResponseSchema>;
 
 export const ExternalOAuthFinalizeConnectRequestSchema = z.strictObject({
@@ -112,8 +113,8 @@ export const ExternalOAuthFinalizeConnectRequestSchema = z.strictObject({
 
 export type ExternalOAuthFinalizeConnectRequest = z.infer<typeof ExternalOAuthFinalizeConnectRequestSchema>;
 
-export const ExternalOAuthFinalizeConnectSuccessResponseSchema = z.strictObject({
+export const ExternalOAuthFinalizeConnectSuccessResponseSchema = createAnswerReadSchema(z.strictObject({
   success: z.literal(true),
   token: z.optional(z.string().check(z.trim(), z.minLength(1))),
-});
+}));
 export type ExternalOAuthFinalizeConnectSuccessResponse = z.infer<typeof ExternalOAuthFinalizeConnectSuccessResponseSchema>;

@@ -1,3 +1,4 @@
+import { exactAnswerPart, createAnswerReadSchema } from '../json/storedReadSchema.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import { HostedTermsAcceptanceSchema } from './hostedTermsAcceptance.js';
@@ -27,8 +28,8 @@ export const NATIVE_AUTH_PASSWORD_RECOVERY_APP_PATH_V1 = '/auth/password/recover
 
 const RequestedEmailSchema = z.string().check(z.minLength(1), z.maxLength(VERIFIED_EMAIL_MAX_SCALARS * 2));
 
-// V1 authentication envelopes are recursively closed. These are new native
-// operations; neither the released login wire nor its credential shapes change.
+// V1 requests, envelopes, challenges and KDF parameters are closed.
+// The answers around them may grow.
 export const NATIVE_AUTH_EMAIL_PRELOGIN_PATH_V1 = '/v1/auth/email/prelogin' as const;
 export const NATIVE_AUTH_EMAIL_LOGIN_PATH_V1 = '/v1/auth/email/login' as const;
 export const NATIVE_AUTH_EMAIL_UNLOCK_PATH_V1 = '/v1/auth/email/unlock' as const;
@@ -38,10 +39,10 @@ export const NativeEmailPasswordPreloginRequestV1Schema = z.strictObject({
     v: z.literal(1), email: RequestedEmailSchema,
 });
 export type NativeEmailPasswordPreloginRequestV1 = z.infer<typeof NativeEmailPasswordPreloginRequestV1Schema>;
-export const NativeEmailPasswordPreloginResponseV1Schema = z.discriminatedUnion('kind', [
-    z.strictObject({ v: z.literal(1), kind: z.literal('password_sign_in'), kdf: PasswordEnvelopeKdfV1Schema }),
-    z.strictObject({ v: z.literal(1), kind: z.literal('e2ee_password_unlock'), kdf: PasswordEnvelopeKdfV1Schema }),
-]);
+export const NativeEmailPasswordPreloginResponseV1Schema = createAnswerReadSchema(z.discriminatedUnion('kind', [
+    z.strictObject({ v: z.literal(1), kind: z.literal('password_sign_in'), kdf: exactAnswerPart(PasswordEnvelopeKdfV1Schema) }),
+    z.strictObject({ v: z.literal(1), kind: z.literal('e2ee_password_unlock'), kdf: exactAnswerPart(PasswordEnvelopeKdfV1Schema) }),
+]));
 export type NativeEmailPasswordPreloginResponseV1 = z.infer<typeof NativeEmailPasswordPreloginResponseV1Schema>;
 
 export const NativeEmailPasswordLoginRequestV1Schema = z.strictObject({
@@ -56,7 +57,7 @@ export const NativeEmailPasswordLoginRequestV1Schema = z.strictObject({
     credentialKind: z.optional(z.literal('terminal')),
 });
 export type NativeEmailPasswordLoginRequestV1 = z.infer<typeof NativeEmailPasswordLoginRequestV1Schema>;
-export const NativeEmailPasswordLoginResponseV1Schema = z.strictObject({ token: z.string().check(z.minLength(1)) });
+export const NativeEmailPasswordLoginResponseV1Schema = createAnswerReadSchema(z.strictObject({ token: z.string().check(z.minLength(1)) }));
 export type NativeEmailPasswordLoginResponseV1 = z.infer<typeof NativeEmailPasswordLoginResponseV1Schema>;
 
 export const NativeEmailPasswordUnlockRequestV1Schema = z.strictObject({
@@ -73,13 +74,13 @@ export type NativeEmailPasswordUnlockRequestV1 = z.infer<typeof NativeEmailPassw
  * on the resulting credential: a challenge the client issued for itself carries
  * no password evidence, and a client cannot ask for one that does.
  */
-export const NativeEmailPasswordUnlockResponseV1Schema = z.strictObject({
-    envelope: PasswordWrappedRecoverySecretSchema, expectedAccountId: z.string().check(z.minLength(1)),
-    challenge: KeyChallengeV2IssueResponseSchema,
+export const NativeEmailPasswordUnlockResponseV1Schema = createAnswerReadSchema(z.strictObject({
+    envelope: exactAnswerPart(PasswordWrappedRecoverySecretSchema), expectedAccountId: z.string().check(z.minLength(1)),
+    challenge: exactAnswerPart(KeyChallengeV2IssueResponseSchema),
     /** Present exactly when the unlock named the Account Directory. */
-    directoryChallenge: z.optional(KeyChallengeV2IssueResponseSchema),
+    directoryChallenge: z.optional(exactAnswerPart(KeyChallengeV2IssueResponseSchema)),
     proofSuite: z.optional(z.literal('ml-dsa-65')),
-});
+}));
 export type NativeEmailPasswordUnlockResponseV1 = z.infer<typeof NativeEmailPasswordUnlockResponseV1Schema>;
 
 const NativeEmailPasswordProvisionProofV1Schema = z.strictObject({
@@ -148,12 +149,12 @@ export const NativeEmailPasswordProvisionRequestV1Schema = z.strictObject({
 });
 export type NativeEmailPasswordProvisionRequestV1 = z.infer<typeof NativeEmailPasswordProvisionRequestV1Schema>;
 
-export const NativeEmailPasswordProvisionResponseV1Schema = z.strictObject({
+export const NativeEmailPasswordProvisionResponseV1Schema = createAnswerReadSchema(z.strictObject({
     token: z.string().check(z.minLength(1)),
     accountId: z.string().check(z.minLength(1)),
     /** The Team this sign-up joined. `null` without an invitation, or while the invited Account's seat waits for approval. */
     teamId: z.nullable(z.string().check(z.minLength(1))),
-});
+}));
 export type NativeEmailPasswordProvisionResponseV1 = z.infer<typeof NativeEmailPasswordProvisionResponseV1Schema>;
 
 export const NativeEmailPasswordProvisionErrorResponseV1Schema = z.strictObject({
@@ -161,7 +162,7 @@ export const NativeEmailPasswordProvisionErrorResponseV1Schema = z.strictObject(
 });
 export type NativeEmailPasswordProvisionErrorResponseV1 = z.infer<typeof NativeEmailPasswordProvisionErrorResponseV1Schema>;
 
-export const NativeEmailPasswordErrorResponseV1Schema = z.union([
+export const NativeEmailPasswordErrorResponseV1Schema = createAnswerReadSchema(z.union([
     z.strictObject({ error: z.enum([
         'authentication_failed', 'method_not_available', 'account-disabled',
         'invalid-token', 'not-eligible', 'upstream_error', 'password_hash_overloaded',
@@ -169,7 +170,7 @@ export const NativeEmailPasswordErrorResponseV1Schema = z.union([
         'terms_acceptance_required',
     ]) }),
     z.strictObject({ error: z.literal('provider-required'), provider: z.string() }),
-]);
+]));
 export type NativeEmailPasswordErrorResponseV1 = z.infer<typeof NativeEmailPasswordErrorResponseV1Schema>;
 
 export const NativeEmailVerifyRequestV1Schema = z.strictObject({
@@ -197,9 +198,9 @@ export type NativePasswordResetRequestV1 = z.infer<typeof NativePasswordResetReq
  * Claimed, unknown, disabled, ineligible, and unsupported addresses all receive
  * this exact projection so the endpoints never disclose Account existence.
  */
-export const NativeAuthEmailAcceptedResponseV1Schema = z.strictObject({
+export const NativeAuthEmailAcceptedResponseV1Schema = createAnswerReadSchema(z.strictObject({
     accepted: z.literal(true),
-});
+}));
 export type NativeAuthEmailAcceptedResponseV1 = z.infer<typeof NativeAuthEmailAcceptedResponseV1Schema>;
 
 export const NativeAuthBearerPreviewRequestV1Schema = z.strictObject({
@@ -212,16 +213,16 @@ export type NativeAuthBearerPreviewRequestV1 = z.infer<typeof NativeAuthBearerPr
  * Expired, missing, malformed, and consumed bearers are externally equivalent:
  * they all return `{ v: 1, valid: false }`.
  */
-export const NativeEmailVerifyPreviewResponseV1Schema = z.strictObject({
+export const NativeEmailVerifyPreviewResponseV1Schema = createAnswerReadSchema(z.strictObject({
     v: z.literal(1),
     valid: z.boolean(),
     maskedDestination: z.nullable(z.string().check(z.maxLength(VERIFIED_EMAIL_MAX_SCALARS))),
     continuation: z.nullable(z.enum(['account_admission', 'password_enrollment', 'sign_in_email_change', 'none'])),
-});
+}));
 export type NativeEmailVerifyPreviewResponseV1 = z.infer<typeof NativeEmailVerifyPreviewResponseV1Schema>;
 
-export const NativePasswordResetPreviewResponseV1Schema = z.strictObject({
+export const NativePasswordResetPreviewResponseV1Schema = createAnswerReadSchema(z.strictObject({
     v: z.literal(1),
     valid: z.boolean(),
-});
+}));
 export type NativePasswordResetPreviewResponseV1 = z.infer<typeof NativePasswordResetPreviewResponseV1Schema>;

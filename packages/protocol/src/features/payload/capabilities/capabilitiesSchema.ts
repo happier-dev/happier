@@ -62,7 +62,7 @@ import {
 import { ServerRetentionCapabilitiesSchema } from './serverRetentionCapabilities.js';
 import { ServerUsageAnalyticsCapabilitiesSchema } from './serverUsageAnalyticsCapabilities.js';
 import { ServerReleaseCapabilitiesSchema } from './serverReleaseCapabilities.js';
-import { GuestCliIdentityV1Schema } from './guestCliIdentityV1.js';
+import { GuestCliIdentityV1AnswerSchema } from './guestCliIdentityV1.js';
 import {
   DEFAULT_PETS_CAPABILITIES,
   PetsCapabilitiesSchema,
@@ -135,7 +135,7 @@ export const CapabilitiesSchema = lazyZodSchema(() => z.object({
   fileStorage: z.catch(z.optional(FileStorageCapabilitySchema), undefined),
   serverIdentity: z._default(z.optional(ServerIdentityCapabilitiesSchema), DEFAULT_SERVER_IDENTITY_CAPABILITIES),
   serverRelease: z.optional(ServerReleaseCapabilitiesSchema),
-  guestCli: z.catch(z.optional(GuestCliIdentityV1Schema), undefined),
+  guestCli: z.catch(z.optional(GuestCliIdentityV1AnswerSchema), undefined),
   machines: z._default(z.optional(z
     .object({
       // Accepted operation representation, not a product/native-readiness gate.

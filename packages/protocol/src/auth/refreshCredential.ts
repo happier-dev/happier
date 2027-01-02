@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '../json/storedReadSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 
 export const ACCOUNT_REFRESH_CREDENTIAL_HTTP_PATH_V1 = '/v1/auth/refresh-credential' as const;
@@ -16,10 +17,10 @@ export const ACCOUNT_REFRESH_CREDENTIAL_V1_SOURCE = String.raw`hpr1\.([A-Za-z0-9
 export const AccountRefreshCredentialRequestV1Schema = z.strictObject({
   refreshCredential: z.string().check(z.minLength(1), z.maxLength(256)),
 });
-export const AccountRefreshCredentialResponseV1Schema = z.strictObject({
+export const AccountRefreshCredentialResponseV1Schema = createAnswerReadSchema(z.strictObject({
   token: z.string(),
   refreshCredential: z.string(),
-});
+}));
 export const AccountRefreshCredentialErrorV1Schema = z.strictObject({
   error: z.literal('invalid_refresh_credential'),
 });

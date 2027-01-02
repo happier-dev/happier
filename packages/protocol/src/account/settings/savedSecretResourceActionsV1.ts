@@ -681,7 +681,7 @@ export const SHARED_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1 = {
   'secrets.shared.list': SharedSavedSecretListOutputV1Schema,
   'secrets.shared.hostedCredentials.list': SharedHostedCredentialListOutputV1Schema,
   'secrets.shared.create': SharedSavedSecretMutationOutputV1Schema,
-  'secrets.shared.promote': SharedSavedSecretPromoteOutputV1Schema,
+  'secrets.shared.promote': SharedSavedSecretPromoteOutputV1AnswerSchema,
   'secrets.shared.grants.set': SharedSavedSecretMutationOutputV1Schema,
   'secrets.shared.update': SharedSavedSecretUpdateOutputV1Schema,
   'secrets.shared.delete': SharedSavedSecretDeleteOutputV1Schema,

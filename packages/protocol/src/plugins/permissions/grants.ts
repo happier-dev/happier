@@ -1,4 +1,4 @@
-import { createAnswerReadSchema } from '../../json/storedReadSchema.js';
+import { exactAnswerPart, createAnswerReadSchema } from '../../json/storedReadSchema.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 
@@ -283,10 +283,10 @@ export const PluginPermissionGrantDismissRequestActionInputV1Schema = lazyZodSch
 }));
 export type PluginPermissionGrantDismissRequestActionInputV1 = z.infer<typeof PluginPermissionGrantDismissRequestActionInputV1Schema>;
 
-export const PluginPermissionGrantListActionOutputV1Schema = lazyZodSchema(() => z.strictObject({
-  grants: z.array(PluginPermissionGrantV1Schema),
+export const PluginPermissionGrantListActionOutputV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
+  grants: z.array(exactAnswerPart(PluginPermissionGrantV1Schema)),
   pendingRequests: z.array(PluginPermissionGrantRequestV1Schema),
-}));
+})));
 export type PluginPermissionGrantListActionOutputV1 = z.infer<typeof PluginPermissionGrantListActionOutputV1Schema>;
 
 export const PluginPermissionGrantRequestActionOutputV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({

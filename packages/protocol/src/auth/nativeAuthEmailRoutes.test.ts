@@ -71,10 +71,10 @@ describe('native email provision wire', () => {
         }).success).toBe(false);
     });
 
-    it('keeps the successful result closed', () => {
+    it('reads the successful result without returning extra fields', () => {
         const response = { token: 'token', accountId: 'account', teamId: null };
         expect(NativeEmailPasswordProvisionResponseV1Schema.safeParse(response).success).toBe(true);
-        expect(NativeEmailPasswordProvisionResponseV1Schema.safeParse({ ...response, password: 'leak' }).success).toBe(false);
+        expect(NativeEmailPasswordProvisionResponseV1Schema.parse({ ...response, password: 'fixture' })).toEqual(response);
     });
 
     it('publishes only provision-owned typed errors', () => {
