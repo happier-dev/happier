@@ -1540,10 +1540,13 @@ export function WorkflowRunComposer(
     const month = period && typeof period.startDate === 'string' && typeof period.endDate === 'string'
       ? readWholeRepeatResultMonth({ startDate: period.startDate, endDate: period.endDate }) : null;
     const workflow = props.workflowName ?? t('workflows.start.workflow');
-    if (choice === 'private') return { title: t('repeatResult.reuse.freshTitle', { name: workflow }), subtitle: t('repeatResult.reuse.freshBody') };
+    // Where the steps changed, the heading stays the same for every row, so choosing one doesn't move the rows under the
+    // pointer. The row, the line below the heading and the button say what happens.
+    if (choice === 'private') return { title: reuseReview.repeatAvailable && reuseReview.changedSteps ? t('repeatResult.again') : t('repeatResult.reuse.freshTitle', { name: workflow }),
+      subtitle: t('repeatResult.reuse.freshBody') };
     const name = month ? monthName(`${month}-01`) : workflow;
     return choice === 'changed' ? { title: t('repeatResult.reuse.changedTitle', { name }), subtitle: t('repeatResult.reuse.changedBody') }
-      : choice !== 'repeat' ? { title: t(choice === 'last' ? 'repeatResult.reuse.lastSteps' : 'repeatResult.reuse.firstSteps'), subtitle: t(onlyYou ? 'repeatResult.reuse.stepsOnlyYouBody' : 'repeatResult.reuse.stepsBody') }
+      : choice !== 'repeat' ? { title: t('repeatResult.again'), subtitle: t(onlyYou ? 'repeatResult.reuse.stepsOnlyYouBody' : 'repeatResult.reuse.stepsBody') }
       : { title: t('repeatResult.reuse.repeatTitle', { name }), subtitle: t(onlyYou ? 'repeatResult.reuse.onlyYouBody' : 'repeatResult.reuse.exactBody') };
   }, [onlyYou, props.inputs, props.workflowName, reuseReview]);
   const submitRef = React.useRef(submit);

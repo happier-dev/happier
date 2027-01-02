@@ -337,6 +337,34 @@ describe('workflow composer admission', () => {
         }
     });
 
+    it('keeps one heading while choosing how to use a Run again whose steps changed, and says below it what happens', async () => {
+        const definition = createWorkflowDefinitionFixture({ inputs: [], defaults: STARTABLE_DEFAULTS });
+        const headings: Array<Readonly<{ title: React.ReactNode; subtitle: React.ReactNode }>> = [];
+        const reviewWindow: NonNullable<React.ComponentProps<typeof WorkflowRunComposer>['reviewWindow']> = {
+            onClose: () => {},
+            setChrome: chrome => {
+                if (chrome?.kind === 'card') headings.push({ title: chrome.title, subtitle: chrome.subtitle });
+            },
+        };
+        function Review() {
+            const [choice, onChangeChoice] = React.useState<'last' | 'first' | 'private' | 'repeat' | 'changed'>('last');
+            return <WorkflowRunComposer workflowName="Prepare the window display" reviewWindow={reviewWindow}
+                reuseReview={{ choice, onChangeChoice, repeatAvailable: true, changedSteps: { last: definition, first: definition },
+                    acceptedInputs: {}, acceptedAudience: { visibleTeamId: null, teamLabel: null, discussion: undefined, sessionIds: [] },
+                    changedSessionIds: () => [], effects: [], runId: 'c12ff2fa-20cb-44d9-90a9-90e272f3f2c1', ranAt: null,
+                    artifactReplacements: {}, onReplaceArtifacts: () => {}, replacementsRefusal: null, fileInputNames: () => [],
+                    omittedBlocks: [], privateStart: { kind: 'unavailable', reason: 'invalid_definition' } }}
+                definition={definition} inputs={[]} values={{}} onChangeValues={() => {}} onRun={() => {}} onCancel={() => {}} />;
+        }
+        const screen = await renderScreen(<Review />);
+        for (const choice of ['first', 'private', 'last']) {
+            await screen.pressByTestIdAsync(`workflow-run-reuse-${choice}`);
+            expect(headings.at(-1)?.title).toBe(headings[0]?.title);
+        }
+        // What happens is still said: a new start and a repeat don't read the same.
+        expect(new Set(headings.map(heading => heading.subtitle)).size).toBe(2);
+    });
+
     it.each([
         { on: 'a shared computer with Full access', owner: 'machine-owner', accessClass: 'full' as const },
         { on: 'a shared computer with Restricted access', owner: 'machine-owner', accessClass: 'restricted' as const },
