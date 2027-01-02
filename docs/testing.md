@@ -5,10 +5,11 @@ Work in the shared checkout `0.3`, together with everybody else.
 ## 1. Run the test for what you change
 
 ```sh
-apps/stack/bin/hstack-exec -- pnpm --dir apps/cli exec vitest run src/a.test.ts
+apps/stack/bin/hstack-exec --cwd=apps/cli -- pnpm exec vitest run src/utils/fs/writeJsonAtomic.test.ts src/utils/fs/moveFileWithCrossDeviceFallback.test.ts
 ```
 
-- Name the files. Write the test first, see it fail, repair the code, see it pass.
+- For a focused unit check of the files already in this checkout, use the command above with your own paths. Let the launcher choose placement. Use `--base=<commit>` for another revision and add `--patch=<file>` for private edits. A checkout run cannot verify a separate patch.
+- Put related files with the same package, config and options in **one Vitest invocation**. Keep distinct selectors separate when combining them would hide an unmatched case. Write the test first, see it fail, repair the code, see it pass.
 - **Everything you ask about one state of the code goes into one run**, tests first, types last. Each part prints its result at once, and a red one doesn't stop the next. Separate runs each wait in line:
 
   ```sh
