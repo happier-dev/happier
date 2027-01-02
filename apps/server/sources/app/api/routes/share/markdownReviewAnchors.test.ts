@@ -228,6 +228,19 @@ describe('markdownReviewAnchors', () => {
         walkerSpy.mockRestore();
     });
 
+    it('takes the whole last paragraph when the browser ends its selection right after the text', () => {
+        const article = createArticle('<p>First.</p><p>The lamp stays on until nine.</p>');
+        const following = document.createElement('p');
+        following.textContent = 'Comments';
+        article.after(following);
+        const last = article.lastElementChild!.firstChild!;
+
+        expect(captureMarkdownSelectionAnchor(article, selectText(last, 0, following, 0))?.quote.exact)
+            .toBe('The lamp stays on until nine.');
+        // Words from outside the Document still are no quote of it.
+        expect(captureMarkdownSelectionAnchor(article, selectText(last, 0, following.firstChild!, 4))).toBeNull();
+    });
+
     it('ignores selections outside the Markdown container', () => {
         const article = createArticle('<p>Inside article.</p>');
         const outside = document.createElement('p');

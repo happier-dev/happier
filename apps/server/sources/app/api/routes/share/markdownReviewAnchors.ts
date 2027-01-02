@@ -71,8 +71,14 @@ export function captureMarkdownSelectionAnchor(
     selection: Selection | null = container.ownerDocument.defaultView?.getSelection() ?? null,
 ): CapturedMarkdownSelectionV1 | null {
     if (!selection || selection.rangeCount === 0 || selection.isCollapsed) return null;
-    const range = selection.getRangeAt(0);
-    if (!container.contains(range.startContainer) || !container.contains(range.endContainer)) return null;
+    const range = selection.getRangeAt(0).cloneRange();
+    if (!container.contains(range.startContainer)) return null;
+    if (!container.contains(range.endContainer)) {
+        // Selecting the whole last paragraph ends the browser's range at the start of whatever follows the text.
+        const selected = range.toString().trim();
+        range.setEnd(container, container.childNodes.length);
+        if (range.toString().trim() !== selected) return null;
+    }
     const rawExact = range.toString();
     if (!rawExact.trim()) return null;
     const start = offsetFromBoundary(container, range.startContainer, range.startOffset);
