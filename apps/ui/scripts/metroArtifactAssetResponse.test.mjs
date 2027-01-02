@@ -23,6 +23,7 @@ async function serve(run) {
     }, ['bundle', 'map']);
     const server = createServer((req, res) => {
         res.setHeader('Cache-Control', 'no-store');
+        res.setHeader('Pragma', 'no-cache');
         compression(req, res, () => artifactResponse(req, res));
     });
     await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -68,9 +69,11 @@ test('lets the browser keep a packaged asset that is stored under its own checks
         const kept = await request(origin, `${stored}/asset.bundle`);
         assert.equal(kept.status, 200);
         assert.equal(kept.headers['cache-control'], 'public, max-age=31536000, immutable');
+        assert.equal(kept.headers.pragma, undefined);
         const missing = await request(origin, `${stored}/missing.bundle`);
         assert.equal(missing.status, 404);
         assert.equal(missing.headers['cache-control'], 'no-store');
+        assert.equal(missing.headers.pragma, 'no-cache');
     });
 });
 
