@@ -3,6 +3,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { PluginManifestV2Schema } from '@happier-dev/protocol/plugins/manifest';
+import { resolvePluginStorePathLayout } from '../../../../../apps/cli/src/plugins/store/pathLayout';
+import { readPreparedImmutablePluginGeneration } from '../../../../../apps/cli/src/plugins/store/registry/generationStore';
 import { describe, expect, it } from 'vitest';
 
 import {
@@ -93,22 +95,23 @@ describe('localPackageFixture', () => {
                 manifestVersion: '1.2.3',
             });
 
-            const storeRoot = join(happyHomeDir, 'plugins', 'plugins');
+            const paths = resolvePluginStorePathLayout(happyHomeDir);
+            const generationRoot = paths.generationsDir;
             const registryCommit = JSON.parse(
-                await readFile(join(storeRoot, 'state', 'plugin-registry-current.v1.json'), 'utf8'),
+                await readFile(paths.registryCurrentFilePath, 'utf8'),
             ) as {
                 installationState?: { revisionId?: string };
                 pluginOccurrenceIds?: Record<string, { immutableGenerationId?: string }>;
             };
             const generationId = registryCommit.pluginOccurrenceIds?.['acme.local.state']?.immutableGenerationId;
-            expect(generationId).toEqual(expect.any(String));
+            if (typeof generationId !== 'string') throw new Error('Registry is missing the installed generation ID');
+            const generation = await readPreparedImmutablePluginGeneration({ paths, immutableGenerationId: generationId });
             expect(registryCommit.installationState?.revisionId).toEqual(expect.any(String));
 
             const installationState = JSON.parse(
                 await readFile(
                     join(
-                        storeRoot,
-                        'state-revisions',
+                        paths.stateRevisionsDir,
                         registryCommit.installationState!.revisionId!,
                         'plugin-installations.v1.json',
                     ),
@@ -122,7 +125,8 @@ describe('localPackageFixture', () => {
                     source: expect.objectContaining({
                         locator: pluginRoot,
                         installPolicy: 'link',
-                        resolvedPath: join(storeRoot, 'generations', generationId!),
+                        resolvedPath: join(generationRoot, generationId),
+                        manifestPath: join(generation.rootPath, '.happier-plugin', 'plugin.json'),
                         devWatch: true,
                     }),
                     install: expect.objectContaining({
@@ -138,17 +142,11 @@ describe('localPackageFixture', () => {
                     }),
                 }),
             );
-            const generationRecord = JSON.parse(
-                await readFile(
-                    join(storeRoot, 'generations', generationId!, 'plugin-generation.v1.json'),
-                    'utf8',
-                ),
-            ) as { pluginId?: string; immutableGenerationId?: string };
-            expect(generationRecord).toMatchObject({
+            expect(generation.record).toMatchObject({
                 pluginId: 'acme.local.state',
                 immutableGenerationId: generationId,
             });
-            await expect(readFile(join(storeRoot, 'state', 'plugin-state.v1.json'), 'utf8'))
+            await expect(readFile(join(paths.stateDir, 'plugin-state.v1.json'), 'utf8'))
                 .rejects
                 .toMatchObject({ code: 'ENOENT' });
             await expect(readFile(join(happyHomeDir, 'extensions', 'plugins', 'state', 'plugin-state.v1.json'), 'utf8'))
