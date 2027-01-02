@@ -12436,7 +12436,7 @@ const inputPickerTranslations = { pl: {
         browse: 'Przeglądaj…',
         browseField: ({ field }) => `Przeglądaj: ${field}`,
         unavailable: 'Wtyczka, która udostępnia ten wybór, jest niedostępna. Bieżąca wartość zostaje zachowana.',
-        retired: 'Wtyczka została zaktualizowana podczas wybierania. Spróbuj ponownie.',
+        retired: 'Podczas wybierania wtyczka została zaktualizowana albo jej komputer się rozłączył. Spróbuj ponownie.',
         invalid: 'Tego wyboru nie można tu użyć. Bieżąca wartość zostaje zachowana.',
         failed: 'Nie udało się otworzyć wyboru. Spróbuj ponownie.',
     } } satisfies Pick<Readonly<Record<string, InputPickerTranslation>>, "pl">;

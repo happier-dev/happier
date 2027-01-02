@@ -12401,7 +12401,7 @@ const inputPickerTranslations = { ca: {
         browse: 'Explora…',
         browseField: ({ field }) => `Explora per a ${field}`,
         unavailable: 'El connector que ofereix aquesta opció no està disponible. Es conserva el valor actual.',
-        retired: 'El connector s’ha actualitzat mentre triaves. Torna-ho a provar.',
+        retired: 'Mentre triaves, el connector s’ha actualitzat o el seu ordinador s’ha desconnectat. Torna-ho a provar.',
         invalid: 'Aquesta opció no es pot fer servir aquí. Es conserva el valor actual.',
         failed: 'El selector no s’ha pogut obrir. Torna-ho a provar.',
     } } satisfies Pick<Readonly<Record<string, InputPickerTranslation>>, "ca">;

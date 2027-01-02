@@ -20,7 +20,7 @@ export const inputPickerTranslationsEnglish = { en: {
         browse: 'Browse…',
         browseField: ({ field }) => `Browse for ${field}`,
         unavailable: 'The plugin that provides this choice isn’t available. Your current value is kept.',
-        retired: 'The plugin was updated while you were choosing. Try again.',
+        retired: 'The plugin was updated or its computer went away while you were choosing. Try again.',
         invalid: 'That choice can’t be used here. Your current value is kept.',
         failed: 'The picker couldn’t open. Try again.',
     } } satisfies Pick<Readonly<Record<string, InputPickerTranslation>>, "en">;

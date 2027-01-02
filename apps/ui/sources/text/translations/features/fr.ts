@@ -12434,7 +12434,7 @@ const inputPickerTranslations = { fr: {
         browse: 'Parcourir…',
         browseField: ({ field }) => `Parcourir pour ${field}`,
         unavailable: 'Le plugin qui fournit ce choix n’est pas disponible. Ta valeur actuelle est conservée.',
-        retired: 'Le plugin a été mis à jour pendant ton choix. Réessaie.',
+        retired: 'Pendant ton choix, le plugin a été mis à jour ou son ordinateur s’est déconnecté. Réessaie.',
         invalid: 'Ce choix n’est pas utilisable ici. Ta valeur actuelle est conservée.',
         failed: 'Le sélecteur n’a pas pu s’ouvrir. Réessaie.',
     } } satisfies Pick<Readonly<Record<string, InputPickerTranslation>>, "fr">;

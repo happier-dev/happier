@@ -12410,7 +12410,7 @@ const inputPickerTranslations = { de: {
         browse: 'Durchsuchen…',
         browseField: ({ field }) => `${field} durchsuchen`,
         unavailable: 'Das Plugin für diese Auswahl ist nicht verfügbar. Dein aktueller Wert bleibt erhalten.',
-        retired: 'Das Plugin wurde während der Auswahl aktualisiert. Versuche es erneut.',
+        retired: 'Während der Auswahl wurde das Plugin aktualisiert oder sein Computer getrennt. Versuche es erneut.',
         invalid: 'Diese Auswahl ist hier nicht möglich. Dein aktueller Wert bleibt erhalten.',
         failed: 'Die Auswahl konnte nicht geöffnet werden. Versuche es erneut.',
     } } satisfies Pick<Readonly<Record<string, InputPickerTranslation>>, "de">;

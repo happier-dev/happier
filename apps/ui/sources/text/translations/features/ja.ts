@@ -12356,7 +12356,7 @@ const inputPickerTranslations = { ja: {
         browse: '参照…',
         browseField: ({ field }) => `${field}を参照`,
         unavailable: 'この選択肢を提供するプラグインを利用できません。現在の値はそのままです。',
-        retired: '選択中にプラグインが更新されました。もう一度お試しください。',
+        retired: '選択中にプラグインが更新されたか、そのコンピューターとの接続が切れました。もう一度お試しください。',
         invalid: 'この選択肢はここでは使えません。現在の値はそのままです。',
         failed: 'ピッカーを開けませんでした。もう一度お試しください。',
     } } satisfies Pick<Readonly<Record<string, InputPickerTranslation>>, "ja">;

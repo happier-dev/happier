@@ -12409,7 +12409,7 @@ const inputPickerTranslations = { it: {
         browse: 'Sfoglia…',
         browseField: ({ field }) => `Sfoglia per ${field}`,
         unavailable: 'Il plugin che fornisce questa scelta non è disponibile. Il valore attuale resta invariato.',
-        retired: 'Il plugin è stato aggiornato mentre sceglievi. Riprova.',
+        retired: 'Mentre sceglievi, il plugin è stato aggiornato o il suo computer si è disconnesso. Riprova.',
         invalid: 'Questa scelta non può essere usata qui. Il valore attuale resta invariato.',
         failed: 'Impossibile aprire il selettore. Riprova.',
     } } satisfies Pick<Readonly<Record<string, InputPickerTranslation>>, "it">;

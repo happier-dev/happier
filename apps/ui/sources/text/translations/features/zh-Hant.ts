@@ -12317,7 +12317,7 @@ const inputPickerTranslations = { 'zh-Hant': {
         browse: '瀏覽…',
         browseField: ({ field }) => `瀏覽${field}`,
         unavailable: '提供此選項的外掛程式無法使用。目前的值保持不變。',
-        retired: '選擇期間外掛程式已更新。請再試一次。',
+        retired: '選擇期間外掛程式已更新，或其所在電腦已中斷連線。請再試一次。',
         invalid: '此選項無法在這裡使用。目前的值保持不變。',
         failed: '無法開啟選擇器。請再試一次。',
     } } satisfies Pick<Readonly<Record<string, InputPickerTranslation>>, "zh-Hant">;

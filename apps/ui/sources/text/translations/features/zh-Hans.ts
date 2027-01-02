@@ -12296,7 +12296,7 @@ const inputPickerTranslations = { 'zh-Hans': {
         browse: '浏览…',
         browseField: ({ field }) => `浏览${field}`,
         unavailable: '提供此选项的插件不可用。当前值保持不变。',
-        retired: '选择期间插件已更新。请重试。',
+        retired: '选择期间插件已更新，或其所在电脑已断开连接。请重试。',
         invalid: '此选项不能在这里使用。当前值保持不变。',
         failed: '无法打开选择器。请重试。',
     } } satisfies Pick<Readonly<Record<string, InputPickerTranslation>>, "zh-Hans">;
