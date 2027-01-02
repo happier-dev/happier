@@ -3,7 +3,8 @@ import { randomUUID } from 'node:crypto';
 
 import { createRunDirs } from '../../src/testkit/runDir';
 import { startServerLight, type StartedServer } from '../../src/testkit/process/serverLight';
-import { createTestAuth } from '../../src/testkit/auth';
+import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
+import { createTestAuth, createTestTerminalAuth, type TestAuth } from '../../src/testkit/auth';
 import { createSession } from '../../src/testkit/sessions';
 import {
   createMachineScopedSocketCollector,
@@ -12,13 +13,38 @@ import {
   type SocketCollector,
 } from '../../src/testkit/socketClient';
 import { waitFor } from '../../src/testkit/timing';
-import { fetchMachineIdentity, registerMachineIdentity } from '../../src/testkit/machineIdentity';
+import {
+  buildMachineInstallationProof,
+  createMachineInstallationIdentityFixture,
+  fetchMachineIdentity,
+  registerMachineIdentity,
+} from '../../src/testkit/machineIdentity';
 
 const run = createRunDirs({ runLabel: 'core' });
 
 async function waitForSocket(socket: SocketCollector, context: string): Promise<void> {
   socket.connect();
   await waitFor(() => socket.isConnected(), { timeoutMs: 20_000, context });
+}
+
+async function createEnrolledMachineSocket(baseUrl: string, auth: TestAuth, machineId: string): Promise<SocketCollector> {
+  const terminal = await createTestTerminalAuth(baseUrl, auth);
+  const installation = createMachineInstallationIdentityFixture();
+  const registration = await registerMachineIdentity({ baseUrl, token: terminal.token, machineId, installation });
+  expect(registration.status).toBe(200);
+
+  return createMachineScopedSocketCollector(baseUrl, terminal.token, machineId, {
+    ownership: {
+      installationId: installation.installationId,
+      installationPublicKey: installation.ed25519PublicKeyBase64,
+      installationProof: buildMachineInstallationProof({
+        accountId: readAccountIdFromToken(terminal.token),
+        machineId,
+        installationId: installation.installationId,
+        privateKeyBase64: installation.privateKeyBase64,
+      }),
+    },
+  });
 }
 
 async function assertMachinePresenceUnchanged(params: Readonly<{
@@ -46,11 +72,10 @@ describe('core e2e: machine presence is bound to socket identity', () => {
     const machineAId = randomUUID();
     const machineBId = randomUUID();
 
-    await registerMachineIdentity({ baseUrl: server.baseUrl, token: auth.token, machineId: machineAId });
     await registerMachineIdentity({ baseUrl: server.baseUrl, token: auth.token, machineId: machineBId });
     const machineBBefore = await fetchMachineIdentity({ baseUrl: server.baseUrl, token: auth.token, machineId: machineBId });
 
-    const machineASocket = createMachineScopedSocketCollector(server.baseUrl, auth.token, machineAId);
+    const machineASocket = await createEnrolledMachineSocket(server.baseUrl, auth, machineAId);
     try {
       await waitForSocket(machineASocket, 'machine A socket connected');
 
@@ -78,7 +103,6 @@ describe('core e2e: machine presence is bound to socket identity', () => {
     const machineBId = randomUUID();
     const originalMetadata = `metadata-b:${randomUUID()}`;
 
-    await registerMachineIdentity({ baseUrl: server.baseUrl, token: auth.token, machineId: machineAId });
     await registerMachineIdentity({
       baseUrl: server.baseUrl,
       token: auth.token,
@@ -86,7 +110,7 @@ describe('core e2e: machine presence is bound to socket identity', () => {
       metadata: originalMetadata,
     });
 
-    const machineASocket = createMachineScopedSocketCollector(server.baseUrl, auth.token, machineAId);
+    const machineASocket = await createEnrolledMachineSocket(server.baseUrl, auth, machineAId);
     try {
       await waitForSocket(machineASocket, 'machine A socket connected for metadata update');
       const before = await fetchMachineIdentity({ baseUrl: server.baseUrl, token: auth.token, machineId: machineBId });
@@ -113,7 +137,6 @@ describe('core e2e: machine presence is bound to socket identity', () => {
     const machineBId = randomUUID();
     const originalDaemonState = `daemon-state-b:${randomUUID()}`;
 
-    await registerMachineIdentity({ baseUrl: server.baseUrl, token: auth.token, machineId: machineAId });
     await registerMachineIdentity({
       baseUrl: server.baseUrl,
       token: auth.token,
@@ -121,7 +144,7 @@ describe('core e2e: machine presence is bound to socket identity', () => {
       daemonState: originalDaemonState,
     });
 
-    const machineASocket = createMachineScopedSocketCollector(server.baseUrl, auth.token, machineAId);
+    const machineASocket = await createEnrolledMachineSocket(server.baseUrl, auth, machineAId);
     try {
       await waitForSocket(machineASocket, 'machine A socket connected for daemon-state update');
       const before = await fetchMachineIdentity({ baseUrl: server.baseUrl, token: auth.token, machineId: machineBId });
