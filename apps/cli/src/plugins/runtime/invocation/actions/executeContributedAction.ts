@@ -745,7 +745,9 @@ export async function executeContributedAction(params: Readonly<{
   const declarationAuthority = accountTarget && pressedOnPluginPage
     ? 'present_user' : params.approvalContext?.authority ?? 'account_automation';
   const sharedRequester = params.approvalContext !== undefined && isSharedRequesterActionV1(params.approvalContext);
-  const presentUserArtifactUpdate = accountTarget && actionSurface === 'ui' && presentsOwnUiReview
+  const personOnlyDaemon = action.definition.personOnly === true && typeof action.definition.execution === 'object'
+    && action.definition.execution !== null && 'target' in action.definition.execution && action.definition.execution.target === 'daemon';
+  const presentUserArtifactUpdate = (accountTarget || personOnlyDaemon) && actionSurface === 'ui' && presentsOwnUiReview
     && !replayingApproval && !approvalContextForPress.approvedActionReplay && !sharedRequester
     && !approvalContextForPress.sessionInputSource && !approvalContextForPress.causalPermissionAuthority
     && !approvalContextForPress.foreignPage && !approvalContextForPress.callerSurface;

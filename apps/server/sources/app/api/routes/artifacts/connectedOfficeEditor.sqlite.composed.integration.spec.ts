@@ -5,11 +5,12 @@ import { join } from 'node:path';
 import Fastify from 'fastify';
 import type { ZodTypeProvider } from 'fastify-type-provider-zod';
 import { expect, onTestFinished, test, vi } from 'vitest';
-import { API_TOKEN_FULL_GRANT_V1, createActionExecutor } from '@happier-dev/protocol';
+import { API_TOKEN_FULL_GRANT_V1, PluginActionContributionV2Schema, createActionExecutor } from '@happier-dev/protocol';
 import { ExternalActionExecutionAuthorizationBindingV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { readRestrictedRequesterAccountRefusalV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { ARTIFACT_UPLOAD_PATH_V1 } from '@happier-dev/transfers';
 import { createHostReviewedChildPortV1 } from '@happier-dev/protocol/actions/actionExecutor';
+import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { sealExternalActionRequestV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
@@ -34,15 +35,16 @@ import { createUnavailablePluginServicesFactory } from '../../../../../../cli/sr
 import type { PluginRuntimeOccurrenceId } from '../../../../../../cli/src/plugins/runtime/runtimeSlots';
 import { createManagedPluginSourceCustody } from '../../../../../../cli/src/plugins/runtime/lifecycle/contributions/runtimeIdentity.testkit';
 import { requesterActionContext } from '../../../../../../cli/src/daemon/sessionEncryption/requesterAccountActionContext';
-import { createPluginInvocationActionsService } from '../../../../../../cli/src/plugins/runtime/invocation/services/actions';
-import { createPluginActionCallerMaterializationFixture } from '../../../../../../cli/src/plugins/runtime/invocation/services/actionCaller.testkit';
+import { createExternalActionRuntime } from '../../../../../../cli/src/daemon/externalActions/externalActionRuntime.testkit';
+import { executeContributedAction } from '../../../../../../cli/src/plugins/runtime/invocation/actions/executeContributedAction';
+import { createProductionPluginInvocationServiceOwners } from '../../../../../../cli/src/plugins/runtime/invocation/services/production';
 import { logger } from '../../../../../../cli/src/ui/logger';
 import { createCliArtifactActions } from '../../../../../../cli/src/session/actions/artifactActions';
 import { createEmptyActionAutomationPort, createUnavailableActionTransportDeps } from '../../../../../../cli/src/testkit/actionTransportDeps';
 import { installationKeyPairFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { manifest } from '../../../../../../../packages/plugins/office-editor/src/manifest';
 import { openOfficeDocument } from '../../../../../../../packages/plugins/office-editor/src/openAction';
-import { OFFICE_EDITOR_OPEN, officeEditorLaunch, type OfficeEditorOpenInput } from '../../../../../../../packages/plugins/office-editor/src/openContract';
+import { OFFICE_EDITOR_OPEN, officeEditorLaunch, officeEditorOpenInput, type OfficeEditorOpenInput } from '../../../../../../../packages/plugins/office-editor/src/openContract';
 
 import { signWopiRequest } from '../../../../../../../packages/plugins/office-editor/test/signWopiRequest';
 import { readConnectedRecovery } from '../../../../../../../packages/plugins/office-editor/src/workspaceDocument';
@@ -126,7 +128,7 @@ test.each([
         const authorization = Object.defineProperty({ ...root }, 'requesterAccountProjection', {
             value: { accountEncryptionMode: mode, [requesterActionContext]: { credentials } },
         });
-        return { invoke, authorization, requestId: binding.requestId };
+        return { authorization, requestId: binding.requestId };
     }
     if (mode === 'e2ee' && accessClass === 'restricted') {
         const { authorization } = await authorize(input);
@@ -157,7 +159,12 @@ test.each([
             }
             return result.headers;
         } });
+    const settings = normalizeActionsSettingsV1({ v: 1, actions: {} });
     const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), artifactAction, actionAutomations: automation });
+    const owners = createProductionPluginInvocationServiceOwners({
+        actionExecutor: executor,
+        invokeContributedAction: async () => { throw new Error('Unexpected contributed call'); },
+    });
     const vendor = generateKeyPairSync('rsa', { modulusLength: 2048 });
     const { n, e } = vendor.publicKey.export({ format: 'jwk' });
     const [modulus, exponent] = [n!, e!].map(value => Buffer.from(value, 'base64url').toString('base64'));
@@ -170,38 +177,55 @@ test.each([
     });
 
     async function open(selected: OfficeEditorOpenInput) {
-        const { invoke, authorization, requestId } = await authorize(selected);
+        const { authorization, requestId } = await authorize(selected);
         const decision = { surface: 'ui' as const, authority: 'present_user' as const, runtimeAccountId: owner.id,
             actionRequestId: requestId, serverId: serverIdentityId, serverIdentityId, externalActionTarget: target,
-            externalActionExecutionAuthorization: authorization, actionAutomationPort: automation };
-        const opener = createPluginInvocationActionsService({
-            seed: { plugin: { id: manifest.id, version: manifest.version }, occurrenceId: requestId, surface: 'ui',
-                signal, isOccurrenceCurrent: () => !signal.aborted,
-                ...createPluginActionCallerMaterializationFixture(manifest.id, { machineId: machine.id }), admittedRequesterAccountId: owner.id,
-                approvalContext: decision, reviewedParentByPress: true, presentUserIntent: 'confirmed',
-                reviewedParent: createHostReviewedChildPortV1({ actionId: 'action.invoke', input: invoke,
-                    context: decision, reviewAdmitted: true }).parent },
-            actionExecutor: executor,
-            invokeContributedAction: async () => { throw new Error('Unexpected contributed call'); },
-        });
+            externalActionExecutionAuthorization: authorization, actionAutomationPort: automation,
+            callerInputAuthorization: undefined, requesterSessionBootstrap: undefined,
+            machineAdmission: { machineId: machine.id, installationId: machine.installationId!, actorAccountId: owner.id,
+                custodianAccountId: owner.id, role: 'use' as const, encryptionMode: mode } };
         const route = new AbortController();
         const privateLaunch = Promise.withResolvers<ReturnType<typeof officeEditorLaunch.parse>>();
         let port: number;
-        const context = {
-            signal, surface: 'ui', requesterAccount: { accountId: owner.id },
-            chosenMachine: { machineId: machine.id, installationId: machine.installationId, serverIdentityId, requesterOwned: true },
-            operation: { accept: (value: unknown) => privateLaunch.resolve(officeEditorLaunch.parse(value)),
-                update: () => {}, documentListener: { isRequesterCurrent: async () => true,
-                    publish: async (target: { port: number }) => {
-                        port = target.port;
-                        return { url: 'https://private-route.test/', expiresAt: 12345, signal: route.signal, close: async () => route.abort() };
-                    } } },
-            services: { actions: opener, logger: { warn: () => {} }, fs: { getPluginDataDirectory: async () => directory },
-                connectedAccounts: { listAccounts: async () => ({ status: 'complete',
-                    accounts: [{ account: selection, state: 'connected', connectedAccountBases: [], connectedAccountOrigins: [] }] }) } },
-        } as unknown as PluginInvocationContext;
-        onTestFinished(() => route.abort('connector_exited'));
-        const outcome = openOfficeDocument(selected, context);
+        let context: PluginInvocationContext;
+        let editorOutcome: ReturnType<typeof openOfficeDocument>;
+        const declaration = PluginActionContributionV2Schema.parse(
+            manifest.contributes?.actions?.find(action => action.id === OFFICE_EDITOR_OPEN.localId),
+        );
+        const runtime = createExternalActionRuntime('global', manifest.id, undefined, undefined, undefined, undefined,
+            owners, 'writesRemote', undefined, {
+                localId: OFFICE_EDITOR_OPEN.localId, personOnly: declaration.personOnly,
+                surfaces: declaration.surfaces.filter(surface => surface !== 'voice'),
+                placementBindings: declaration.placementBindings, confirmation: declaration.confirmation, inputSchema: declaration.inputSchema ?? undefined,
+                run: async (actionInput, admitted) => {
+                    // The loopback fixture supplies the socket publication, temporary draft directory and vendor.
+                    context = {
+                        ...admitted,
+                        operation: { accept: (value: unknown) => privateLaunch.resolve(officeEditorLaunch.parse(value)),
+                            update: () => {}, documentListener: { isRequesterCurrent: async () => true,
+                                publish: async (target: { port: number }) => {
+                                    port = target.port;
+                                    return { url: 'https://private-route.test/', expiresAt: 12345, signal: route.signal, close: async () => route.abort() };
+                                } } },
+                        services: { ...admitted.services, fs: { ...admitted.services.fs, getPluginDataDirectory: async () => directory },
+                            connectedAccounts: { ...admitted.services.connectedAccounts, listAccounts: async () => ({ status: 'complete',
+                                accounts: [{ account: selection, displayName: connectionLabel, state: 'connected', connectedAccountBases: [], connectedAccountOrigins: [] }] }) } },
+                    };
+                    editorOutcome = openOfficeDocument(officeEditorOpenInput.parse(actionInput), context);
+                    return await editorOutcome;
+                },
+            });
+        onTestFinished(() => { route.abort('connector_exited'); return runtime.dispose(); });
+        const outcome = executeContributedAction({
+            runtimeRegistry: runtime, actionId: `${manifest.id}/${OFFICE_EDITOR_OPEN.localId}`, input: selected,
+            approvalContext: decision, context: { surface: 'ui', invocationSurface: 'ui', signal },
+            actionsSettings: settings, presentUserIntent: 'confirmed',
+            reviewedChild: createHostReviewedChildPortV1({ actionId: 'action.invoke',
+                input: { action: OFFICE_EDITOR_OPEN, input: selected }, context: decision, reviewAdmitted: true }),
+        }).then(async result => {
+            if (result.matched && result.result.ok && editorOutcome) return editorOutcome;
+            throw new Error(`Open dispatch failed: ${JSON.stringify({ result, transportRefusals, artifactFailures, homeResults })}`);
+        });
         const launch = await Promise.race([privateLaunch.promise, outcome.then(result => {
             throw new Error(`Open settled before launch: ${JSON.stringify({ result, transportRefusals, artifactFailures, homeResults })}`);
         })]);
@@ -217,7 +241,7 @@ test.each([
                 body: body && new Uint8Array(body),
             });
         };
-        return { outcome, request, context };
+        return { outcome, request, context: context! };
     }
     await runWithServerHttpBaseUrl(origin, async () => {
         const create = (id: string) => store.create({ artifactId: id, header: { title: fileName }, binary: { bytes, mime } });
@@ -239,11 +263,7 @@ test.each([
         expect(Buffer.from(await (await retained.request('/contents')).arrayBuffer())).toEqual(bytes);
         expect((await retained.request('', 'LOCK')).status).toBe(200);
         const conflictingSave = await retained.request('/contents', 'PUT', draftBytes);
-        expect((await retained.request('', 'UNLOCK')).status).toBe(200);
-        const refused = await retained.outcome;
-        expect(conflictingSave.status, JSON.stringify({ outcome: refused, transportRefusals, artifactFailures, homeResults })).toBe(409);
-        expect(refused).toMatchObject({ kind: 'refused', code: 'version_mismatch', edition: input.edition,
-            review: { title: connectionLabel, destination }, recovery: { id: expect.any(String) } });
+        expect(conflictingSave.status, JSON.stringify({ transportRefusals, artifactFailures, homeResults })).toBe(409);
         const revisionTwo = { revision: '2', sha256: digest(savedBytes) };
         const currentInput = { ...input, source: { kind: 'artifact' as const, artifactId, revision: '2' }, edition: revisionTwo };
         expect(await readConnectedRecovery({ source: currentInput.source, observedRevision: '2',
@@ -251,6 +271,10 @@ test.each([
             kind: 'connected_recovery', recovery: { opened: input.edition, bytesBase64: draftBytes.toString('base64'),
                 review: { title: connectionLabel, destination } },
         });
+        expect((await retained.request('', 'UNLOCK')).status).toBe(200);
+        const refused = await retained.outcome;
+        expect(refused).toMatchObject({ kind: 'refused', code: 'version_mismatch', edition: input.edition,
+            review: { title: connectionLabel, destination }, recovery: { id: expect.any(String) } });
         const current = await open(currentInput);
         expect((await current.request('', 'LOCK')).status).toBe(200);
         if (loseAnswer) {
@@ -259,18 +283,19 @@ test.each([
             loseUploadAnswer = false;
             expect(lostUploadAnswers).toBeGreaterThan(0);
             expect(unconfirmed.status).not.toBe(200);
-            expect(await store.read(artifactId)).toMatchObject({ revision: { bodyVersion: 3 } });
+            expect(await store.read(artifactId)).toMatchObject({ revision: { bodyVersion: 3 },
+                provenance: { savedBy: { kind: 'person', accountId: owner.id } } });
             expect((await current.request('/contents', 'PUT', draftBytes)).status).toBe(409);
-            expect((await current.request('', 'UNLOCK')).status).toBe(200);
-            const refused = await current.outcome;
-            expect(refused).toMatchObject({ kind: 'refused', code: 'version_mismatch', edition: revisionTwo,
-                recovery: { id: expect.any(String) } });
             expect(await readConnectedRecovery({
                 source: { ...currentInput.source, revision: '3' }, observedRevision: '3',
                 observedSha256: digest(draftBytes), recovery: {},
             }, current.context)).toMatchObject({
                 kind: 'connected_recovery', recovery: { opened: revisionTwo, bytesBase64: draftBytes.toString('base64') },
             });
+            expect((await current.request('', 'UNLOCK')).status).toBe(200);
+            const refused = await current.outcome;
+            expect(refused).toMatchObject({ kind: 'refused', code: 'version_mismatch', edition: revisionTwo,
+                recovery: { id: expect.any(String) } });
             expect(await store.read(artifactId)).toMatchObject({ revision: { bodyVersion: 3 } });
             return;
         }
@@ -279,7 +304,8 @@ test.each([
         expect((await current.request('', 'UNLOCK')).status).toBe(200);
         const revisionThree = { revision: '3', sha256: digest(draftBytes) };
         expect(await current.outcome).toMatchObject({ kind: 'saved', edition: revisionThree });
-        expect(await store.read(artifactId)).toMatchObject({ revision: { bodyVersion: 3 } });
+        expect(await store.read(artifactId)).toMatchObject({ revision: { bodyVersion: 3 },
+            provenance: { savedBy: { kind: 'person', accountId: owner.id } } });
         const reopened = await open({ ...currentInput, source: { ...currentInput.source, revision: '3' }, edition: revisionThree });
         expect(Buffer.from(await (await reopened.request('/contents')).arrayBuffer())).toEqual(draftBytes);
         expect((await reopened.request('', 'LOCK')).status).toBe(200);
