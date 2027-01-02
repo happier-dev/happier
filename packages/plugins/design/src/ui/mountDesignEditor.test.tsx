@@ -5607,11 +5607,12 @@ describe('Studio tools on a brand-new Work', () => {
         }
         configure?.(work);
         await copyDesignWorkToRepo(checkout, { ref, title: 'Pricing', work, ...(assets.length ? { media: { assets } } : {}) });
-        const editFrameFile = async (id: string, layerTree: ReturnType<typeof importDesignHtml>) => {
+        const writeFrameHtml = async (id: string, html: string | Uint8Array) => {
             const manifest = decodeDesignRepoManifest(await readFile(resolve(directory, ref.path))).value;
-            const path = resolve(directory, ref.path, '..', manifest.frames[id]!.file);
-            await writeFile(path, encodeDesignRepoFrame({ ...work.frames[id]!, layerTree }).html);
+            await writeFile(resolve(directory, ref.path, '..', manifest.frames[id]!.file), html);
         };
+        const editFrameFile = (id: string, layerTree: ReturnType<typeof importDesignHtml>) =>
+            writeFrameHtml(id, encodeDesignRepoFrame({ ...work.frames[id]!, layerTree }).html);
 
         const daemon = await createPluginTestkit({ manifest: design.manifest, module: design, services: {
             worktreeEnvironment: { admitCheckout: async () => checkout, readDotenv: async () => undefined, listDotenv: async () => undefined },
@@ -5650,7 +5651,7 @@ describe('Studio tools on a brand-new Work', () => {
         const read = async () => DesignRepoWorkReadResultSchema.parse(
             await invoke(DESIGN_ACTION_IDS.read, { ref, includeAssets: 'scene' }),
         );
-        return { ref, opened, open, read, invoke, editFrameFile, frameId, siblingId, copies, directory, readPaths };
+        return { ref, opened, open, read, invoke, editFrameFile, frameId, siblingId, copies, directory, readPaths, writeFrameHtml };
     }
 
     const checkoutPictures = [
@@ -6392,6 +6393,75 @@ describe('Studio tools on a brand-new Work', () => {
         expect(texts).toContain('Local checkout');
         expect(checkoutLayer(studio.host, siblingId, 'h1[data-sc-layer]')?.textContent).toBe('Local checkout');
         expect(studio.host.querySelector('.dce-repo-notice')?.textContent).toContain('Your draft is still here.');
+    });
+
+    it.each(['without a prior save', 'after New page', 'after a viewport save'] as const)(
+    'saves a restored heading beside hand-written text displaced by a peer edit (%s)', async priorSave => {
+        const image = priorSave === 'without a prior save' ? undefined
+            : createDesignPackageAssetV1('image/png', checkoutPictures[0]!);
+        const { open, invoke, frameId, siblingId, writeFrameHtml } = await checkoutStudioFixture(image);
+        const html = (heading: string, footer: string) =>
+            `<h1 data-node-id="heading">${heading}</h1><p>Pay with card</p><footer data-node-id="footer">${footer}</footer>`;
+        await writeFrameHtml(siblingId, html('Checkout', 'Footer'));
+        const opened = await open();
+        const onStatus = vi.fn<DesignEditorMountInput['onStatus']>();
+        const restore = vi.fn();
+        const structuralAction = priorSave === 'after New page' ? DESIGN_ACTION_IDS.pages : DESIGN_ACTION_IDS.viewports;
+        let priorSaves = 0;
+        let readFailed = false;
+        const studio = await mountBlank({ opened, onStatus, executeAction: async (id, value) => {
+            if (id === 'discussion.list') return emptyDiscussions;
+            if (id === DESIGN_ACTION_IDS.restore) restore(value);
+            if (id === DESIGN_ACTION_IDS.read && priorSaves && !readFailed) {
+                readFailed = true;
+                throw new PluginError({ code: 'network_error', message: 'Checkout read failed.' });
+            }
+            const result = await invoke(id, value);
+            if (id === structuralAction) priorSaves++;
+            return result;
+        } });
+        const layer = (tag: string) => checkoutLayer(studio.host, siblingId, `${tag}[data-sc-layer]`);
+        const press = (label: string) => act(async () => studio.button(label).click());
+        if (image) {
+            await writeFrameHtml(frameId, `<img alt="Peer picture" data-design-asset-id="${image.assetId}" />`);
+            if (priorSave === 'after New page') await press('New page');
+            else await press('Add viewport');
+            await vi.waitFor(() => expect(onStatus.mock.lastCall?.[1]?.label).toBe('Retry'));
+            expect(priorSaves).toBe(1);
+            expect(readFailed).toBe(true);
+        }
+        await writeFrameHtml(siblingId, html('Their heading', 'Their footer'));
+        await typeCheckoutHeading(layer('h1'), 'My heading');
+        if (image) {
+            const retry = onStatus.mock.lastCall?.[1];
+            expect(retry?.label).toBe('Retry');
+            await act(async () => retry!.run());
+        }
+        await vi.waitFor(() => expect(studio.button('Refresh')?.disabled).toBe(false));
+
+        await press('Refresh');
+        await vi.waitFor(() => expect(layer('h1').textContent).toBe('Their heading'));
+        expect(layer('footer').textContent).toBe('Their footer');
+        await press('Undo');
+        expect(layer('h1').textContent).toBe('My heading');
+        const save = onStatus.mock.lastCall?.[1];
+        expect(save?.label).toBe('Save draft');
+        await act(async () => save!.run());
+        await studio.settle();
+
+        const saved = await open();
+        const texts = Object.values(saved.work.frames[siblingId]!.layerTree.nodes)
+            .flatMap(node => node.kind === 'text' ? [node.text] : []).sort();
+        expect({ texts, restoreRequests: restore.mock.calls.length, notice: studio.host.querySelector('.dce-repo-notice [role=alert]')?.textContent })
+            .toEqual({ texts: ['My heading', 'Pay with card', 'Their footer'], restoreRequests: 1, notice: undefined });
+        expect(saved.work.roots).toHaveLength(opened.work.roots.length + Number(priorSave === 'after New page'));
+        if (priorSave === 'after a viewport save') {
+            expect(saved.work.viewports).toContainEqual(expect.objectContaining({ id: 'vp-768', width: 768 }));
+        }
+        if (image) {
+            expect(priorSaves).toBe(1);
+            expect(saved.media?.assets.get(image.assetId)?.bytes).toEqual(image.bytes);
+        }
     });
 
     it('keeps a saved checkout footer when saving the rest of the draft', async () => {

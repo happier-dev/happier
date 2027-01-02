@@ -6,6 +6,7 @@ import {
   DESIGN_REPO_DIRECTORY,
   type DesignRepoRef,
 } from '../actions/designRepoContracts.js';
+import { importDesignHtml } from '../artifacts/designMarkup.js';
 import { editDesignWorkLayers } from '../artifacts/designWorkV1.js';
 import { createPricingWork } from '../testkit/pricingWork.js';
 import type { DesignEditorMountInput } from './mountDesignEditor.js';
@@ -31,6 +32,18 @@ describe('mergeCheckoutDraft', () => {
     expect(mergeCheckoutDraft(previous, draft, previous).parameters).toEqual(draft.parameters);
     expect(mergeCheckoutDraft(previous, previous, refreshed).parameters).toEqual(refreshed.parameters);
     expect(() => mergeCheckoutDraft(previous, draft, refreshed)).toThrow(expect.objectContaining({ code: 'design_invalid_edit' }));
+  });
+
+  it('accepts a restored draft when the checkout already has the same removal', () => {
+    const work = createPricingWork();
+    const [frameId, frame] = Object.entries(work.frames)[0]!;
+    const layerTree = importDesignHtml('<p data-node-id="obsolete">Old paragraph</p><p data-node-id="kept">Kept</p>', {
+      repo: { frameStyles() {}, issue() {} },
+    });
+    const previous = { ...work, frames: { ...work.frames, [frameId]: { ...frame, layerTree } } };
+    const { work: draft } = editDesignWorkLayers(previous, frameId, [{ op: 'delete', nodeId: 'obsolete' }], frame.frameRevision + 1);
+    const refreshed = structuredClone(draft);
+    expect(mergeCheckoutDraft(previous, draft, refreshed)).toEqual(refreshed);
   });
 
   it('keeps the pictures both copies added', () => {

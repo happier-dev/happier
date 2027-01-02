@@ -436,6 +436,8 @@ it.each([
     ['with the same words in front', '<p data-node-id="one">AAA</p>', '<p data-node-id="new">AAA</p><p data-node-id="one">AAA</p>'],
     ['also edited', '<p>AAA</p><p>BBB</p>', '<p>XXX</p><p>AAA, changed</p><p>BBB</p>'],
     ['swapped with its neighbour', '<p>AAA</p><p>BBB</p>', '<p>BBB</p><p>AAA</p>'],
+    ['swapped with a neighbour after a longer paragraph', '<p>Lead</p><p>AAA</p><p>BBB</p>', '<p>Longer lead</p><p>BBB</p><p>AAA</p>'],
+    ['removed a neighbour after a longer paragraph', '<p>Lead</p><p>AAA</p><p>BBB</p>', '<p>Longer lead</p><p>AAA</p>'],
     ['inside a container', '<div><p>AAA</p></div>', '<div><p>XXX</p><p>AAA</p></div>'],
     ['whose paragraph was replaced', '<p data-node-id="one">AAA</p><p data-node-id="two">BBB</p>', '<p data-node-id="new">XXX</p><p data-node-id="two">BBB</p>'],
     ['whose paragraph was replaced by one with the same words', '<p data-node-id="one">AAA</p>', '<p data-node-id="new">AAA</p>'],
@@ -456,6 +458,7 @@ it.each([
 it.each([
     ['added a paragraph after them', '<p>AAA</p><p>BBB</p><p>XXX</p>', ['LOCAL', 'BBB', 'XXX']],
     ['changed the other paragraph', '<p>AAA</p><p>CCC</p>', ['LOCAL', 'CCC']],
+    ['changed both paragraphs and displaced the second', '<p>Longer checkout heading</p><p>CCC</p>', ['LOCAL', 'CCC']],
 ] as const)('saves a recovered draft of hand-written paragraphs when somebody else %s', async (_name, external, expected) => {
     const { port } = await checkout();
     const framePath = join(root, folder, (await seed(port)).frames.Frame!.file);

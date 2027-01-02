@@ -154,14 +154,59 @@ function placesHold(previous: DesignLayerTreeV1, refreshed: DesignLayerTreeV1): 
   });
 }
 
+/**
+ * When raw HTML shifts source offsets, pair layers by their ordered place under the same parent.
+ * This only substitutes vanished place IDs. A named layer or one still present elsewhere must keep its identity.
+ */
+function alignCheckoutPlaces(previous: DesignLayerTreeV1, checkout: DesignLayerTreeV1): DesignLayerTreeV1 {
+  if (placesHold(previous, checkout)) return checkout;
+
+  const pending: [readonly string[], readonly string[]][] = [[previous.roots, checkout.roots]];
+  const checkoutToPrevious = new Map<string, string>();
+  while (pending.length) {
+    const [beforeIds, currentIds] = pending.pop()!;
+    if (beforeIds.length !== currentIds.length) checkoutDraftOverlap();
+    for (const [index, beforeId] of beforeIds.entries()) {
+      const currentId = currentIds[index]!;
+      if (beforeId !== currentId && (!isDesignRepoPlaceId(beforeId) || !isDesignRepoPlaceId(currentId)
+        || Object.hasOwn(checkout.nodes, beforeId) || Object.hasOwn(previous.nodes, currentId))) checkoutDraftOverlap();
+      const before = previous.nodes[beforeId]!;
+      const current = checkout.nodes[currentId]!;
+      if (before.kind !== current.kind) checkoutDraftOverlap();
+      checkoutToPrevious.set(currentId, beforeId);
+      if (before.kind === 'element' && current.kind === 'element') {
+        if (before.namespace !== current.namespace || before.tag !== current.tag) checkoutDraftOverlap();
+        pending.push([before.children, current.children]);
+      }
+    }
+  }
+
+  const previousId = (id: string) => checkoutToPrevious.get(id)!;
+  const aligned = {
+    roots: checkout.roots.map(previousId),
+    nodes: Object.fromEntries(Object.entries(checkout.nodes).map(([id, node]) => [
+      previousId(id), node.kind === 'element' ? { ...node, children: node.children.map(previousId) } : node,
+    ])),
+  };
+  if (!placesHold(previous, aligned)) checkoutDraftOverlap();
+  return aligned;
+}
+
 /** Apply the recovered draft's changes, and those the next edit makes to `editedFrameId`, to the checkout Studio opened during Refresh. */
 export function mergeCheckoutDraft(previous: DesignWorkV1, draft: DesignWorkV1, refreshed: DesignWorkV1, editedFrameId?: string): DesignWorkV1 {
+  let frames = refreshed.frames;
   for (const [id, { layerTree }] of Object.entries(previous.frames)) {
-    const current = refreshed.frames[id]?.layerTree;
-    if (current && (id === editedFrameId || !sameDesignLayerTree(layerTree, draft.frames[id]?.layerTree))
-      && !placesHold(layerTree, current)) checkoutDraftOverlap();
+    const current = refreshed.frames[id];
+    const draftTree = draft.frames[id]?.layerTree;
+    if (!current || (id !== editedFrameId
+      && (sameDesignLayerTree(layerTree, draftTree) || sameDesignLayerTree(current.layerTree, draftTree)))) continue;
+    const aligned = alignCheckoutPlaces(layerTree, current.layerTree);
+    if (aligned !== current.layerTree) {
+      if (frames === refreshed.frames) frames = { ...frames };
+      frames[id] = { ...current, layerTree: aligned };
+    }
   }
-  return applyCheckoutDraftChanges(previous, draft, refreshed);
+  return applyCheckoutDraftChanges(previous, draft, frames === refreshed.frames ? refreshed : { ...refreshed, frames });
 }
 
 /** Apply draft changes when the recipient is already known to use the same layer identities. */
@@ -176,9 +221,11 @@ export function assertCheckoutDraftRemovals(
   previous: DesignWorkV1, draft: DesignWorkV1, refreshed: DesignWorkV1, frameId: string,
   edited: Readonly<{ work: DesignWorkV1; inverse: readonly DesignLayerEditV1[] }>,
 ) {
-  const checkout = refreshed.frames[frameId]?.layerTree.nodes;
-  if (!checkout) return;
-  const before = previous.frames[frameId]?.layerTree.nodes;
+  const currentTree = refreshed.frames[frameId]?.layerTree;
+  if (!currentTree || !edited.inverse.some(step => step.op === 'insert_layers')) return;
+  const beforeTree = previous.frames[frameId]?.layerTree;
+  const checkout = (beforeTree ? alignCheckoutPlaces(beforeTree, currentTree) : currentTree).nodes;
+  const before = beforeTree?.nodes;
   const visible = draft.frames[frameId]?.layerTree.nodes;
   const after = edited.work.frames[frameId]!.layerTree.nodes;
   for (const step of edited.inverse) {
