@@ -8,7 +8,7 @@ Work in the shared checkout `0.3`, together with everybody else.
 apps/stack/bin/hstack-exec --cwd=apps/cli -- pnpm exec vitest run src/utils/fs/writeJsonAtomic.test.ts src/utils/fs/moveFileWithCrossDeviceFallback.test.ts
 ```
 
-- For a focused unit check of the files already in this checkout, use the command above with your own paths. Let the launcher choose placement. It runs here at once, without waiting in line, for up to three named test files. Use `--base=<commit>` only for another revision, and `--patch=<file>` only for work that can't lie in the checkout yet, such as an open database step: those runs wait for a worker. A checkout run cannot verify a separate patch.
+- For a focused unit check of the files already in this checkout, use the command above with your own paths. Let the launcher choose placement. It normally runs here in seconds while there is room. More than three named files go to a worker by themselves; don't split files that belong together for that, add `--local` when they are quick unit tests. Use `--base=<commit>` only for another revision, and `--patch=<file>` only for work that can't lie in the checkout yet, such as an open database step: those runs wait for a worker. A checkout run cannot verify a separate patch.
 - Put related files with the same package, config and options in **one Vitest invocation**. Keep distinct selectors separate when combining them would hide an unmatched case. Write the test first, see it fail, repair the code, see it pass.
 - The types of the files you changed, also here and in about a second: `apps/stack/bin/hstack-exec -- node apps/cli/scripts/typesOfFiles.mjs <files>`.
 - A worker takes the files as they are when the run **starts**, not when you ask for it. Don't edit them while it waits.
