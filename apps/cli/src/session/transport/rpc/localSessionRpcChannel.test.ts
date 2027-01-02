@@ -4,7 +4,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest
 import { execFileSync, spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { lstat, readdir, readFile, rm, writeFile } from 'node:fs/promises';
-import { request as httpRequest } from 'node:http';
+import { Agent, request as httpRequest } from 'node:http';
 import axios from 'axios';
 import tweetnacl from 'tweetnacl';
 import { SESSION_RPC_METHODS, RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
@@ -599,7 +599,7 @@ describe('same-machine Session RPC channel (callSessionRpc router)', () => {
     } finally { await live.retire(); }
   });
 
-  it('reaches the host on the kept connection after the calling process was busy for longer than an idle limit', async () => {
+  it('delivers each request once after the calling process was busy for longer than an idle limit', async () => {
     const registered: string[][] = [];
     const retire = await registerLocalSessionRpcTarget({
       sessionId: SESSION, credentialToken: OWNER, rpcCalls: false,
@@ -611,17 +611,45 @@ describe('same-machine Session RPC channel (callSessionRpc router)', () => {
     try {
       trusted.reads = 0;
       await send('before the rest');
+      expect(trusted.reads).toBe(1);
       // The connection returns to the pool and its idle time starts.
       await new Promise(resolve => setTimeout(resolve, 50));
       // From here on the next thing the event loop does is run the timers that are due.
       await new Promise(resolve => setImmediate(resolve));
-      // No timer or socket event runs here, as on a computer under load. Node closes after 5 s plus 1 s.
+      // No timer or socket event runs here, as on a computer under load.
+      // This exceeds the earlier host timeout, including Node's buffer.
       const busyUntil = performance.now() + 6_500;
       while (performance.now() < busyUntil) { /* busy */ }
+      // The caller can retire the connection as timers resume. Either way,
+      // the request must have a definite result and arrive exactly once.
       await send('after the rest');
       expect(registered).toEqual([['before the rest'], ['after the rest']]);
-      expect(trusted.reads).toBe(1);
     } finally { await retire(); }
+  }, 30_000);
+
+  it('returns a definite result once over an idle connection the caller has not retired', async () => {
+    const live = await host();
+    const agent = new Agent({ keepAlive: true, maxSockets: 1 });
+    // Model a caller whose idle retirement is delayed. Observe the existing
+    // connection's result without allowing the HTTP client to reconnect.
+    agent.keepSocketAlive = () => true;
+    try {
+      const [file] = await findDescriptors(`${testHome}/servers`);
+      const { endpoint } = JSON.parse(await readFile(file!, 'utf8'));
+      const send = (probe: string) => post(endpoint.path, {
+        packet: { method: `${SESSION}:${SESSION_RPC_METHODS.EXECUTION_RUN_LIST}`, params: { probe } },
+        callerAuthority: 'present_user',
+      }, agent);
+      await expect(send('before idle')).resolves.toEqual({ status: 200 });
+      agent.createConnection = (_options, callback) => {
+        callback?.(new Error('The caller lost its established connection before receiving a reply'));
+        return undefined;
+      };
+      // Give the old host timeout and Node's keep-alive buffer time to expire.
+      await new Promise(resolve => setTimeout(resolve, 6_500));
+      await expect(send('after idle')).resolves.toEqual({ status: 200 });
+      expect(live.seen.map(entry => entry.params)).toEqual([{ probe: 'before idle' }, { probe: 'after idle' }]);
+    } finally { agent.destroy(); await live.retire(); }
   }, 30_000);
 
   it('a host adopted by another daemon refuses this process; the call is served through the server instead', async () => {
@@ -1382,10 +1410,10 @@ async function findDescriptors(root: string): Promise<string[]> {
   return out;
 }
 
-function post(socketPath: string, body: unknown): Promise<{ status: number }> {
+function post(socketPath: string, body: unknown, agent?: Agent): Promise<{ status: number }> {
   return new Promise((resolve, reject) => {
     const text = JSON.stringify(body);
-    const req = httpRequest({ socketPath, path: '/v1/session-rpc/call', method: 'POST',
+    const req = httpRequest({ socketPath, agent, path: '/v1/session-rpc/call', method: 'POST',
       headers: { 'content-type': 'application/json', 'content-length': Buffer.byteLength(text) } }, res => {
       res.resume(); res.once('end', () => resolve({ status: res.statusCode ?? 0 }));
     });
