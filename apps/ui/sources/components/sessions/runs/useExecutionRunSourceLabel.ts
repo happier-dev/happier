@@ -3,8 +3,10 @@ import * as React from 'react';
 import type { ExecutionRunResolvedSelection } from '@happier-dev/protocol/execution/runs/requestedConfiguration';
 import { parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 
+import { joinServiceTitle } from '@/components/settings/connectedServices/model/resolveConnectedServicesAuthLabel';
 import { useProjectedQualifiedConnectedAccountTargetPresentations, type ProjectedQualifiedConnectedAccountTarget } from '@/hooks/server/connectedServices/useProjectedQualifiedConnectedAccountTargetPresentations';
 import { useHomeTeamCredentialModelCatalog } from '@/hooks/teams/useHomeTeamCredentialModelCatalog';
+import { maskAccountEmail } from '@/sync/domains/connectedServices/maskAccountEmail';
 import { presentConnectedAccountPurposeTeamResource } from '@/sync/domains/connectedServices/qualifiedConnectedAccountTargetPresentation';
 import { resolveMachineRpcTargetServerId } from '@/sync/runtime/orchestration/serverScopedRpc/resolveMachineRpcTargetServerId';
 
@@ -30,7 +32,7 @@ export function useExecutionRunSourceLabel(
         }
         return targets;
     }, [connectedServices]);
-    const { presentationsByKey } = useProjectedQualifiedConnectedAccountTargetPresentations(resolvedServerId, targets);
+    const { presentationsByKey, serviceTitleByKey } = useProjectedQualifiedConnectedAccountTargetPresentations(resolvedServerId, targets);
     const teamModel = selection?.teamCredentialModel;
     const teamBindings = Object.values(connectedServices?.bindingsByServiceId ?? {}).filter(binding => binding.source === 'team_resource');
     const teamCatalog = useHomeTeamCredentialModelCatalog({ serverId: resolvedServerId,
@@ -60,7 +62,10 @@ export function useExecutionRunSourceLabel(
     // A recorded account this Home no longer lists says nothing about the Run; the row omits it.
     const labels = [...new Set([...targets.map(target => {
         const presentation = presentationsByKey[target.key];
-        return presentation?.targetMissing ? null : presentation?.accessibilityLabel;
+        if (!presentation || presentation.targetMissing) return null;
+        // A Run is read by everybody in its Session: the name alone, and an address only as the App's masked hint.
+        const name = maskAccountEmail(presentation.primaryLabel) ?? presentation.primaryLabel;
+        return joinServiceTitle(serviceTitleByKey[target.key] ?? '', name);
     }), ...teamLabels].filter(Boolean))];
     return labels.join(' · ') || null;
 }

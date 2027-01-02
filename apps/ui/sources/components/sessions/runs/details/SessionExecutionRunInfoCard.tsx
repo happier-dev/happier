@@ -1,4 +1,5 @@
 import { readBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { readSessionModelRefProviderConnectionId } from '@happier-dev/protocol/providers/selection/v2';
 import type { ExecutionRunPublicState } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { parsePermissionIntentAlias } from '@happier-dev/agents/permissions';
 import type { AcpCatalogSnapshotV1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
@@ -95,6 +96,28 @@ function resolveLaunchOriginLabel(run: ExecutionRunPublicState, hostSessionId: s
     return t('executionRuns.details.launchOrigin.externalUnknown');
 }
 
+/** The Agent's own sign-in as the host records it when no account, pool or saved sign-in was used (`describeStartedSignIn`). */
+const COMPUTER_SIGN_IN = 'This computer’s own sign-in';
+const STARTER_SIGN_IN = 'Your own sign-in on this computer';
+
+/**
+ * What a helper runs through, in the Session details' words: the viewer's own name for the account, pool or connection,
+ * the Agent's own sign-in on its computer, or else the host's label, which carries no name. Older Runs recorded nothing.
+ */
+function resolveSignInLabel(signIn: ExecutionRunPublicState['signIn'], names: Readonly<{
+    source: string | null; agent: string | null; starter: string | null; computer: string | null;
+}>): string | null {
+    if (!signIn?.length) return null;
+    if (names.source) return names.source;
+    const label = signIn.map(entry => entry.label).join(' · ');
+    if (label !== COMPUTER_SIGN_IN && label !== STARTER_SIGN_IN) return label;
+    // The host says "your" to whoever started the Run; anybody else reads that person's name.
+    const whose = (label === STARTER_SIGN_IN ? names.starter : null) ?? names.agent;
+    if (!whose) return null;
+    return names.computer ? t('session.collaboration.discussion.controls.startOwnSignIn', { agent: whose, computer: names.computer })
+        : t('connectedServices.purposeTargets.ownSignIn', { agent: whose });
+}
+
 const NO_STARTER_SCOPE = Object.freeze({ serverId: '', accountId: '' });
 
 function useRunStarterName(accountId: string | undefined, serverId: string | null | undefined) {
@@ -186,12 +209,19 @@ export const SessionExecutionRunInfoCard = React.memo((props: Readonly<{
     const nativeModelLabel = resolveRunNativeModelLabel(props.run.backendTarget, props.nativeModelCatalog, props.run.resolvedSelection, props.sessionModels);
     const providerConnections = useProviderSettingsForServer(props.serverId ?? undefined).connections;
     const resolvedSourceLabel = useExecutionRunSourceLabel(props.run.resolvedSelection, props.serverId);
-    // D9: "Inherit session · <route> · <model>" or "Chosen for this run · …" when the host recorded it.
-    const selectionParts = resolveExecutionRunSelectionParts(props.run.resolvedSelection, (connectionId) => (
+    const connectionLabel = (connectionId: string) => (
         providerConnections.find((connection) => connection.id === connectionId)?.displayName ?? null
-    ), resolvedSourceLabel, nativeModelLabel, props.run.requestedConfiguration?.reasoningEffort);
+    );
+    // D9: "Inherit session · <route> · <model>" or "Chosen for this run · …" when the host recorded it.
+    const selectionParts = resolveExecutionRunSelectionParts(props.run.resolvedSelection, connectionLabel, resolvedSourceLabel, nativeModelLabel, props.run.requestedConfiguration?.reasoningEffort);
     const agentAndModelParts = [agentLabel, ...(selectionParts ?? [(modelId && nativeModelLabel(modelId)) ?? modelId])].filter((part): part is string => Boolean(part));
-    const agentAndModel = agentAndModelParts.join(' · ') || null;
+    const connectionId = props.run.resolvedSelection?.modelSelection
+        ? readSessionModelRefProviderConnectionId(props.run.resolvedSelection.modelSelection) : null;
+    const sourceLabel = connectionId ? connectionLabel(connectionId) : resolvedSourceLabel;
+    const signInLabel = resolveSignInLabel(props.run.signIn, {
+        source: sourceLabel, agent: agentLabel, starter: starterName, computer: props.machineName ?? null });
+    // In the menu the account has its own row, so the Agent's row doesn't say it again.
+    const menuAgent = agentAndModelParts.filter(part => !signInLabel || part !== sourceLabel).join(' · ') || null;
     const permissionLabel = resolvePermissionLabel(props.run, agentId);
     // `> 0`, not `typeof === 'number'`: an unrecorded start or finish arrives as 0, and a time or a
     // duration made from it would be presented as though it were a fact (D-8).
@@ -203,7 +233,8 @@ export const SessionExecutionRunInfoCard = React.memo((props: Readonly<{
 
     const facts = React.useMemo<readonly ExecutionRunMenuFact[]>(() => {
         const next: ExecutionRunMenuFact[] = [];
-        if (agentAndModel) next.push({ id: 'agent', label: t('runPage.menu.agent'), value: agentAndModel });
+        if (menuAgent) next.push({ id: 'agent', label: t('runPage.menu.agent'), value: menuAgent });
+        if (signInLabel) next.push({ id: 'account', label: t('connectedServices.authChip.popoverTitle'), value: signInLabel });
         if (props.folder) next.push({ id: 'folder', label: t('sessionPages.info.folder'), value: props.folder.path });
         if (permissionLabel) next.push({ id: 'permissions', label: t('runPage.menu.permissions'), value: permissionLabel });
         if (props.run.runClass === 'bounded' || props.run.runClass === 'long_lived') {
@@ -225,7 +256,7 @@ export const SessionExecutionRunInfoCard = React.memo((props: Readonly<{
         if (props.daemonProcessLine) next.push({ id: 'process', label: t('runPage.menu.process'), value: props.daemonProcessLine });
         next.push({ id: 'run', label: t('runPage.menu.run'), value: props.run.runId });
         return next;
-    }, [agentAndModel, permissionLabel, props.daemonProcessLine, props.folder, props.run.runClass, props.run.runId, startedAtMs, tookSeconds]);
+    }, [menuAgent, permissionLabel, props.daemonProcessLine, props.folder, props.run.runClass, props.run.runId, signInLabel, startedAtMs, tookSeconds]);
 
     // A walkthrough conversation is a talk with what wrote the walkthrough (lab WT3-D3): its own mark, then the
     // model and the machine. The route, permissions and origin stay in ⋯ with the Run's other facts.

@@ -15,7 +15,7 @@ import { useLentHeaderMenuRows } from '@/components/navigation/stackHeaderAction
 const RUN_MENU_WIDTH = 340;
 
 export type ExecutionRunMenuFact = Readonly<{
-    id: 'agent' | 'folder' | 'permissions' | 'kind' | 'started' | 'process' | 'run';
+    id: 'agent' | 'account' | 'folder' | 'permissions' | 'kind' | 'started' | 'process' | 'run';
     label: string;
     value: string;
 }>;
@@ -185,7 +185,7 @@ export const ExecutionRunActionsMenu = React.memo((props: Readonly<{
             testID: `session-run-menu-fact-${fact.id}`,
             label: fact.label,
             // The long facts stand under their name in full; beside it they would push it out of the row.
-            ...(fact.id === 'agent' || fact.id === 'folder' || fact.id === 'run' ? { subtitle: fact.value } : { value: fact.value }),
+            ...(fact.id === 'agent' || fact.id === 'account' || fact.id === 'folder' || fact.id === 'run' ? { subtitle: fact.value } : { value: fact.value }),
         }));
     }, [processLine, props.facts]);
 
