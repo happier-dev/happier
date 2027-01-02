@@ -646,7 +646,10 @@ export async function ensureUiWebExportBuilt(params: { testDir: string; env: Nod
     cacheKey,
     manifestPath: exportedDistManifestPath,
   };
-  if (!clearCache && canReusePersistedUiWebExport(persisted)) return exportedDistDir;
+  if (!clearCache && canReusePersistedUiWebExport(persisted)) {
+    if (process.env.GITHUB_ACTIONS === 'true') console.log(`[ui-web-export] reused ${basename(exportedDistParent)}`);
+    return exportedDistDir;
+  }
 
   const promise = prepareUiWebExport(params, exportedDistParent, persisted, clearCache);
   sharedExport = { root: exportedDistParent, cacheKey, promise };
@@ -696,6 +699,9 @@ async function prepareUiWebExport(
   const buildPromise = withUiWebExportLock(exportedDistLockPath, async (lockLease) => {
     // Another process may have published while we prepared the workspace or waited.
     if (!clearCache && canReusePersistedUiWebExport(persisted)) return exportedDistDir;
+    const buildStartedAt = Date.now();
+    const cacheName = basename(exportedDistParent);
+    if (process.env.GITHUB_ACTIONS === 'true') console.log(`[ui-web-export] building ${cacheName}`);
     const stagingDir = resolvePath(exportedDistParent, `dist-staging-${process.pid}-${Date.now()}`);
     const stdoutPath = resolvePath(params.testDir, 'ui.web.export.stdout.log');
     const stderrPath = resolvePath(params.testDir, 'ui.web.export.stderr.log');
@@ -813,6 +819,9 @@ async function prepareUiWebExport(
       await rename(stagingDir, exportedDistDir);
       writePersistedUiWebExportCacheKey(exportedDistCacheKeyPath, cacheKey);
       writePersistedUiWebExportManifest(exportedDistManifestPath);
+      if (process.env.GITHUB_ACTIONS === 'true') {
+        console.log(`[ui-web-export] published ${cacheName} in ${Math.round((Date.now() - buildStartedAt) / 1000)}s`);
+      }
       return exportedDistDir;
     } catch (error) {
       const stdoutTail = await readFile(stdoutPath, 'utf8').catch(() => '');

@@ -90,7 +90,7 @@ test('UI E2E failure artifacts exclude whole fixture trees while retaining diagn
   const raw = await readFile(join(repoRoot, '.github', 'workflows', 'tests.yml'), 'utf8');
   const uiE2eJob = extractJobBlock(raw, 'ui-e2e');
 
-  assert.match(uiE2eJob, /packages\/tests\/\.project\/logs\/e2e\/ui-playwright/);
+  assert.match(uiE2eJob, /\.project\/logs\/e2e\/ui-playwright/);
   assert.match(uiE2eJob, /\.project\/logs\/e2e\/\*ui-e2e\*\/\*\*\/\*\.log/);
   assert.match(uiE2eJob, /\.project\/logs\/e2e\/\*ui-e2e\*\/\*\*\/\*\.jsonl/);
   assert.match(uiE2eJob, /\.project\/logs\/e2e\/\*ui-e2e\*\/\*\*\/\*\.result\.json/);

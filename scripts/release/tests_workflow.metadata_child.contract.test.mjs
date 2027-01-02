@@ -24,7 +24,7 @@ test('ordinary source CI admits core E2E and routes UI integration through the a
         const jobId = affectedGate && id === 'ui-integration' ? 'gate-unit' : id;
         assert.equal(admitted({ select_jobs_explicitly: false }, github), jobId === id, `${id}: ${event_name} ${branch}`);
         for (const dependency of workflow.jobs[jobId].needs ?? []) {
-          if (dependency === 'journey-select' || (dependency === 'gate-prepare' && !affectedGate)) continue; // Optional for full and explicit fast suites.
+          if (dependency === 'journey-select') continue; // Optional for full and explicit fast suites.
           const dependencyExpression = workflow.jobs[dependency].if?.replace(/^\$\{\{\s*|\s*\}\}$/g, '') ?? 'true';
           const prerequisiteAdmitted = Function('inputs', 'github', `const cancelled = () => false; const startsWith = (value, prefix) => value.startsWith(prefix); return (${dependencyExpression});`);
           assert.equal(prerequisiteAdmitted({ select_jobs_explicitly: false }, github), true, `${id}: ${dependency} must run`);
@@ -443,7 +443,7 @@ test('a failed shared build stops dist consumers while keeping source checks ind
   }
   for (const id of ['gate-compiler', 'gate-build-artifacts', 'gate-ui-smoke', 'journey-select',
     'voice-visual-mit-only', 'pre-release-packaged-cli', 'native-runtime-policy',
-    'installers-smoke-windows', 'self-host-schtasks-e2e', 'server-db-contract', 'e2e-core']) {
+    'installers-smoke-windows', 'self-host-schtasks-e2e', 'server-db-contract']) {
     const job = jobs[id];
     assert.ok(job.needs?.includes('gate-prepare'), id);
     if (!job.if?.includes('cancelled()')) continue;

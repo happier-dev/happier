@@ -7,8 +7,8 @@ describe('resolvePlaywrightWrapperTimeoutFallbackMs', () => {
     expect(resolvePlaywrightWrapperTimeoutFallbackMs({})).toBeGreaterThanOrEqual(90 * 60 * 1000);
   });
 
-  it('keeps CI below the GitHub job timeout so wrapper cleanup can run', () => {
-    expect(resolvePlaywrightWrapperTimeoutFallbackMs({ CI: '1' })).toBe(42 * 60 * 1000);
+  it('leaves CI without its own cutoff unless explicitly configured', () => {
+    expect(resolvePlaywrightWrapperTimeoutFallbackMs({ CI: '1' })).toBeNull();
   });
 
   it('uses the explicit Playwright wrapper timeout override when provided', () => {

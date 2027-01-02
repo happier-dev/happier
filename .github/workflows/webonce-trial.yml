@@ -1,0 +1,553 @@
+name: WEBONCE browser trial
+on:
+  push:
+    branches:
+      - candidate/webonce
+permissions:
+  contents: read
+env:
+  GIT_HTTP_LOW_SPEED_LIMIT: "1000"
+  GIT_HTTP_LOW_SPEED_TIME: "60"
+  HAPPIER_UI_VENDOR_WEB_ASSETS: "0"
+  HAPPIER_PROTOCOL_EXPORTS_REFRESH: "1"
+jobs:
+  gate-prepare:
+    name: Gate — select and prepare shared workspace
+    runs-on: ubuntu-24.04
+    timeout-minutes: 110
+    outputs:
+      node_version: ${{ steps.toolchain.outputs.node_version }}
+    env:
+      HAPPIER_UI_VENDOR_WEB_ASSETS: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      - name: Observe the shared toolchain
+        id: toolchain
+        run: echo "node_version=$(node -p 'process.versions.node')" >> "$GITHUB_OUTPUT"
+      - name: Key the workspace package output cache
+        id: workspace-build-cache-key
+        run: |
+          set -euo pipefail
+          epoch="$(git rev-parse HEAD:pnpm-lock.yaml HEAD:pnpm-workspace.yaml \
+            HEAD:scripts/workspaces/ensureWorkspacePackagesBuilt.mjs \
+            HEAD:scripts/workspaces/buildTypeScriptPackageDist.mjs \
+            HEAD:scripts/workspaces/pruneRetiredCompilerOutputs.mjs \
+            HEAD:scripts/workspaces/workspaceOutputScriptArgs.mjs | sha256sum | cut -c1-16)"
+          echo "prefix=gate-workspace-build-v1-${RUNNER_OS}-${epoch}-" >> "$GITHUB_OUTPUT"
+          echo "packages=$(git rev-parse HEAD:packages)" >> "$GITHUB_OUTPUT"
+      - name: Restore workspace package outputs from an earlier v0.3 run
+        id: workspace-build-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            packages/*/dist
+            packages/plugins/*/dist
+          key: ${{ steps.workspace-build-cache-key.outputs.prefix }}${{ steps.workspace-build-cache-key.outputs.packages }}
+          restore-keys: ${{ steps.workspace-build-cache-key.outputs.prefix }}
+      - name: Install canonical frozen dependencies with the dependency-only cache
+        id: dependencies
+        env:
+          HAPPIER_INSTALL_SCOPE: cli,ui,docs
+        uses: ./.github/actions/install-pnpm-dependencies
+        with:
+          cache-dependencies: "true"
+      - name: Key the canonical Iroh native outputs
+        id: iroh-native-key
+        env:
+          IROH_CACHE_VERSION: v2
+        run: |
+          set -euo pipefail
+          inputs="$(
+            {
+              git rev-parse HEAD:packages/iroh-native/rust HEAD:packages/iroh-native/rust-toolchain.toml \
+                HEAD:packages/iroh-native/package.json HEAD:packages/iroh-native/scripts/build-node-addon.mjs \
+                HEAD:packages/iroh-native/scripts/ensure-rust-toolchain.mjs \
+                HEAD:apps/cli/src/test-setup.ts HEAD:packages/cli-common/src/componentArtifacts/prepareProcessCustodyRuntime.ts
+              cc --version
+              ld --version
+              getconf GNU_LIBC_VERSION
+            } | sha256sum | cut -d ' ' -f 1
+          )"
+          echo "key=gate-iroh-native-${IROH_CACHE_VERSION}-ubuntu-24.04-${RUNNER_ARCH}-${inputs}" >> "$GITHUB_OUTPUT"
+          node --input-type=module <<'NODE' >> "$GITHUB_OUTPUT"
+          import { readFileSync } from 'node:fs';
+          import { readPinnedRustChannel } from './packages/iroh-native/scripts/ensure-rust-toolchain.mjs';
+          console.log('toolchain=' + readPinnedRustChannel(readFileSync('packages/iroh-native/rust-toolchain.toml', 'utf8')));
+          NODE
+      - name: Restore the canonical Iroh native outputs
+        id: iroh-native-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            packages/iroh-native/native
+            apps/cli/.project/tmp/session-holder-publication.json
+            apps/cli/.project/tmp/session-target-holder-*-publication.json
+          key: ${{ steps.iroh-native-key.outputs.key }}
+      - name: Setup pinned Rust for shared native preparation
+        if: steps.iroh-native-cache.outputs.cache-hit != 'true'
+        uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c
+        with:
+          toolchain: ${{ steps.iroh-native-key.outputs.toolchain }}
+      - name: Prepare the canonical Iroh native runtime
+        if: steps.iroh-native-cache.outputs.cache-hit != 'true'
+        run: pnpm --filter @happier-dev/iroh-native run build:native
+      - name: Generate the Protocol source inputs unit suites import
+        run: node packages/protocol/scripts/generate-embedded-feature-policies.mjs
+      - name: Build workspace packages for the compiler and artifact gates
+        id: workspace-build
+        continue-on-error: true
+        run: pnpm run prepare:typecheck:workspaces
+      - name: Prepare the canonical CLI runtime closure
+        if: ${{ steps.workspace-build.outcome == 'success' }}
+        run: pnpm --filter @happier-dev/cli run build:shared --source-dev
+      - name: Setup process-custody Go toolchain
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version-file: apps/cli/native/processcustody/go.mod
+          cache: false
+      - name: Prepare the canonical CLI native process-custody helper
+        run: node --import ./packages/cli-common/registerSourceRuntime.mjs --input-type=module --eval "import { prepareNativeCustody } from './apps/cli/src/test-setup.ts'; await prepareNativeCustody(process.argv[1]);" "$GITHUB_WORKSPACE/apps/cli"
+      - name: Load the prepared Iroh native runtime
+        if: ${{ steps.workspace-build.outcome == 'success' }}
+        run: pnpm --filter @happier-dev/iroh-native run verify:native --package-root "$GITHUB_WORKSPACE/apps/cli/node_modules/@happier-dev/iroh-native"
+      - name: Record the installed dependency tree's admission with the canonical refresh owner
+        run: node apps/stack/scripts/utils/dev_targets/remote_dependency_bootstrap.mjs --adopt-installed --repo-dir="$GITHUB_WORKSPACE"
+      - name: Prepare browser bundles from the current run's source
+        run: |
+          node apps/server/scripts/preparePublicRendererAssets.mjs
+          node apps/ui/scripts/prepareUiBrowserBundles.mjs
+      - name: Archive the current run's coherent preparation
+        env:
+          WORKSPACE_BUILD_OUTCOME: ${{ steps.workspace-build.outcome }}
+        run: |
+          set -euo pipefail
+          archive_paths="$RUNNER_TEMP/gate-prepared-paths"
+          archive_prunes=()
+          : > "$archive_paths"
+          # These are the canonical package/compiler, plugin publisher, native,
+          # unpacker and UI postinstall outputs; never archive a whole checkout.
+          for package in apps/* packages/* packages/plugins/*; do
+            [ -f "$package/package.json" ] || continue
+            for output in dist .happier-plugin; do
+              if [ -d "$package/$output" ]; then
+                printf '%s\0' "$package/$output" >> "$archive_paths"
+                archive_prunes+=(-path "$package/$output" -prune -o)
+              fi
+            done
+          done
+          for output in \
+            packages/iroh-native/native \
+            apps/server/generated/sqlite-client apps/server/generated/mysql-client \
+            apps/server/sources/app/account/profile/render/publicProfileRenderer.generated.mjs \
+            apps/server/sources/app/api/routes/share/publicShareViewerBundle.generated.ts \
+            apps/ui/sources/components/plugins/hostedWeb/guestBootstrap.generated.ts \
+            apps/ui/sources/components/stream/renderers/webview/bundle.generated.ts \
+            apps/cli/tools/unpacked \
+            apps/ui/public/monaco apps/ui/public/vendor apps/ui/public/canvaskit.wasm \
+            apps/ui/public/happier-password-kdf-worker.js apps/ui/public/happier-crypto-worker.js \
+            apps/ui/public/happier-atmosphere-worker.js apps/ui/public/happier-shiki-worker.js \
+            apps/ui/sources/components/atmosphere/backdropWorkletCore.generated.js \
+            packages/protocol/package.json \
+            packages/protocol/src/plugins/ui/hostProvidedProtocolSubpaths.generated.ts \
+            packages/protocol/src/plugins/ui/hostProvidedProtocolModules.generated.ts \
+            packages/protocol/src/plugins/ui/hostProvidedProtocolModuleLoaders.generated.ts \
+            packages/protocol/src/features/embeddedFeaturePolicies.generated.ts; do
+            if [ -e "$output" ]; then
+              printf '%s\0' "$output" >> "$archive_paths"
+              archive_prunes+=(-path "$output" -prune -o)
+            fi
+          done
+          for output in apps/cli/tools/archives/happier-cliproxyapi-managed-* apps/cli/tools/archives/checksums.runtime-assets.sha256 apps/ui/public/pierre-diff-worker*.js; do
+            [ ! -f "$output" ] || printf '%s\0' "$output" >> "$archive_paths"
+          done
+          # Metro consumes the inventory and the assets referenced by it.
+          node --conditions=happier-source --import ./packages/cli-common/registerSourceRuntime.mjs --input-type=module >> "$archive_paths" <<'NODE'
+          import { existsSync } from 'node:fs';
+          import { isAbsolute, relative, sep } from 'node:path';
+          import { resolveBundledPluginUiArtifactsInputPaths, resolveBundledPluginUiArtifactsOutputPath } from './apps/ui/scripts/generateBundledPluginUiArtifacts.mjs';
+
+          const root = process.cwd();
+          const inventory = resolveBundledPluginUiArtifactsOutputPath(root);
+          if (existsSync(inventory)) {
+            const inputs = resolveBundledPluginUiArtifactsInputPaths(inventory);
+            if (!inputs) throw new Error('Cannot archive an incomplete App Plugin UI inventory');
+            for (const input of inputs) {
+              const path = relative(root, input);
+              if (!path || path === '..' || path.startsWith('..' + sep) || isAbsolute(path)) {
+                throw new Error('App Plugin UI inventory refers to an asset outside the prepared workspace');
+              }
+              process.stdout.write(path + '\0');
+            }
+          }
+          NODE
+          # Nested dependencies are already inside the explicit prepared roots.
+          find node_modules apps packages "${archive_prunes[@]}" -type d -name node_modules -prune -print0 >> "$archive_paths"
+          # The CLI closure's readiness exists only after a successful package build.
+          [ "${WORKSPACE_BUILD_OUTCOME:-success}" != success ] || test -f .project/tmp/cli-source-dev-shared-deps-sync.json
+          tar --create --format=posix --file "$RUNNER_TEMP/gate-prepared-workspace.tar" \
+            --exclude='.env' --exclude='.env.*' --exclude='.happier' \
+            --exclude='.project' --null --files-from="$archive_paths"
+          # Only these canonical public build-state files cross the .project boundary.
+          for publication in apps/cli/.project/tmp/{session-holder,session-target-holder-*,process-custody,process-custody-target-*}-publication.json; do
+            [ ! -f "$publication" ] || tar --append --format=posix --file "$RUNNER_TEMP/gate-prepared-workspace.tar" "$publication"
+          done
+          if [ -f .project/tmp/cli-source-dev-shared-deps-sync.json ]; then
+            tar --append --format=posix --file "$RUNNER_TEMP/gate-prepared-workspace.tar" .project/tmp/cli-source-dev-shared-deps-sync.json
+          fi
+          if [ -f apps/cli/.project/tmp/bundled-plugin-publication/failures.json ]; then
+            tar --append --format=posix --file "$RUNNER_TEMP/gate-prepared-workspace.tar" apps/cli/.project/tmp/bundled-plugin-publication/failures.json
+          fi
+          if [ -f .project/tmp/gate-unit-selection.json ]; then
+            tar --append --format=posix --file "$RUNNER_TEMP/gate-prepared-workspace.tar" .project/tmp/gate-unit-selection.json
+          fi
+          ls -lh "$RUNNER_TEMP/gate-prepared-workspace.tar"
+      - name: Publish this run's prepared workspace
+        id: publish-workspace
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: gate-prepared-workspace
+          path: ${{ runner.temp }}/gate-prepared-workspace.tar
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 1
+          overwrite: true
+      - name: Fail preparation when shared packages did not compile
+        if: ${{ steps.workspace-build.outcome == 'failure' }}
+        run: exit 1
+  journey-home-prepare:
+    name: Prepare the shared SQLite journey Home
+    runs-on: ubuntu-22.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      - uses: ./.github/actions/install-pnpm-dependencies
+        env:
+          HAPPIER_INSTALL_SCOPE: none
+      - name: Set up Rust for the runtime's native addon
+        uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c
+        with:
+          toolchain: 1.94.1
+      - name: Build and archive this run's SQLite Home
+        shell: bash
+        env:
+          HAPPIER_E2E_BUILT_HOME_DIR: ${{ runner.temp }}/journey-home
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          started=$SECONDS
+          node packages/protocol/scripts/generate-embedded-feature-policies.mjs
+          node --conditions=happier-source --import=./apps/stack/bin/localSourceRuntimeBootstrap.mjs \
+            --import=./packages/cli-common/registerSourceRuntime.mjs apps/stack/scripts/build/smoke_source_home.mjs "$HAPPIER_E2E_BUILT_HOME_DIR"
+          printf '%s\n' "$GITHUB_SHA" > "$HAPPIER_E2E_BUILT_HOME_DIR/revision"
+          # The Stack producer retains absolute asset paths and links to the frozen install.
+          # Recreate that layout on each hosted runner and check it before starting a journey.
+          printf '%s\n%s\n' "$(pwd -P)" "$HAPPIER_E2E_BUILT_HOME_DIR" > "$HAPPIER_E2E_BUILT_HOME_DIR/runner-layout"
+          tar --create --file "$RUNNER_TEMP/journey-home.tar" --directory "$RUNNER_TEMP" \
+            --exclude=journey-home/source-bundle.json journey-home
+          echo "Home build and archive: $((SECONDS - started)) seconds."
+      - name: Publish this run's SQLite Home
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: journey-home
+          path: ${{ runner.temp }}/journey-home.tar
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 1
+          overwrite: true
+  journey-web-prepare:
+    name: Prepare the shared browser web export
+    needs:
+      - gate-prepare
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: ${{ needs.gate-prepare.outputs.node_version }}
+          package-manager-cache: false
+      - uses: ./.github/actions/install-pnpm-dependencies
+        with:
+          prepared-artifact: gate-prepared-workspace
+      - name: Prepare an alternate source root for the portability check
+        shell: bash
+        run: |
+          set -euo pipefail
+          consumer="$RUNNER_TEMP/webonce-consumer"
+          mkdir -p "$consumer"
+          rsync -a --link-dest="$GITHUB_WORKSPACE" --exclude=/.git --exclude=/.project --exclude=node_modules "$GITHUB_WORKSPACE/" "$consumer/"
+          ln -s "$GITHUB_WORKSPACE/node_modules" "$consumer/node_modules"
+          while IFS= read -r -d "" dependencies; do
+            ln -s "$dependencies" "$consumer/${dependencies#"$GITHUB_WORKSPACE"/}"
+          done < <(find "$GITHUB_WORKSPACE/apps" "$GITHUB_WORKSPACE/packages" -type d -name node_modules -prune -print0)
+      - name: Build and archive the default browser web export
+        run: |
+          node --conditions=happier-source --import ./packages/cli-common/registerSourceRuntime.mjs \
+            packages/tests/scripts/prepare-journey-web-export.mts \
+            "$RUNNER_TEMP/journey-web-export.tar" "$RUNNER_TEMP/journey-web-export-logs"
+      - name: Publish this run's browser web export
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: journey-web-export
+          path: ${{ runner.temp }}/journey-web-export.tar
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 1
+          overwrite: true
+      - name: Verify the published export at the alternate source root
+        shell: bash
+        run: |
+          set -euo pipefail
+          consumer="$RUNNER_TEMP/webonce-consumer"
+          cd "$consumer"
+          unset HAPPIER_E2E_UI_WEB_SOURCE_FINGERPRINT
+          root="$(node --conditions=happier-source --import ./packages/cli-common/registerSourceRuntime.mjs \
+            packages/tests/scripts/prepare-journey-web-export.mts --root)"
+          mkdir -p "$root"
+          tar -xf "$RUNNER_TEMP/journey-web-export.tar" -C "$root"
+          node --conditions=happier-source --import ./packages/cli-common/registerSourceRuntime.mjs --input-type=module <<'JS'
+          import assert from 'node:assert/strict';
+          import { readFile, readdir, rename, utimes, writeFile } from 'node:fs/promises';
+          import { join } from 'node:path';
+          import { ensureUiWebExportBuilt, resolveUiWebExportRootDir } from './packages/tests/src/testkit/process/uiWebExport.ts';
+          import { resolveCoreSourceModeDefaults } from './packages/tests/src/testkit/process/providerSourcePreparation.mjs';
+
+          assert.notEqual(process.cwd(), process.env.GITHUB_WORKSPACE);
+          const root = resolveUiWebExportRootDir({});
+          const [entry, ...otherEntries] = await readdir(root);
+          assert.match(entry, /^cache-/);
+          assert.equal(otherEntries.length, 0);
+          const existingCacheFile = join(root, entry, 'cache-key.json');
+          // A miss stops at the real build preflight, before a second export can start.
+          const testDir = join(existingCacheFile, 'logs');
+          const source = 'apps/ui/index.ts';
+          await writeFile(source + '.portability', await readFile(source));
+          await rename(source + '.portability', source);
+          await utimes(source, new Date('2000-01-01'), new Date('2000-01-01'));
+          const env = {
+            ...process.env,
+            ...resolveCoreSourceModeDefaults(process.env),
+            EXPO_PUBLIC_HAPPIER_SERVER_URL: 'http://127.0.0.1:9411',
+            EXPO_PUBLIC_HAPPY_STORAGE_SCOPE: 'webonce-trial',
+            EXPO_PUBLIC_HAPPIER_SYNC_TUNING_JSON: '{}',
+          };
+          assert.equal(await ensureUiWebExportBuilt({ testDir, env }), join(root, entry, 'dist'));
+          await assert.rejects(ensureUiWebExportBuilt({
+            testDir,
+            env: { ...env, EXPO_PUBLIC_HAPPIER_SOCKET_FORCE_WEBSOCKET: '1' },
+          }), /ENOTDIR/);
+          await writeFile(source, (await readFile(source, 'utf8')) + '\n// WEBONCE portability check\n');
+          await assert.rejects(ensureUiWebExportBuilt({ testDir, env }), /ENOTDIR/);
+          console.log('Alternate-root reuse, runtime settings, source invalidation and bundle variant checks passed');
+          JS
+  journey-ui:
+    name: Journeys — ui-e2e reaching the change / shard ${{ matrix.shard }}
+    needs:
+      - gate-prepare
+      - journey-home-prepare
+      - journey-web-prepare
+    if: ${{ !cancelled() && needs.gate-prepare.result == 'success' && needs.journey-home-prepare.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - shard: 1
+            specs: suites/ui-e2e/session.codex.appServer.dynamicControls.spec.ts,suites/ui-e2e/session.workspaceSplits.spec.ts,suites/ui-e2e/settings.systemStatus.diagnosis.spec.ts,suites/ui-e2e/voice.media.authenticatedDiagnostics.spec.ts
+          - shard: 2
+            specs: suites/ui-e2e/session.direct.codex.browse.openTail.feat.sessions.direct.spec.ts,suites/ui-e2e/session.handoff.fromHeaderAction.feat.sessions.handoff.spec.ts,suites/ui-e2e/session.new.agentPickerTestIds.spec.ts,suites/ui-e2e/sessionList.multiSelectActions.spec.ts,suites/ui-e2e/settings.usageDashboard.spec.ts,suites/ui-e2e/voice.media.daemonStreaming.spec.ts
+          - shard: 3
+            specs: suites/ui-e2e/auth.terminalConnect.daemon.spec.ts,suites/ui-e2e/projects.workspaceDetails.filesScmTerminal.spec.ts,suites/ui-e2e/session.external.nonBundledPublicSourceLifecycle.feat.sessions.direct.spec.ts,suites/ui-e2e/session.organization.pinnedBootstrap.spec.ts,suites/ui-e2e/settings.acpCatalog.spec.ts,suites/ui-e2e/setup.controlPanel.tailscale.deterministicRunner.spec.ts,suites/ui-e2e/voice.permissions.productionLifecycle.spec.ts
+          - shard: 4
+            specs: suites/ui-e2e/projects.checkoutNames.offline.spec.ts,suites/ui-e2e/session.direct.browse.openTail.feat.sessions.direct.spec.ts,suites/ui-e2e/session.modelRefresh.spec.ts,suites/ui-e2e/session.sourceControl.reviewScroll.spec.ts,suites/ui-e2e/sessionList.attentionStatus.spec.ts,suites/ui-e2e/settings.themeProfiles.spec.ts,suites/ui-e2e/voice.media.browserFixture.spec.ts
+          - shard: 5
+            specs: suites/ui-e2e/office.deck.spec.ts,suites/ui-e2e/projects.openRecovery.manifestForm.spec.ts,suites/ui-e2e/session.composerDraftContinuity.spec.ts,suites/ui-e2e/session.external.browse.claudeIndex.feat.sessions.direct.spec.ts,suites/ui-e2e/session.offlineMessages.spec.ts,suites/ui-e2e/sessions.providers.modelSelection.spec.ts,suites/ui-e2e/setup.controlPanel.relayFirst.spec.ts,suites/ui-e2e/voice.output.canonicalSink.spec.ts
+          - shard: 6
+            specs: suites/ui-e2e/connectedServices.quotaSwitchRecovery.feat.connectedServices.quotas.feat.connectedServices.accountFallback.spec.ts,suites/ui-e2e/machines.setup.retainedScript.currentStack.spec.ts,suites/ui-e2e/pathBrowser.directoryInputs.spec.ts,suites/ui-e2e/providers.savedSecretApproval.spec.ts,suites/ui-e2e/session.files.relayFallback.directPeerDisabled.spec.ts,suites/ui-e2e/session.panes.urlSync.backForward.spec.ts,suites/ui-e2e/settings.actions.toolExposure.spec.ts,suites/ui-e2e/setup.welcome.accountServiceSignIn.web.spec.ts,suites/ui-e2e/voice.realtime.webMicRecovery.spec.ts
+          - shard: 7
+            specs: suites/ui-e2e/encryptionOptOut.modeSwitch.readBoth.spec.ts,suites/ui-e2e/markdownEditor.linkBubble.feat.files.markdownRichEditor.spec.ts,suites/ui-e2e/permissionPrompts.composerCard.jumpToTool.spec.ts,suites/ui-e2e/publicShare.workflowAndPluginFallback.spec.ts,suites/ui-e2e/session.files.relayMaxBytes.fallbackLegacy.spec.ts,suites/ui-e2e/session.sourceControl.branches.publish.stash.spec.ts,suites/ui-e2e/settings.agents.codex.authTerminal.spec.ts,suites/ui-e2e/stack.runtimeSnapshot.staticUi.spec.ts,suites/ui-e2e/voice.sidebar.sessionParity.spec.ts
+          - shard: 8
+            specs: suites/ui-e2e/machines.fleetRollout.composed.spec.ts,suites/ui-e2e/office.editor.spec.ts,suites/ui-e2e/prompts.registries.route.spec.ts,suites/ui-e2e/session.files.markdownEditor.feat.files.markdownRichEditor.spec.ts,suites/ui-e2e/session.organization.tags.spec.ts,suites/ui-e2e/session.transcript.catchup.reconnect.spec.ts,suites/ui-e2e/settings.actions.approvalsRequiredToggle.spec.ts,suites/ui-e2e/setup.onboardingWizard.web.spec.ts,suites/ui-e2e/voice.qa.devRoute.spec.ts
+          - shard: 9
+            specs: suites/ui-e2e/firstOpen.storeDirectory.currentStack.spec.ts,suites/ui-e2e/newSession.resumeId.browseFill.spec.ts,suites/ui-e2e/projects.mobileCockpit.spec.ts,suites/ui-e2e/session.direct.opencode.browse.openTail.feat.sessions.direct.spec.ts,suites/ui-e2e/session.new.worktreePicker.spec.ts,suites/ui-e2e/session.subroutes.spec.ts,suites/ui-e2e/sessionList.orderingMode.spec.ts,suites/ui-e2e/setup.controlPanel.localSetup.deterministicRunner.spec.ts,suites/ui-e2e/voice.media.productionCapture.spec.ts
+          - shard: 10
+            specs: suites/ui-e2e/actionApprovals.composerCard.feat.actions.approvals.spec.ts,suites/ui-e2e/auth.pairing.addPhone.desktopQrMobileScan.spec.ts,suites/ui-e2e/details.splitCanvas.spec.ts,suites/ui-e2e/markdownEditor.slashMenu.feat.files.markdownRichEditor.spec.ts,suites/ui-e2e/pets.accountImport.feat.pets.companion.feat.pets.sync.spec.ts,suites/ui-e2e/root.serverOverride.reachability.noManualRetry.spec.ts,suites/ui-e2e/session.files.uploadRenameDelete.downloadZip.spec.ts,suites/ui-e2e/session.sourceControl.partialStaging.spec.ts,suites/ui-e2e/settings.analytics.spec.ts,suites/ui-e2e/unauth.remoteDev.splitShell.spec.ts,suites/ui-e2e/voice.welcome.resumePersistence.spec.ts
+          - shard: 11
+            specs: suites/ui-e2e/agentInput.slashMenu.spec.ts,suites/ui-e2e/automations.authoring.feat.automations.spec.ts,suites/ui-e2e/encryptionOptOut.publicShare.plaintext.spec.ts,suites/ui-e2e/mcp.connectAssistant.pinnedRegistration.spec.ts,suites/ui-e2e/pets.desktopOverlay.settings.feat.pets.companion.spec.ts,suites/ui-e2e/selectionList.largeCatalog.devRoute.spec.ts,suites/ui-e2e/session.folders.dragAndDrop.feat.sessions.folders.spec.ts,suites/ui-e2e/session.subagents.agentsPanel.spec.ts,suites/ui-e2e/settings.mcp.quickInstallPicker.spec.ts,suites/ui-e2e/unauth.splitShell.web.spec.ts,suites/ui-e2e/workflowLibrary.desktopNavigation.spec.ts
+          - shard: 12
+            specs: suites/ui-e2e/auth.homePublicAddress.spec.ts,suites/ui-e2e/composerRefinements.spec.ts,suites/ui-e2e/firstOpen.browser.spec.ts,suites/ui-e2e/mcp.connectAssistant.publicCodex.spec.ts,suites/ui-e2e/pets.sessionState.feat.pets.companion.spec.ts,suites/ui-e2e/serverRetention.visibility.spec.ts,suites/ui-e2e/session.folders.dragGeometry.feat.sessions.folders.spec.ts,suites/ui-e2e/session.terminal.embeddedPty.spec.ts,suites/ui-e2e/settings.notifications.spec.ts,suites/ui-e2e/updates.surface.screens.spec.ts
+          - shard: 13
+            specs: suites/ui-e2e/auth.mtls.autoRedirect.spec.ts,suites/ui-e2e/connectedServices.authChipState.core.spec.ts,suites/ui-e2e/firstOpen.F9.ssh.spec.ts,suites/ui-e2e/mcp.connectAssistant.publicCursor.spec.ts,suites/ui-e2e/pets.settings.feat.pets.companion.spec.ts,suites/ui-e2e/session.actionRail.spec.ts,suites/ui-e2e/session.folders.sidebar.feat.sessions.folders.spec.ts,suites/ui-e2e/session.thinking.markdownRendering.spec.ts,suites/ui-e2e/settings.plugins.details.spec.ts,suites/ui-e2e/voice.daemon.inference.webFallbackParity.spec.ts
+          - shard: 14
+            specs: suites/ui-e2e/auth.mtls.gatewayJourneys.spec.ts,suites/ui-e2e/databaseWorkbench.desktop.composed.spec.ts,suites/ui-e2e/firstOpen.homeWidgets.messages.spec.ts,suites/ui-e2e/mcp.connectAssistant.publicEncrypted.spec.ts,suites/ui-e2e/plugin.packed-targeted-projection.spec.ts,suites/ui-e2e/session.agentTransition.composerAlignment.spec.ts,suites/ui-e2e/session.fork.ancestorPaging.spec.ts,suites/ui-e2e/session.tmux.spawn.attach.spec.ts,suites/ui-e2e/settings.plugins.marketplace.spec.ts,suites/ui-e2e/voice.daemon.stt.batchTranscription.spec.ts
+          - shard: 15
+            specs: suites/ui-e2e/auth.mtls.terminalConnect.daemon.spec.ts,suites/ui-e2e/databaseWorkbench.phone.spec.ts,suites/ui-e2e/firstOpen.homeWidgets.spec.ts,suites/ui-e2e/mcp.connectAssistant.spec.ts,suites/ui-e2e/plugin.ui.currentStack.sessionAgent.spec.ts,suites/ui-e2e/session.board.currentStack.spec.ts,suites/ui-e2e/session.fork.chain.spec.ts,suites/ui-e2e/session.transcript.catchup.smallReconnect.spec.ts,suites/ui-e2e/settings.providers.connections.spec.ts,suites/ui-e2e/voice.hiddenConversation.openFromSidebar.spec.ts
+          - shard: 16
+            specs: suites/ui-e2e/auth.oauth.keyed.github.restore.lostAccess.spec.ts,suites/ui-e2e/databaseWorkbench.shipJourney.composed.spec.ts,suites/ui-e2e/firstOpen.palette.currentStack.spec.ts,suites/ui-e2e/newSession.formSheetResponsiveness.spec.ts,suites/ui-e2e/plugin.ui.currentStack.spec.ts,suites/ui-e2e/session.codex.appServer.forkFromInfo.spec.ts,suites/ui-e2e/session.fork.fromHeaderAction.spec.ts,suites/ui-e2e/session.transcript.catchup.visibilityChange.spec.ts,suites/ui-e2e/settings.providers.sourceReopen.currentStack.spec.ts,suites/ui-e2e/voice.local.autoReturnListening.openConversationParity.spec.ts
+          - shard: 17
+            specs: suites/ui-e2e/auth.oauth.keyless.autoRedirect.github.spec.ts,suites/ui-e2e/desktop.personalHome.realHsetup.spec.ts,suites/ui-e2e/firstOpen.shellBotProject.currentStack.spec.ts,suites/ui-e2e/newSession.machineIdentity.replacement.spec.ts,suites/ui-e2e/plugin.ui.rnw.artifactDelivery.spec.ts,suites/ui-e2e/session.codex.appServer.forkRollback.spec.ts,suites/ui-e2e/session.fork.fromMessage.spec.ts,suites/ui-e2e/session.transcript.findReveal.devRoute.spec.ts,suites/ui-e2e/settings.serverAccountScope.spec.ts,suites/ui-e2e/voice.local.autoReturnListening.spec.ts
+          - shard: 18
+            specs: suites/ui-e2e/auth.oauth.provisioningChoice.optional.plain.github.spec.ts,suites/ui-e2e/desktop.sidebarChrome.windowControls.spec.ts,suites/ui-e2e/firstOpen.signIn.spec.ts,suites/ui-e2e/newSession.namedReplayFixture.spec.ts,suites/ui-e2e/plugins.resourcesBrowser.candidate.spec.ts,suites/ui-e2e/session.direct.backgroundFollow.visibility.feat.sessions.direct.spec.ts,suites/ui-e2e/session.mobileCockpit.spec.ts,suites/ui-e2e/session.transcript.viewportInvariants.spec.ts,suites/ui-e2e/settings.sidebar.pageSearch.spec.ts,suites/ui-e2e/voice.local.cancelDuringAssistantSpeech.spec.ts
+    services:
+      postgres:
+        image: postgres:17@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9
+        env:
+          POSTGRES_DB: happier
+          POSTGRES_USER: happier
+          POSTGRES_PASSWORD: happier
+        ports:
+          - 5432/tcp
+        options: --health-cmd="pg_isready -U happier -d happier" --health-interval=10s --health-timeout=5s --health-retries=10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: ${{ needs.gate-prepare.outputs.node_version }}
+          package-manager-cache: false
+      - uses: ./.github/actions/install-pnpm-dependencies
+        with:
+          prepared-artifact: gate-prepared-workspace
+      - name: Install Playwright browsers
+        uses: ./.github/actions/install-ci-chromium
+      - name: Download this run's SQLite Home
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: journey-home
+          path: ${{ runner.temp }}/journey-home-artifact
+      - name: Restore this run's SQLite Home
+        shell: bash
+        env:
+          HAPPIER_E2E_BUILT_HOME_DIR: ${{ runner.temp }}/journey-home
+        run: |
+          set -euo pipefail
+          tar --extract --same-permissions --file "$RUNNER_TEMP/journey-home-artifact/journey-home.tar" --directory "$RUNNER_TEMP"
+          if ! diff -q "$HAPPIER_E2E_BUILT_HOME_DIR/runner-layout" <(printf '%s\n%s\n' "$(pwd -P)" "$HAPPIER_E2E_BUILT_HOME_DIR"); then
+            echo "::error::SQLite journey Home requires the producer's checkout and bundle paths."
+            exit 1
+          fi
+      - name: Download this run's web export
+        id: download-journey-web
+        if: ${{ needs.journey-web-prepare.result == 'success' }}
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: journey-web-export
+          path: ${{ runner.temp }}/journey-web-export-artifact
+      - name: Restore this run's web export
+        if: ${{ steps.download-journey-web.outcome == 'success' }}
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$(node --conditions=happier-source --import ./packages/cli-common/registerSourceRuntime.mjs \
+            packages/tests/scripts/prepare-journey-web-export.mts --root)"
+          mkdir -p "$root"
+          stage="$(mktemp -d "$root/.restore.XXXXXX")"
+          trap 'rm -rf -- "$stage"' EXIT
+          tar --extract --file "$RUNNER_TEMP/journey-web-export-artifact/journey-web-export.tar" --directory "$stage"
+          entries=("$stage"/cache-*)
+          test "${#entries[@]}" -eq 1
+          entry="${entries[0]}"
+          [[ -f "$entry/dist/index.html" && -f "$entry/cache-key.json" && -f "$entry/export-manifest.json" ]]
+          mv -T -- "$entry" "$root/${entry##*/}"
+      - name: Run selected UI E2E
+        env:
+          # Run 9 used up to 398s for prep and 11s for cleanup, leaving about 3m for reports and upload.
+          HAPPIER_PLAYWRIGHT_WRAPPER_TIMEOUT_MS: "6600000"
+          HAPPIER_E2E_BUILT_HOME_DIR: ${{ runner.temp }}/journey-home
+          DATABASE_URL: postgresql://happier:happier@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/happier?sslmode=disable
+          HAPPIER_DB_CONTRACT_TEMPLATE_URL: postgresql://happier:happier@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/happier?sslmode=disable
+          HAPPIER_DB_CONTRACT_CONTAINER_ID: ${{ job.services.postgres.id }}
+          SPECS: ${{ matrix.specs }}
+        run: |
+          set -euo pipefail
+          export WEBONCE_EVENTS="$RUNNER_TEMP/webonce-test-events.jsonl"
+          export WEBONCE_REPORTER="$RUNNER_TEMP/webonce-reporter.mjs"
+          cat > "$WEBONCE_REPORTER" <<'JS'
+          import { appendFileSync } from 'node:fs';
+
+          function record(event) {
+            appendFileSync(process.env.WEBONCE_EVENTS, JSON.stringify(event) + '\n');
+          }
+
+          export default class WebonceReporter {
+            onBegin(_config, suite) {
+              record({ listed: suite.allTests().length });
+            }
+
+            onTestEnd(test, result) {
+              if (result.status === 'skipped' || result.status === 'interrupted') return;
+              record({ id: test.id, passed: result.status === test.expectedStatus });
+            }
+          }
+          JS
+          config="$(mktemp "$GITHUB_WORKSPACE/packages/tests/.webonce-trial.XXXXXX.mjs")"
+          trap 'rm -f -- "$config"' EXIT
+          cat > "$config" <<'JS'
+          import config from './playwright.ui-ci.config.mjs';
+
+          export default { ...config, reporter: [...config.reporter, [process.env.WEBONCE_REPORTER]] };
+          JS
+          IFS=',' read -r -a specs <<< "$SPECS"
+          pnpm run test:e2e:ui --config "${config##*/}" "${specs[@]}" 2>&1 | tee "$RUNNER_TEMP/webonce-playwright.log"
+        shell: bash
+      - name: Print browser counts and web export events
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --input-type=module - "$RUNNER_TEMP/webonce-test-events.jsonl" <<'JS'
+          import { existsSync, readFileSync } from 'node:fs';
+
+          const path = process.argv[2];
+          let listed = 'unavailable';
+          const results = new Map();
+          if (existsSync(path)) {
+            for (const line of readFileSync(path, 'utf8').trimEnd().split('\n')) {
+              if (!line) continue;
+              const event = JSON.parse(line);
+              if (event.listed !== undefined) listed = event.listed;
+              else results.set(event.id, event.passed);
+            }
+          }
+          const passed = [...results.values()].filter(Boolean).length;
+          console.log(`Tests listed: ${listed}, finished: ${results.size}, passed: ${passed}, failed: ${results.size - passed}`);
+          JS
+          printf '%s\n' 'Web export events:'
+          log="$RUNNER_TEMP/webonce-playwright.log"
+          if [[ ! -f "$log" ]] || ! grep '^\[ui-web-export\] ' "$log"; then
+            printf '%s\n' '(none)'
+          fi
+      - name: Upload UI E2E artifacts (Playwright)
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: journey-ui-e2e-playwright-artifacts-shard-${{ matrix.shard }}
+          compression-level: 0
+          retention-days: 1
+          overwrite: true
+          include-hidden-files: true
+          path: |
+            .project/logs/e2e/ui-playwright
+            .project/logs/e2e/playwright-heartbeat-diagnostic.ndjson
+            .project/logs/e2e/*ui-e2e*/**/*.log
+          if-no-files-found: ignore

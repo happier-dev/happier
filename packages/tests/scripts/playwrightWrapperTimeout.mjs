@@ -1,8 +1,7 @@
 const LOCAL_PLAYWRIGHT_WRAPPER_TIMEOUT_MS = 90 * 60 * 1000;
-const CI_PLAYWRIGHT_WRAPPER_TIMEOUT_MS = 42 * 60 * 1000;
 
-function readPositiveInteger(rawValue) {
-  const parsed = Number.parseInt(String(rawValue ?? '').trim(), 10);
+export function resolveExplicitPlaywrightWrapperTimeoutMs(env = process.env) {
+  const parsed = Number.parseInt(String(env.HAPPIER_PLAYWRIGHT_WRAPPER_TIMEOUT_MS ?? '').trim(), 10);
   return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
 }
 
@@ -12,7 +11,6 @@ function isTruthyCi(rawValue) {
 }
 
 export function resolvePlaywrightWrapperTimeoutFallbackMs(env = process.env) {
-  const explicitTimeoutMs = readPositiveInteger(env.HAPPIER_PLAYWRIGHT_WRAPPER_TIMEOUT_MS);
-  if (explicitTimeoutMs != null) return explicitTimeoutMs;
-  return isTruthyCi(env.CI) ? CI_PLAYWRIGHT_WRAPPER_TIMEOUT_MS : LOCAL_PLAYWRIGHT_WRAPPER_TIMEOUT_MS;
+  return resolveExplicitPlaywrightWrapperTimeoutMs(env)
+    ?? (isTruthyCi(env.CI) ? null : LOCAL_PLAYWRIGHT_WRAPPER_TIMEOUT_MS);
 }
