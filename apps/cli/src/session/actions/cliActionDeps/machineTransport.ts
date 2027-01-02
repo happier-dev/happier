@@ -27,7 +27,9 @@ import type { RpcLocalActionContext } from '@/api/rpc/types';
 import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
 import { resolveSocketRpcSessionAuthorization } from '@happier-dev/protocol/socketRpc';
 import type { ActionExecuteResult, ActionExecutorContext } from '@happier-dev/protocol';
-import { doesExternalActionConsumeRequesterAccountContentV1, getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { doesExternalActionConsumeRequesterAccountContentV1, getActionSpec, isWorkflowStepActionSpecV1 } from '@happier-dev/protocol/actions/actionSpecs';
+import { readWorkflowTokenApprovalSurface } from '@happier-dev/protocol/actions/actionApprovalPolicy';
+import { evaluateApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { configuration } from '@/configuration';
 import { isMachineCliSignIn } from '@/persistence';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -38,7 +40,7 @@ import { CONNECTED_ACCOUNT_AUTHENTICATION_COMMAND_RPC_METHOD, CONNECTED_ACCOUNT_
 import { RpcError } from '@happier-dev/protocol/rpcErrors';
 import { readMachineActionRpcResult } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { EXECUTION_RUN_CAPABILITY_ID } from '@happier-dev/protocol/execution/runs/protocolSupport';
-import { readContextRetainedVerifiedExternalActionRequester, readRetainedVerifiedExternalActionRequester } from '@/daemon/agentIsolation/verifiedExternalActionRequester';
+import { createRunSignInRequiredFailure, readContextRetainedVerifiedExternalActionRequester, readRetainedVerifiedExternalActionRequester } from '@/daemon/agentIsolation/verifiedExternalActionRequester';
 import { areServerProfileIdentifiersEquivalent } from '@happier-dev/protocol/features/payload/capabilities/serverIdentityCapabilities';
 import { canUseAuthenticatedLocalRequesterForScmRpc } from '@/scm/actions/placement';
 import { readAcceptedWorkflowRunId } from '@/daemon/sessionEncryption/acceptedWorkflowRunAuthorization';
@@ -603,11 +605,19 @@ export function createCliMachineActionTransport(
       && input.context?.machineAdmission?.machineId === input.machineId;
     // The Workflow executor admitted the leaf under its stored grant. Its
     // installed claim carries the requester to the native Machine owner.
-    const admittedLocalWorkflowAction = boundToThisMachine && executionAuthorization !== undefined
+    const claimedTokenRun = boundToThisMachine && executionAuthorization !== undefined
       && workflowCaller?.kind === 'workflowRun' && workflowCaller.authorization.principal.kind === 'api'
-      && direct?.workflowRunId === workflowCaller.runId && readAcceptedWorkflowRunId(executionAuthorization) === workflowCaller.runId
-      && (admittedLocalCommand || input.method === RPC_METHODS.DAEMON_WORKSPACE_FILES_SEARCH
-        && input.effectActionId === 'workspace.files.search');
+      && direct?.workflowRunId === workflowCaller.runId && readAcceptedWorkflowRunId(executionAuthorization) === workflowCaller.runId;
+    // A step runs its Action's declared method here, as in a signed-in Run, if the token allows that Action on this computer.
+    const stepSpec = claimedTokenRun && effectSpec?.success ? getActionSpec(effectSpec.data) : undefined;
+    const tokenGrant = input.context?.externalActionCredential?.grant;
+    const grantedStepMethod = stepSpec !== undefined && tokenGrant !== undefined && isWorkflowStepActionSpecV1(stepSpec)
+      && stepSpec.executionPlacement === 'machine' && stepSpec.bindings?.rpcMethod === input.method
+      && evaluateApiTokenGrantV1({ grant: tokenGrant, actionId: stepSpec.id, surface: readWorkflowTokenApprovalSurface(input.context),
+        target: { kind: 'machine', machineId: input.machineId }, targetMachineId: input.machineId }).ok;
+    // The command and the file search run under another method than the one their Action declares.
+    const admittedLocalWorkflowAction = claimedTokenRun && (grantedStepMethod || admittedLocalCommand
+      || input.method === RPC_METHODS.DAEMON_WORKSPACE_FILES_SEARCH && input.effectActionId === 'workspace.files.search');
     // The local receiver still authorizes the directory preflight. Reuse the
     // receiving Machine's admission only for the custodian's exact Start target.
     const directoryAdmission = input.context?.machineAdmission;
@@ -640,7 +650,7 @@ export function createCliMachineActionTransport(
         || admittedLocalRequesterAction || admittedProcessRead || admittedLocalManaged || admittedLocalDiscovery || admittedLocalAction
         || admittedLocalWorkflowAction || admittedPressedComparison)
       && (!getAuthenticatedMachineIngressMethods(Boolean(params.credentials)).has(input.method) || admittedProcessRead || admittedLocalCommand
-        || admittedLocalDirectoryPreflight || admittedLocalDiscovery || admittedLocalAction || admittedLocalWorkflowAction || admittedPressedComparison);
+        || admittedLocalDirectoryPreflight || admittedLocalDiscovery || admittedLocalAction || admittedPressedComparison);
     const needsOwnAccountAdmission = canInvokeDirect && !externalRequest
       && (ownAccountAutomation || signedCustodianPreview)
       && resolveMachineRpcRoutePolicy(input.method).requesterExecutionIsolationRequired === true
@@ -655,7 +665,7 @@ export function createCliMachineActionTransport(
     // A claimed Run calls its own computer in this process, so the Home never sees the method. Its captured
     // admission holds a guest to the role the Home asks for: the Action's own declaration, else the method's policy.
     // Methods with their own requester admission are decided at the receiver.
-    const guestRunAdmission = canInvokeDirect && !externalRequest && workflowCaller?.kind === 'workflowRun'
+    const guestRunAdmission = canInvokeDirect && (!externalRequest || admittedLocalWorkflowAction) && workflowCaller?.kind === 'workflowRun'
       && input.context?.machineAdmission && !isCustodianMachineAdmission(input.context.machineAdmission)
       ? input.context.machineAdmission : undefined;
     const methodPolicy = resolveMachineRpcRoutePolicy(input.method);
@@ -839,6 +849,11 @@ export function createCliMachineActionTransport(
     const childFamily = readReviewedMachineRpcChildFamilyV1({ binding: transportRequester?.authorization.binding,
       effectActionId: input.effectActionId, method: input.method,
       reviewedChild: readHostAdmittedReviewedChildV1(input.context) ?? undefined });
+    // This computer takes these Actions only with the person's own signature, which no token's Run has.
+    if (grantedStepMethod && !childFamily && getAuthenticatedMachineIngressMethods(Boolean(params.credentials)).has(input.method)) {
+      throw createActionExecuteFailureError({ ok: false, errorCode: 'credential_scope_denied',
+        error: createRunSignInRequiredFailure().error, effectAttempted: false });
+    }
     const credentials = childFamily === 'creation' || childFamily === 'setup_plan' || childFamily === 'readiness'
       || childFamily === 'backup_receiver_setup' || childFamily === 'session_project_files_source' || childFamily === 'session_workspace_return_capture'
       || childFamily === 'fleet_vitals' || childFamily === 'registry_agent_install'

@@ -1,10 +1,15 @@
+import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
 import { expect, it, onTestFinished } from 'vitest';
 
 import { AccountApiTokensCreateActionOutputV1Schema } from '@happier-dev/protocol/auth/accountApiTokens';
 import { API_TOKEN_FULL_GRANT_V1, type ApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH } from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
 import { WorkflowInvocationListResultV1Schema, WorkflowRunWaitResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
+import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
+import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows';
 import { prepareCliPrivateLabel } from '../../../../apps/cli/src/api/privateLabels';
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
@@ -17,7 +22,7 @@ const run = createRunDirs({ runLabel: 'workflow-api-token-command-step' });
 type Home = Awaited<ReturnType<typeof startProjectDaemonFixture>>;
 type Account = Awaited<ReturnType<Home['createAccount']>>;
 
-it.each(['plain', 'e2ee'] as const)('runs the command of an approved token start as far as the token reaches on a %s Account', async mode => {
+it.each(['plain', 'e2ee'] as const)('runs the steps of an approved token start as far as the token reaches on a %s Account', async mode => {
   const featureEnv = { HAPPIER_FEATURE_WORKFLOWS__ENABLED: '1', HAPPIER_FEATURE_AUTOMATIONS__ENABLED: '1' };
   const home = await startProjectDaemonFixture({
     testDir: run.testDir(mode),
@@ -35,10 +40,9 @@ it.each(['plain', 'e2ee'] as const)('runs the command of an approved token start
   const { machineId } = computer.target;
   const target = { kind: 'machine' as const, machineId, project: { machineId, directory: computer.workspaceDir } };
 
-  const definition: WorkflowDefinitionV1 = { version: 1, blocks: [
-    { kind: 'action', id: 'command', actionId: 'machines.command.run',
-      input: { command: { kind: 'literal', value: 'echo ready' } } },
-  ] };
+  const actionStep = (id: string, actionId: ActionId, input: Record<string, JsonValue>): WorkflowDefinitionV1['blocks'][number] => ({ kind: 'action', id, actionId,
+    input: Object.fromEntries(Object.entries(input).map(([key, value]) => [key, { kind: 'literal' as const, value }])) });
+  const command: WorkflowDefinitionV1 = { version: 1, blocks: [actionStep('command', 'machines.command.run', { command: 'echo ready' })] };
 
   async function mint(account: Account, grant: ApiTokenGrantV1, limited: boolean) {
     const issue = async (input: Record<string, unknown>) => {
@@ -62,7 +66,7 @@ it.each(['plain', 'e2ee'] as const)('runs the command of an approved token start
     return issue({ tokenId, label });
   }
 
-  async function start(token: string, id: string) {
+  async function start(token: string, id: string, definition = command) {
     const client = connect({ endpoint: home.actionServerApiUrl, token });
     try {
       return await client.actions.workflow.run.start({ runId: id, source: { kind: 'inline', definition },
@@ -71,9 +75,9 @@ it.each(['plain', 'e2ee'] as const)('runs the command of an approved token start
   }
 
   /** Starts with the token. Where the start asks, the person approves exactly this one in the Inbox. */
-  async function startAndFollow(token: string) {
+  async function startAndFollow(token: string, definition = command) {
     const id = randomUUID();
-    const started = await start(token, id);
+    const started = await start(token, id, definition);
     const asked = isHappierActionApprovalRequestCreated(started) ? started : null;
     return await owner.withPersonActionClient(async act => {
       const context = { externalActionTarget: target };
@@ -87,6 +91,7 @@ it.each(['plain', 'e2ee'] as const)('runs the command of an approved token start
       if (!listed.ok) throw new Error(listed.errorCode);
       const { invocationDetails } = WorkflowInvocationListResultV1Schema.parse(listed.result);
       return { asked: asked !== null, ended: WorkflowRunWaitResultV1Schema.parse(ended.result),
+        step: (blockId: string) => invocationDetails?.find(row => row.progress.invocationPath.blockId === blockId),
         command: invocationDetails?.find(row => row.progress.invocationPath.blockId === 'command') };
     });
   }
@@ -95,6 +100,24 @@ it.each(['plain', 'e2ee'] as const)('runs the command of an approved token start
   const ran = await startAndFollow(await mint(owner, API_TOKEN_FULL_GRANT_V1, false));
   expect.soft(ran).toMatchObject({ asked: true, ended: { observation: 'terminal', run: { state: 'succeeded' } },
     command: { index: { lifecycle: 'completed' }, progress: { result: { exitCode: 0, stdout: expect.stringContaining('ready') } } } });
+
+  // Its other steps on the computer run too: making a folder, listing skills and creating a branch.
+  const git = (...args: string[]) => execFileSync('git', ['-c', 'user.name=fixture', '-c', 'user.email=fixture@example.test', ...args],
+    { cwd: computer.workspaceDir, encoding: 'utf8' });
+  git('init'); git('commit', '--allow-empty', '-m', 'start');
+  const makeFolder = (path: string) => actionStep('folder', 'daemon.filesystem.createDirectory', { rootPath: computer.workspaceDir, path });
+  const full = await mint(owner, API_TOKEN_FULL_GRANT_V1, false);
+  const worked = await startAndFollow(full, { version: 1, blocks: [makeFolder('made-by-token'),
+    actionStep('skills', 'skills.found.list', { machineId }),
+    actionStep('branch', 'scm.branch.create', { cwd: computer.workspaceDir, name: 'from-token', checkout: false })] });
+  expect.soft(worked.ended, JSON.stringify(['folder', 'skills', 'branch'].map(id => worked.step(id)?.progress.reason)))
+    .toMatchObject({ observation: 'terminal', run: { state: 'succeeded' } });
+  expect.soft(existsSync(join(computer.workspaceDir, 'made-by-token'))).toBe(true);
+  expect.soft(git('branch', '--list', 'from-token')).toContain('from-token');
+  // The computer takes this read only with the person's own signature. The step says so.
+  const signed = await startAndFollow(full, { version: 1, blocks: [actionStep('security', 'machines.security.inspect', { machineId })] });
+  expect.soft(signed.step('security')).toMatchObject({ index: { lifecycle: 'failed' },
+    progress: { reason: { code: 'credential_scope_denied', message: 'This Run needs your own sign-in.' } } });
 
   const limited = (ids: string[], machines: string[]) => mint(owner, { ...API_TOKEN_FULL_GRANT_V1,
     actions: { families: [], ids } as ApiTokenGrantV1['actions'], targets: { sessions: [], machines } }, true);
@@ -124,4 +147,7 @@ it.each(['plain', 'e2ee'] as const)('runs the command of an approved token start
     reason: unlisted.command?.progress.reason }).toMatchObject({ asked: false, state: 'failed', lifecycle: 'failed', reason: {
     code: 'credential_scope_denied',
     message: 'The token does not allow machines.command.run, so create a token that allows it or start as yourself.' } });
+  const folder = await startAndFollow(await limited(['workflow.run.start'], [machineId]), { version: 1, blocks: [makeFolder('not-made')] });
+  expect.soft(folder.step('folder')).toMatchObject({ index: { lifecycle: 'failed' }, progress: { reason: { code: 'credential_scope_denied' } } });
+  expect(existsSync(join(computer.workspaceDir, 'not-made'))).toBe(false);
 });
