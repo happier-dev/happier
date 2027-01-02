@@ -70,6 +70,7 @@ export function createClaudeBackgroundTaskCauses(publish: (event: ClaudeTaskCaus
         hasUnanswered: ledger.hasUnanswered,
         answersOtherThan: ledger.answersOtherThan,
         takeCause: ledger.takeCause,
+        dropUnanswered: ledger.dropUnanswered,
         /** The turn is over: its calls can't start background work any more. */
         endTurn(): void {
             for (const [toolCallId, turnId] of toolCalls) {

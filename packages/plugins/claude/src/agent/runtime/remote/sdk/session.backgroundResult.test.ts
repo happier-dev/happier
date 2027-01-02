@@ -56,7 +56,9 @@ describe('Claude results after reopening', () => {
 /** One open Session, fed with the rows Claude Code 2.1.353 writes on stdout. */
 function openClaude(options: Readonly<{ enableSessionWorkState?: boolean }> = {}) {
     const exec = createSdkExecFixture({ providerExitOwnership: 'direct', acknowledgePrompts: false });
-    const ctx = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service, { exec: exec.service });
+    const recordSnapshot = vi.fn(async (_input: unknown) => ({ status: 'recorded' }));
+    const ctx = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service,
+        { exec: exec.service, accountUsage: { recordSnapshot } });
     const sessionId = 'claude-background';
     const operations = createClaudeAgentSdkTurnOperations({
         ctx, directory: '/tmp/claude-project', launchEnv: {}, permissionMode: 'default', happierSessionId: sessionId, publishTranscriptMessages: true, ...options,
@@ -71,8 +73,8 @@ function openClaude(options: Readonly<{ enableSessionWorkState?: boolean }> = {}
     const emit = (row: Record<string, unknown>) => exec.emit({ session_id: '20cfb13d-b6d8-4502-a28a-d54a94962b8c', ...row });
     const message = (content: Record<string, unknown>) => emit({ type: 'assistant', message: { role: 'assistant', content: [content] } });
     const claude = {
-        exec, emit, operations, events,
-        send: (turnId: string) => runtime.send({ inputIds: [`${turnId}-input`], input: { text: turnId }, delivery: { kind: 'newTurn', turnId } }),
+        exec, emit, operations, events, recordSnapshot,
+        send: (turnId: string, text = turnId) => runtime.send({ inputIds: [`${turnId}-input`], input: { text }, delivery: { kind: 'newTurn', turnId } }),
         steer: (turnId: string) => runtime.send({ inputIds: [`${turnId}-steer`], input: { text: `${turnId} steer` }, delivery: { kind: 'steer', turnId } }),
         says: (text: string) => message({ type: 'text', text }),
         ends: () => emit({ type: 'result', subtype: 'success', is_error: false, num_turns: 1, result: '', queued_turn_count: 0 }),
@@ -258,6 +260,155 @@ describe('Claude answers the end of its own background work', () => {
         await claude.emit({ type: 'user', tool_use_result: { isAsync: true, status: 'async_launched', agentId: taskId },
             message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: `toolu_${taskId}`, content: `Async agent launched successfully.\nagentId: ${taskId}` }] } });
     };
+
+    it.each([
+        { task: 'Bash', queued: false, wake: 'refused' },
+        { task: 'Bash', queued: false, wake: 'assistant refusal' },
+        { task: 'Bash', queued: false, wake: 'accepted with extra usage' },
+        { task: 'Agent', queued: false, wake: 'accepted after reset' },
+        { task: 'Bash', queued: true, wake: null },
+        { task: 'Bash', queued: false, wake: 'assistant limit' },
+        { task: null, queued: false, wake: null },
+        { task: 'Bash', queued: false, wake: '401 result' },
+        { task: 'Agent', queued: false, wake: '401 assistant' },
+        { task: 'Bash', queued: true, wake: '401 result' },
+        { task: null, queued: false, wake: '401 result' },
+    ])('settles a Claude provider refusal with task=$task, unread input=$queued, outcome=$wake', async ({ task, queued, wake }) => {
+        const claude = openClaude({ enableSessionWorkState: true });
+        const now = Date.now();
+        const resetsAt = Math.floor(now / 1000) + 3600;
+        const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+        const taskId = 'running-task';
+        const refusedInput = 'answer my refused question';
+        const accepted = wake?.startsWith('accepted');
+        const authRefusal = wake?.startsWith('401') === true;
+        const refusalText = authRefusal ? 'Failed to authenticate. API Error: 401 OAuth token has expired.' : "You've hit your 5-hour limit";
+        const announceLimit = (reset = resetsAt) => claude.emit({
+            type: 'rate_limit_event', rate_limit_info: { status: 'rejected', rateLimitType: 'five_hour', utilization: 1, resetsAt: reset },
+        });
+        const assistantRefusal = () => claude.emit({
+            type: 'assistant', error: authRefusal ? 'authentication_failed' : 'rate_limit',
+            api_error_status: authRefusal ? 401 : 429, isApiErrorMessage: true,
+            message: { role: 'assistant', content: [{ type: 'text', text: refusalText }] },
+        });
+        const refusal = (fromTask: boolean) => claude.emit({
+            type: 'result', subtype: authRefusal ? 'error_during_execution' : 'success',
+            is_error: true, api_error_status: authRefusal ? 401 : 429,
+            ...(authRefusal ? { errors: [refusalText] } : { result: refusalText }), queued_turn_count: queued ? 1 : 0,
+            ...(fromTask ? { origin: { kind: 'task-notification' } } : {}),
+        });
+        const taskResult = 'The background work wrote its result.';
+        try {
+            const sent = claude.send('limited-turn', refusedInput);
+            await claude.emit({ type: 'system', subtype: 'init' });
+            await claude.hasSent(1);
+            await claude.reachesMessage();
+            await expect(sent).resolves.toEqual({ status: 'admitted' });
+
+            const process = await claude.exec.spawnClient.mock.results[0]!.value;
+            const disposeProcess = vi.spyOn(process, 'dispose');
+            if (task === 'Bash') await claude.startsCommand(taskId);
+            if (task === 'Agent') await launchesAgent(claude, taskId);
+
+            const pending = queued ? claude.steer('limited-turn') : null;
+            void pending?.catch(() => undefined);
+            if (queued) {
+                await claude.hasSent(2);
+                const unread = claude.exec.written.filter(value => (value as { type?: string }).type === 'user').at(-1) as { uuid: string };
+                await claude.emit({ type: 'command_lifecycle', state: 'queued', command_uuid: unread.uuid });
+            }
+
+            const writesAtLimit = claude.exec.written.length;
+            if (!authRefusal) await announceLimit();
+            if (wake === 'assistant limit' || wake === '401 assistant') await assistantRefusal();
+            await refusal(false);
+            await vi.waitFor(() => expect(claude.story()).toEqual(['limited-turn: turn-failed']));
+            const originalFailure = claude.events.find(event => event.kind === 'turn-failed');
+            if (!authRefusal) {
+                await vi.waitFor(() => expect(JSON.stringify(claude.recordSnapshot.mock.calls))
+                    .toContain(String(resetsAt * 1000)));
+            }
+            expect(originalFailure).toMatchObject({ diagnostic: { details: authRefusal
+                ? { failureCause: { httpStatus: 401 } }
+                : { usageLimit: { limitCategory: 'usage_limit' } } } });
+            if (queued || !task) {
+                await vi.waitFor(() => expect(disposeProcess).toHaveBeenCalledTimes(1));
+                return;
+            }
+
+            expect(disposeProcess).not.toHaveBeenCalled();
+            if (wake === 'accepted after reset') clock.mockReturnValue(resetsAt * 1000 + 1);
+            await claude.emit({
+                type: 'system', subtype: 'task_notification', task_id: taskId, tool_use_id: `toolu_${taskId}`,
+                status: 'completed', uuid: 'task-ended', summary: taskResult,
+            });
+            await vi.waitFor(() => expect(claude.events.some(event =>
+                event.kind === 'tool-result' && event.toolCallId === `toolu_${taskId}`
+                && event.isError !== true && JSON.stringify(event.output).includes(taskResult),
+            )).toBe(true));
+            await claude.emit({ type: 'system', subtype: 'init' });
+            if (accepted) {
+                if (wake === 'accepted with extra usage') {
+                    await claude.emit({ type: 'rate_limit_event', rate_limit_info: {
+                        status: 'rejected', rateLimitType: 'five_hour', resetsAt, overageStatus: 'allowed', isUsingOverage: true,
+                    } });
+                }
+                await claude.says(taskResult);
+                await claude.emit({ type: 'result', subtype: 'success', is_error: false, num_turns: 1,
+                    result: taskResult, queued_turn_count: 0, origin: { kind: 'task-notification' } });
+                await vi.waitFor(() => expect(claude.story()).toContain(`${claude.turnStarts()[1]?.turnId}: turn-complete`));
+                expect(claude.turnStarts()[1]).toMatchObject({ startedBy: 'provider', causedByTurnId: 'limited-turn' });
+            } else {
+                // Refusing this native turn must not replace the first reset or publish another error.
+                if (!authRefusal) await announceLimit(resetsAt + 3600);
+                if (wake === 'assistant refusal' || wake === '401 assistant') {
+                    await assistantRefusal();
+                    await claude.emit({ type: 'result', subtype: 'error_during_execution', is_error: true,
+                        errors: [], origin: { kind: 'task-notification' } });
+                } else {
+                    await refusal(true);
+                }
+            }
+            expect(claude.exec.written).toHaveLength(writesAtLimit);
+
+            clock.mockReturnValue(resetsAt * 1000 + 1);
+            const retry = claude.send('retry-turn', refusedInput);
+            await claude.hasSent(2);
+            await claude.reachesMessage();
+            await expect(retry).resolves.toEqual({ status: 'admitted' });
+            await claude.says('The refused question is answered.');
+            await claude.ends();
+            await vi.waitFor(() => expect(claude.story()).toContain('retry-turn: turn-complete'));
+            const next = claude.send('host-held-turn', 'the host held this until the retry settled');
+            await claude.hasSent(3);
+            await claude.reachesMessage();
+            await expect(next).resolves.toEqual({ status: 'admitted' });
+            await claude.says('The later question is answered.');
+            await claude.ends();
+            await vi.waitFor(() => expect(claude.story()).toContain('host-held-turn: turn-complete'));
+            expect(claude.events.filter(event => event.kind === 'turn-failed')).toEqual([originalFailure]);
+            expect(claude.turnStarts()).toHaveLength(accepted ? 4 : 3);
+            const backgroundTurn = claude.turnStarts()[1]?.turnId;
+            expect(claude.story()).toEqual([
+                'limited-turn: turn-failed',
+                ...(accepted ? [`${backgroundTurn}: ${taskResult}`, `${backgroundTurn}: turn-complete`] : []),
+                'retry-turn: The refused question is answered.', 'retry-turn: turn-complete',
+                'host-held-turn: The later question is answered.', 'host-held-turn: turn-complete',
+            ]);
+            expect(claude.exec.written.filter(row => (row as { type?: string }).type === 'user')).toEqual([
+                expect.objectContaining({ message: { role: 'user', content: refusedInput } }),
+                expect.objectContaining({ message: { role: 'user', content: refusedInput } }),
+                expect.objectContaining({ message: { role: 'user', content: 'the host held this until the retry settled' } }),
+            ]);
+            expect(claude.recordSnapshot.mock.calls.flat().map(call => JSON.stringify(call)).join(' '))
+                .not.toContain(String((resetsAt + 3600) * 1000));
+            expect(claude.exec.spawnClient).toHaveBeenCalledTimes(1);
+            expect(disposeProcess).not.toHaveBeenCalled();
+        } finally {
+            clock.mockRestore();
+            await claude.dispose();
+        }
+    });
 
     it.each([
         { ends: 'agent-b', who: 'its own Agent' },

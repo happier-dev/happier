@@ -520,6 +520,10 @@ export class ClaudeSdkQuery implements AsyncIterableIterator<SDKMessage> {
         return apiKeySource === 'pending' ? null : apiKeySource;
     }
 
+    hasUnacknowledgedPrompt(): boolean {
+        return this.promptSettlement.hasUnacknowledgedSubmission();
+    }
+
     settleForegroundResult(message: SDKMessage) {
         return this.promptSettlement.settleForegroundResult(message);
     }

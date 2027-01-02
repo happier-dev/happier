@@ -80,6 +80,9 @@ export function createClaudePromptSettlementTracker() {
     }
 
     return {
+        hasUnacknowledgedSubmission(): boolean {
+            return pendingAcknowledgements.size > 0;
+        },
         hasPendingAcknowledgement(uuid: string): boolean {
             return pendingAcknowledgements.has(uuid);
         },
