@@ -20622,7 +20622,11 @@ describe('runHostSessionRuntime', () => {
         resultContract: { kind: 'text' }, execution: { kind: 'session', sessionId: harness.session.sessionId, localInputId } },
     }));
     // HTTP is the real storage/currentness boundary; the context consumer, schemas and codecs remain real.
-    const post = vi.spyOn(axios, 'post').mockImplementation(async (_url, body) => {
+    const post = vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
+      // A starting Session also reads its Project; only Workflow requests are counted here.
+      if (String(url).endsWith('/v1/account/project-rows/list')) {
+        return { status: 200, data: { status: 'listed', coverage: 'complete', rows: [] } };
+      }
       const operation = (body as Readonly<{ operation: string }>).operation;
       requests.push(operation);
       const data = operation === 'delivery.pull' ? { runs: bound ? [{ run, acceptedEnvelope,
