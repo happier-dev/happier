@@ -14628,7 +14628,7 @@ settingsSession: {
             googleGeminiStt: {
                 provider: {
                     title: 'Google Gemini（音訊）',
-                    subtitle: '使用 Gemini 多模態模型轉錄音訊。',
+                    subtitle: "錄音會傳送給 Google，由 Gemini 轉成文字。需要 Gemini API 金鑰。",
                     detail: '谷歌 Gemini',
                 },
                 apiKey: {

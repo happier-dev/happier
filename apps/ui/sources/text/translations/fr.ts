@@ -17062,7 +17062,7 @@ settingsSession: {
       googleGeminiStt: {
         provider: {
           title: "Google Gemini (audio)",
-          subtitle: "Transcrire l’audio avec les modèles multimodaux Gemini.",
+          subtitle: "Ton enregistrement est envoyé à Google et Gemini le transcrit. Nécessite une clé API Gemini.",
           detail: "Google Gemini",
         },
         apiKey: {

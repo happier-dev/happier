@@ -17481,7 +17481,7 @@ settingsSession: {
       googleGeminiStt: {
         provider: {
           title: "Google Gemini（音声）",
-          subtitle: "Gemini のマルチモーダルモデルで音声を文字起こしします。",
+          subtitle: "録音は Google に送られ、Gemini が文字にします。Gemini の API キーが必要です。",
           detail: "Gemini（Google）",
         },
         apiKey: {

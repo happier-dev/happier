@@ -19,7 +19,9 @@ import { getLocalTtsProviderSpec } from '@/voice/settings/panels/localTts/provid
 import { applyVoiceConversationsMode, resolveVoiceDictationSttSource } from '@happier-dev/protocol/voice/settings/providerSelection';
 import { createDefaultVoiceProviderRegistry } from '@/voice/registry/defaultRegistry';
 
+import { t } from '@/text';
 import { buildVoiceConversationsPipeline, buildVoiceDictationPipeline } from './voicePipelineSteps';
+import { resolveVoicePipelineWhere } from './presentVoicePipeline';
 
 const machine = { machineId: 'machine-a', machineLabel: 'Computer' };
 const blocked: VoiceRoleReadiness = {
@@ -28,6 +30,15 @@ const blocked: VoiceRoleReadiness = {
 };
 
 describe('Dictation pipeline', () => {
+    it.each([null, 'machine-a'])('never says sound stays here when it is processed elsewhere (computer: %s)', (reachableMachineId) => {
+        const where = (sttProviderId: string) => resolveVoicePipelineWhere(buildVoiceDictationPipeline({
+            sttProviderId, sttTitle: 'Recognition', localNeuralExecution: 'device', readiness: null,
+            machine: { ...machine, reachableMachineId },
+        }).steps[0]!).text;
+        expect(where('happier.voice.google/gemini-stt')).toBe('Google');
+        expect(where('device')).toBe(t('settingsVoice.pages.privacy.deviceAudio'));
+        expect(where('local_neural')).toBe(t('settingsVoice.pages.pipeline.onThisDevice'));
+    });
     it.each(['hosted', 'same_as_local'] as const)('places %s hosted recognition in the cloud', (sttBinding) => {
         const registry = createDefaultVoiceProviderRegistry();
         const hosted = applyVoiceConversationsMode(voiceSettingsDefaults, registry, 'hosted')!;

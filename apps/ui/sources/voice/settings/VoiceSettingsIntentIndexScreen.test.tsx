@@ -110,7 +110,7 @@ describe('VoiceSettingsIntentIndexScreen', () => {
         ['settings.voice.intent.dictation', [
           `${t('settingsVoice.pages.pipeline.hear')}: ${t('settingsVoice.local.deviceStt')}`,
           `${t('settingsVoice.pages.pipeline.write')}: ${t('settingsVoice.pages.pipeline.intoYourMessageTitle')}`,
-        ], t('settingsVoice.pages.pipeline.onThisDevice')],
+        ], t('settingsVoice.pages.privacy.deviceAudio')],
         ['settings.voice.intent.conversations', [
           `${t('settingsVoice.pages.pipeline.hear')}: ${t('settingsVoice.local.deviceStt')}`,
           `${t('settingsVoice.pages.pipeline.think')}: ${t('settingsVoice.pages.pipeline.theSessionYoureIn')}`,

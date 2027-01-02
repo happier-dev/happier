@@ -16772,7 +16772,7 @@ settingsSession: {
       googleGeminiStt: {
         provider: {
           title: "Google Gemini（音频）",
-          subtitle: "使用 Gemini 多模态模型转录音频。",
+          subtitle: "录音会发送给 Google，由 Gemini 转成文字。需要 Gemini API 密钥。",
           detail: "谷歌 Gemini",
         },
         apiKey: {

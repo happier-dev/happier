@@ -19124,7 +19124,7 @@ const enSettingsVoice = {
     googleGeminiStt: {
       provider: {
         title: 'Google Gemini (audio)',
-        subtitle: 'Transcribe audio using Gemini multimodal models.',
+        subtitle: "Your recording goes to Google, and Gemini writes it down. Needs a Gemini API key.",
         detail: 'Google Gemini',
       },
       apiKey: {

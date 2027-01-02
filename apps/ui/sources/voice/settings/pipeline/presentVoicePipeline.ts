@@ -3,6 +3,7 @@ import { getLanguageDisplayNameForCode } from '@/constants/Languages';
 import { getPreferredLanguage, t } from '@/text';
 import type { VoiceRoleReadiness } from '@/voice/registry/readiness';
 import type { VoiceSettingsPipeline, VoiceSettingsPipelineStep } from '@/voice/settings/projectVoiceSettingsPipeline';
+import { localizeVoiceDisclosure } from '@/voice/settings/projectVoiceProcessingDisclosures';
 
 import type { VoiceReadinessTone } from './VoiceReadinessGlyph';
 import { isVoiceReadinessCouldNotCheck, resolveVoiceProviderReadinessPresentation } from '../panels/voiceProviderReadinessPresentation';
@@ -95,6 +96,11 @@ export function resolveVoiceReadinessWord(tone: VoiceReadinessTone | null): stri
 }
 
 export function resolveVoicePipelineWhere(step: VoiceSettingsPipelineStep): Readonly<{ text: string; icon: IconName }> {
+    // What is called from here or from the Voice computer but processed elsewhere is never said to stay there.
+    if (step.processing === 'device_speech') return { text: t('settingsVoice.pages.privacy.deviceAudio'), icon: 'laptop' };
+    if (step.processing === 'cloud') return {
+        text: step.destination ? localizeVoiceDisclosure(step.destination) : t('settingsVoice.pages.pipeline.inTheCloud'), icon: 'cloud',
+    };
     switch (step.placement.kind) {
         case 'machine':
             return {

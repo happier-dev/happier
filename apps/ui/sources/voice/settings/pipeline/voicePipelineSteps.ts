@@ -65,6 +65,15 @@ function speechPlacement(
     return { kind: 'this_device' };
 }
 
+/** Who gets what a speech step is given: this hardware, the device's own speech service, or the service the engine declares. */
+function speechProcessing(registry: VoiceProviderRegistry, providerId: string, role: 'stt' | 'tts'): Pick<VoiceSettingsPipelineStep, 'processing' | 'destination'> {
+    const disclosure = projectVoiceSpeechProcessingDisclosure(registry, providerId, role);
+    if (disclosure?.localProcessing) return { processing: 'local' };
+    if (providerId === 'device') return { processing: 'device_speech' };
+    return disclosure?.facts
+        ? { processing: 'cloud', destination: role === 'stt' ? disclosure.facts.audioDestination : disclosure.facts.processor } : {};
+}
+
 function agentTitle(agentId: string): string {
     return isBundledAgentId(agentId) ? resolveAgentCatalogTitle(agentId) : agentId;
 }
@@ -86,12 +95,6 @@ export function buildLocalVoiceConversationSteps(
     const tts = parseLocalVoiceTtsSettings(cfg.tts);
     const sttSpec = getLocalSttProviderSpec(stt.provider);
     const ttsSpec = getLocalTtsProviderSpec(tts.provider);
-    const speechProcessing = (providerId: string, role: 'stt' | 'tts'): VoiceSettingsPipelineStep['processing'] => {
-        const disclosure = projectVoiceSpeechProcessingDisclosure(registry, providerId, role);
-        if (disclosure?.localProcessing) return 'local';
-        if (providerId === 'device') return 'device_speech';
-        return disclosure?.facts ? 'cloud' : undefined;
-    };
     const think: VoiceSettingsPipelineStep = adapter.adapterId === 'local_conversation' && adapter.config.conversationMode === 'agent'
         ? {
             roles: ['think'],
@@ -114,7 +117,7 @@ export function buildLocalVoiceConversationSteps(
             roles: ['hear'],
             engine: { kind: 'speech', providerId: stt.provider, title: sttSpec?.title ?? stt.provider },
             placement: speechPlacement(registry, stt.provider, stt.localNeural?.execution ?? null, machine, sttSpec),
-            processing: speechProcessing(stt.provider, 'stt'),
+            ...speechProcessing(registry, stt.provider, 'stt'),
             readiness: speechReadiness?.hear ?? null,
         },
         think,
@@ -122,7 +125,7 @@ export function buildLocalVoiceConversationSteps(
             roles: ['speak'],
             engine: { kind: 'speech', providerId: tts.provider, title: ttsSpec?.title ?? tts.provider },
             placement: speechPlacement(registry, tts.provider, tts.localNeural?.execution ?? null, machine, ttsSpec),
-            processing: speechProcessing(tts.provider, 'tts'),
+            ...speechProcessing(registry, tts.provider, 'tts'),
             readiness: speechReadiness?.speak ?? null,
         },
     ];
@@ -229,6 +232,7 @@ export function buildVoiceDictationPipeline(input: Readonly<{
                 engine: { kind: 'speech', providerId: input.sttProviderId, title: input.sttTitle },
                 placement: speechPlacement(registry, input.sttProviderId, input.localNeuralExecution, input.machine,
                     getLocalSttProviderSpec(input.sttProviderId, 'dictation_stt')),
+                ...speechProcessing(registry, input.sttProviderId, 'stt'),
                 readiness: input.readiness,
             },
             {

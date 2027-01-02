@@ -1,3 +1,4 @@
+import type { LocalizedDisclosure } from './projectVoiceProcessingDisclosures';
 import type { VoiceRoleReadiness } from '@/voice/registry/readiness';
 import type { VoiceServiceMark } from '@happier-dev/plugin-sdk/voice';
 
@@ -6,6 +7,8 @@ export type VoiceSettingsPipelineStep = Readonly<{
     engine: Readonly<{ kind: 'service' | 'speech' | 'agent' | 'session' | 'message'; title: string; providerId?: string; agentId?: string; /** A service's public identity declaration. */ mark?: VoiceServiceMark }>;
     placement: Readonly<{ kind: 'this_device' | 'machine' | 'cloud' | 'session' | 'message'; machineId?: string; machineName?: string; /** Message placement: the language text is written in; null is automatic. */ language?: string | null }>;
     processing?: 'local' | 'device_speech' | 'cloud';
+    /** The outside service that gets this step's sound or text, as its engine declares it. */
+    destination?: LocalizedDisclosure;
     /** Exactly the selected role's canonical readiness; null means not established, not ready. */
     readiness: VoiceRoleReadiness | null;
     progress?: Readonly<{ done: number; total: number }> | null;

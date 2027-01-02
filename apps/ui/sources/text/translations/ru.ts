@@ -17041,7 +17041,7 @@ settingsSession: {
       googleGeminiStt: {
         provider: {
           title: "Google Gemini (аудио)",
-          subtitle: "Расшифровывайте аудио с помощью мультимодальных моделей Gemini.",
+          subtitle: "Запись отправляется в Google, и Gemini превращает её в текст. Нужен ключ API Gemini.",
           detail: "Gemini от Google",
         },
         apiKey: {
