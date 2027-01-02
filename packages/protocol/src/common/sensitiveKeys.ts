@@ -75,7 +75,8 @@ export function splitSensitiveDiagnosticKeySegments(input: string): readonly str
   const normalized = input
     .trim()
     .replace(/([a-z0-9])([A-Z])/g, '$1-$2')
-    .replace(/([A-Z]+)([A-Z][a-z])/g, '$1-$2')
+    // Without the guard at the start it would begin again at every letter of a long word in capitals.
+    .replace(/(?<![A-Z])([A-Z]+)([A-Z][a-z])/g, '$1-$2')
     .toLowerCase();
   return normalized.split(/[^a-z0-9]+/u).filter(Boolean);
 }

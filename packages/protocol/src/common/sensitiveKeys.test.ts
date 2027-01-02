@@ -49,6 +49,13 @@ describe('base diagnostic credential-key classifier', () => {
     }
   });
 
+  // Work that grows with the square of the word takes far longer than a test may run.
+  it('reads a very long word in capitals', () => {
+    const [word, ...others] = splitSensitiveDiagnosticKeySegments('A'.repeat(100_000));
+    expect(word === 'a'.repeat(100_000)).toBe(true);
+    expect(others).toEqual([]);
+  });
+
   it('keeps count and prose names out of the credential vocabulary', () => {
     expect(splitSensitiveDiagnosticKeySegments('accessToken')).toEqual(['access', 'token']);
     for (const key of ['sessionCount', 'tokenCount', 'secretary']) {

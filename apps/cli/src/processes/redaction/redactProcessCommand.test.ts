@@ -140,6 +140,16 @@ describe('secrets in raw Windows text, addresses, assignments and whole shell co
     it('reads the name of an address parameter only from the last # on', () => {
         expect(redactProcessCommand('open https://x.test/reset?password#page=2')).toBe('open https://x.test/reset?password#page=2');
     });
+    // Work that grows with the square of the word takes far longer than a test may run.
+    it('reads a very long word', () => {
+        const word = 'a'.repeat(200_000);
+        const shown = `node ${word} https://[REDACTED]@h`;
+        expect(redactProcessCommand(`node ${word} https://me:abc123@h`) === shown).toBe(true);
+        expect(redactProcessCommand(['node', word, 'https://me:abc123@h']) === shown).toBe(true);
+    });
+    it.each(['1https://', 'x_git+ssh://', '-a1.b://'])('hides the password behind a scheme that other signs touch: %s', scheme => {
+        expect(redactProcessCommand(`open ${scheme}me:abc123@h`)).toBe(`open ${scheme}[REDACTED]@h`);
+    });
     it('reads an argument with very many --env=', () => {
         expect(redactProcessCommand(['docker', `${'--env='.repeat(20_000)}DB_PASS=abc123`])).toMatch(/--env=DB_PASS=\[REDACTED\]$/u);
     });

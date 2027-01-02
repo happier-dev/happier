@@ -10,7 +10,8 @@ const HAPPIER_SECRET_FLAG_PATTERN = new RegExp(String.raw`(^|\s)(?:"(${HAPPIER_S
 const SECRET_ENV_NAME_SOURCE = '(?=[A-Za-z_])[A-Za-z0-9_]*(?:api[-_]?key|auth|bearer|passphrase|password|passwd|pwd|secret|token|_pass(?![A-Za-z0-9_]))[A-Za-z0-9_]*';
 const QUOTED_SECRET_ENV_ASSIGNMENT_PATTERN = new RegExp(String.raw`(^|[\s=])(?:"((?:--env=)?${SECRET_ENV_NAME_SOURCE})=(?:\\[\s\S]|[^"\\])*(?:"|$)|'((?:--env=)?${SECRET_ENV_NAME_SOURCE})=[^']*(?:'|$))`, 'gi');
 const SECRET_ENV_ASSIGNMENT_PATTERN = new RegExp(`((?:^|[\\s{,=])${SECRET_ENV_NAME_SOURCE}=)(${SECRET_VALUE_SOURCE})`, 'gi');
-const URL_USERINFO_PATTERN = /([A-Za-z][A-Za-z0-9+.-]*:\/\/)[^\s\/?#"'<>]*@/gu;
+// Looks back for the scheme only from `://`: searching for the scheme first would begin again at every letter of a long word.
+const URL_USERINFO_PATTERN = /:\/\/(?<=[A-Za-z][A-Za-z0-9+.-]*:\/\/)[^\s\/?#"'<>]*@/gu;
 const URL_PARAMETER_PATTERN = /([?&#]([^\s"'?&#=]+)=)[^\s"'&#]+/gu;
 const BEARER_PATTERN = /\bBearer\s+[A-Za-z0-9._~+/=-]+/gi;
 const PROVIDER_KEY_PATTERN = /\b(?:sk|pk|rk|ghp|github_pat|glpat|xox[baprs])[-_][A-Za-z0-9._-]{8,}\b/g;
@@ -251,7 +252,7 @@ export function redactProcessTextWith(command: string, isPrivateContainer: Priva
     .replace(QUOTED_SECRET_ENV_ASSIGNMENT_PATTERN, (_match, prefix: string, doubleQuotedName: string | undefined, singleQuotedName: string | undefined) =>
       `${prefix}${doubleQuotedName ?? singleQuotedName}=[REDACTED]`)
     .replace(SECRET_ENV_ASSIGNMENT_PATTERN, (_match, prefix: string) => `${prefix}[REDACTED]`)
-    .replace(URL_USERINFO_PATTERN, (_match, scheme: string) => `${scheme}[REDACTED]@`)
+    .replace(URL_USERINFO_PATTERN, '://[REDACTED]@')
     .replace(URL_PARAMETER_PATTERN, (match, prefix: string, name: string) => isSensitiveProcessDiagnosticKey(name) ? `${prefix}[REDACTED]` : match)
     .replace(HAPPIER_SECRET_FLAG_PATTERN, (_match, boundary: string, doubleFlag: string | undefined, singleFlag: string | undefined, prefix: string | undefined) =>
       `${boundary}${prefix ?? `${doubleFlag ?? singleFlag}=`}[REDACTED]`)
