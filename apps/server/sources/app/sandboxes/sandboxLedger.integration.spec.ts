@@ -136,6 +136,12 @@ it('counts a rental settled without a price once the operator sets one', async (
         entries: [{ ...provider, standardHourUsd: 2 }], limits: { monthlySpendUsd: 1 },
     }));
     expect(spend.refusal).toMatchObject({ code: 'spend_limit_reached', spendingLimit: { period: 'month' } });
+    const check = (standardHourUsd?: number, monthlySpendUsd = 1) => inTx(tx => readHomeComputeSpendInTx(tx,
+        [{ ...provider, standardHourUsd, monthlySpendUsd }], endedAt, { entries: [] }));
+    expect((await check(2)).monthlyLimitedProviders.has(provider.id)).toBe(true);
+    expect((await check()).monthlyLimitedProviders.has(provider.id)).toBe(false);
+    expect((await check(0)).monthlyLimitedProviders.has(provider.id)).toBe(false);
+    expect((await check(0, 0)).monthlyLimitedProviders.has(provider.id)).toBe(true);
 });
 
 it.each(['wake', 'renewal'] as const)('refuses %s after the payer removes a settled provider', async operation => {
@@ -167,6 +173,60 @@ it.each(['wake', 'renewal'] as const)('refuses %s after the payer removes a sett
     const refusal = operation === 'wake' ? inTx(tx => reopenHomeComputerInTx(tx, input))
         : inTx(tx => extendHostedSandboxLeaseInTx(tx, input));
     await expect(refusal).rejects.toMatchObject({ code: 'spend_limit_reached', spendingLimit: { period: 'month' } });
+});
+
+it.each([
+    { operation: 'wake', standardHourUsd: 0.5, monthlySpendUsd: 1, erase: false },
+    { operation: 'renewal', standardHourUsd: 0.5, monthlySpendUsd: 1, erase: true },
+    { operation: 'wake', standardHourUsd: 4, monthlySpendUsd: 1.01, erase: true },
+    { operation: 'renewal', standardHourUsd: 4, monthlySpendUsd: 5.01, erase: false },
+] as const)('uses the settled amount for $operation at $standardHourUsd (erased: $erase)', async ({
+    operation, standardHourUsd, monthlySpendUsd, erase,
+}) => {
+    const startedAt = new Date('2029-08-03T10:00:00Z');
+    const now = new Date('2029-08-03T10:30:00Z');
+    const spender = await db.account.create({ data: { encryptionMode: 'plain' } });
+    const requester = await db.account.create({ data: { encryptionMode: 'plain' } });
+    const entry = { id: randomUUID(), provider: { pluginId: 'happier.machine.e2b', localId: 'e2b' },
+        state: 'active', standardHourUsd: 2, monthlySpendUsd } satisfies HomeComputeProviderV1;
+    vi.stubEnv('HAPPIER_COMPUTE_ACCESS', JSON.stringify({ who: 'everyone', standardHoursPerPersonPerMonth: 10 }));
+    vi.stubEnv('HAPPIER_COMPUTE_PROVIDERS', JSON.stringify([entry]));
+    onTestFinished(() => { vi.unstubAllEnvs(); });
+    const start = async (accountId: string, at: Date) => {
+        const lease = await reserveHostedSandboxLease({ accountId, managedMachineId: randomUUID(), provider: entry.id,
+            resourceTier: 'large_4vcpu_8gb', now: at });
+        await inTx(tx => beginHostedSandboxLeaseInTx(tx, { leaseId: lease.id, fenceToken: lease.fenceToken,
+            providerResourceId: lease.id, resource: { machineId: lease.id }, startedAt: at }));
+        return lease;
+    };
+    const settle = (lease: Awaited<ReturnType<typeof start>>, status: 'settled' | 'hibernated') =>
+        inTx(tx => settleHostedSandboxLeaseInTx(tx, { leaseId: lease.id, fenceToken: lease.fenceToken, endedAt: now, status }));
+    await settle(await start(spender.id, startedAt), 'settled');
+    expect(await db.sandboxCreditEntry.findMany({ where: { accountId: spender.id, bucket: entry.id } }))
+        .toMatchObject([{ credits: 500, settledSpendMilliUsd: 1000n }]);
+    if (erase) {
+        await inTx(async tx => {
+            await anonymizeAccountProviderSpendInTx(tx, spender.id, now);
+            await tx.account.delete({ where: { id: spender.id } });
+        });
+        expect(await db.sandboxCreditEntry.count({ where: { accountId: spender.id } })).toBe(0);
+    }
+    const standing = await start(requester.id, now);
+    if (operation === 'wake') await settle(standing, 'hibernated');
+    vi.stubEnv('HAPPIER_COMPUTE_PROVIDERS', JSON.stringify([{ ...entry, standardHourUsd }]));
+
+    const input = { accountId: requester.id, managedMachineId: standing.managedMachineId, now };
+    const admit = operation === 'wake' ? inTx(tx => reopenHomeComputerInTx(tx, input))
+        : inTx(tx => extendHostedSandboxLeaseInTx(tx, input));
+    if (monthlySpendUsd === 1) {
+        await expect(admit).rejects.toMatchObject({ code: 'spend_limit_reached',
+            spendingLimit: { period: 'month', providerId: entry.id } });
+        expect(await db.hostedSandboxLease.findUniqueOrThrow({ where: { id: standing.id } }))
+            .toMatchObject({ status: operation === 'wake' ? 'hibernated' : 'running', expiresAt: standing.expiresAt });
+    } else {
+        await expect(admit).resolves.toMatchObject({ expiresAt: operation === 'wake' ? standing.expiresAt
+            : new Date(standing.expiresAt.getTime() + 3_600_000) });
+    }
 });
 
 it('keeps the month and treats legacy erased spend as zero for the day', async () => {

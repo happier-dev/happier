@@ -15,8 +15,7 @@ import { readStoredTeamComputeMemberLimit } from '@/app/teams/storedPolicyDocume
 import type { ComputePayerSpendLimitsV1 } from '@happier-dev/protocol/home/governance';
 import { matchesSignedBrokerRentalTerms, openComputeLeaseKeyInTx, readComputeLeaseEntryInTx, readComputeLeaseProvidersInTx, readComputeProviderSlotsInTx, readHomeComputeProviderSlots, teamOwnsStandingComputeProviderInTx } from './homeComputeProviderStorage';
 import { readHomeComputePayerSpendLimits, resolveHomeComputerPlans } from './homeComputeSettings';
-import { computeSpendingLimitError, createHostedSandboxReservationInTx, hostedComputeSizeForTier, moveHostedSandboxReservationInTx, planHostedSandboxStartInTx, readHomeComputeSpendInTx, readStandingComputePayerInTx, reserveHostedSandboxLeaseInTx, resolveSandboxResourceTier, SandboxCreditError, settleHostedSandboxLeaseInTx,
-    withinHomeProviderMonthlySpend } from './sandboxLedger';
+import { computeSpendingLimitError, createHostedSandboxReservationInTx, hostedComputeSizeForTier, moveHostedSandboxReservationInTx, planHostedSandboxStartInTx, readHomeComputeSpendInTx, readStandingComputePayerInTx, reserveHostedSandboxLeaseInTx, resolveSandboxResourceTier, SandboxCreditError, settleHostedSandboxLeaseInTx } from './sandboxLedger';
 
 type Launch = NonNullable<ManagedMachinePresetContentV1['launch']>;
 /** What a computer is made from, without the name its owner gave it. */
@@ -113,12 +112,8 @@ function withinComputerCount(entry: HomeComputeProviderV1, usage: Readonly<{ on:
     return entry.machinesAtOnce === undefined || usage.on < entry.machinesAtOnce;
 }
 
-function withinMonthlySpend(entry: HomeComputeProviderV1, usage: Readonly<{ millicredits: number; unusedHoldMillicredits: number }>): boolean {
-    return withinHomeProviderMonthlySpend(entry, usage.millicredits + usage.unusedHoldMillicredits);
-}
-
-export function readComputeProviderLimitRefusal(entry: HomeComputeProviderV1, usage: Parameters<typeof withinMonthlySpend>[1] & { on: number }) {
-    if (!withinMonthlySpend(entry, usage)) return 'spend_limit_reached' as const;
+export function readComputeProviderLimitRefusal(entry: HomeComputeProviderV1, usage: Readonly<{ on: number }>, monthlyLimitReached: boolean) {
+    if (monthlyLimitReached) return 'spend_limit_reached' as const;
     if (!withinComputerCount(entry, usage)) return 'concurrent_computer_limit_reached' as const;
     return undefined;
 }
@@ -184,7 +179,7 @@ async function selectHomeComputeProviderInTx(tx: Tx, home: HomeCompute, input: R
     });
     if (offers.length === 0) return { kind: 'refused', error: new ManagedMachineError(policyExcluded
         ? (teamId ? 'team_compute_policy_excluded' : 'home_compute_policy_excluded') : 'provider_unavailable') };
-    const { usage, refusal } = await readHomeComputeSpendInTx(tx, offers.map(({ entry }) => entry.id), input.now, {
+    const { usage, monthlyLimitedProviders, refusal } = await readHomeComputeSpendInTx(tx, offers.map(({ entry }) => entry), input.now, {
         entries, teamId, includeUnusedHolds: true,
         // Moving a hold between providers of the same payer reuses its admission.
         limits: input.after === undefined ? home.payerSpendLimits : undefined,
@@ -192,7 +187,7 @@ async function selectHomeComputeProviderInTx(tx: Tx, home: HomeCompute, input: R
     if (refusal) return { kind: 'refused', error: refusal };
     let countReached = false;
     for (const { entry, launch } of offers) {
-        const limit = readComputeProviderLimitRefusal(entry, usage.get(entry.id)!);
+        const limit = readComputeProviderLimitRefusal(entry, usage.get(entry.id)!, monthlyLimitedProviders.has(entry.id));
         if (!limit) return { kind: 'ready', provider: { id: entry.id, launch } };
         if (limit === 'concurrent_computer_limit_reached') countReached = true;
     }
@@ -311,10 +306,10 @@ export async function reopenHomeComputerInTx(tx: Tx, input: Readonly<{ accountId
     if (!entry || isComputeProviderPaused(entry)) throw new ManagedMachineError('acquisition_disabled');
     const suppliedByTeam = kind === 'team';
     const payer = await readStandingComputePayerInTx(tx, holder, { ...input, teamId: lease.teamId, env });
-    const { usage, refusal } = await readHomeComputeSpendInTx(tx, [entry.id], input.now, { ...payer, includeUnusedHolds: true });
+    const { usage, monthlyLimitedProviders, refusal } = await readHomeComputeSpendInTx(tx, [entry], input.now, { ...payer, includeUnusedHolds: true });
     const providerUsage = usage.get(entry.id)!;
     if (refusal) throw refusal;
-    if (!withinMonthlySpend(entry, providerUsage)) {
+    if (monthlyLimitedProviders.has(entry.id)) {
         throw computeSpendingLimitError(input.now, {
             period: 'month', providerId: entry.id, ...(suppliedByTeam && lease.teamId ? { teamId: lease.teamId } : {}),
         });

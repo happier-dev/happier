@@ -105,8 +105,9 @@ export async function readCloudComputerOfferInTx(tx: Tx, accountId: string, now:
     const homeStartAllowed = await isHomeComputeStartAllowedInTx(tx, { accountId, now, env, seatedTeams: seated }, plans);
     const sizes = homeStartAllowed ? offeredHomeSizes : [];
     const entries = await readTeamComputeProviderSlotsInTx(tx, seated?.map(({ team }) => team.id) ?? []);
-    const ids = [...entries.values()].flatMap(slots => slots.filter(({ entry }) => entry?.state === 'active').map(({ id }) => id));
-    const { usage, memberHours } = await readTeamProviderOfferUsageInTx(tx, accountId, now, ids,
+    const activeProviders = [...entries.values()].flatMap(slots =>
+        slots.flatMap(({ entry }) => entry?.state === 'active' ? [entry] : []));
+    const { usage, monthlyLimitedProviders, memberHours } = await readTeamProviderOfferUsageInTx(tx, accountId, now, activeProviders,
         (seated ?? []).map(({ team }) => ({ ...team, providerIds: entries.get(team.id)?.map(({ id }) => id) ?? [] })));
     const sizePolicyRefusals: NonNullable<CloudComputerOfferV1['sizePolicyRefusals']> = [];
     const homePolicy = reportSizePolicyRefusals && homeStartAllowed
@@ -132,7 +133,7 @@ export async function readCloudComputerOfferInTx(tx: Tx, accountId: string, now:
                 else if (home === 'excluded') sizePolicyRefusals.push({ size, teamId, code: 'home_compute_policy_excluded' });
             }
         }
-        const limit = (id: string, entry: Entry) => readComputeProviderLimitRefusal(entry, usage.get(id)!);
+        const limit = (id: string, entry: Entry) => readComputeProviderLimitRefusal(entry, usage.get(id)!, monthlyLimitedProviders.has(id));
         const withinLimits = (id: string, entry: Entry) => limit(id, entry) === undefined;
         const directSlots = slots.filter(({ entry }) => entry && !entry.broker && supportsStart(entry));
         const direct = offeredSizes(directSlots, withinLimits);

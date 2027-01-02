@@ -407,15 +407,6 @@ export async function reserveHostedSandboxLease(input: Parameters<typeof reserve
     return await inTx(tx => reserveHostedSandboxLeaseInTx(tx, input), sandboxReserveTx);
 }
 
-export function withinHomeProviderMonthlySpend(entry: HomeComputeProviderV1, millicredits: number): boolean {
-    const { monthlySpendUsd, standardHourUsd } = entry;
-    if (monthlySpendUsd === undefined || standardHourUsd === undefined) return true;
-    if (standardHourUsd === 0) return monthlySpendUsd > 0;
-    // The first whole millicredit at or above the configured limit refuses admission.
-    const limit = new prismaRuntime.Decimal(monthlySpendUsd).times(SANDBOX_MILLICREDITS_PER_STANDARD_HOUR).div(standardHourUsd).ceil();
-    return limit.gt(millicredits);
-}
-
 async function readSeatedComputeTeamInTx(tx: Tx, input: Readonly<{
     accountId: string; teamId: string | null; now: Date; env: NodeJS.ProcessEnv;
 }>) {
@@ -470,9 +461,9 @@ export async function extendHostedSandboxLeaseInTx(tx: Tx, input: Readonly<{
     const { seconds, ...hold } = kind === 'team' ? await planTeamProviderHoldInTx(tx, holdInput) : await planHoldInTx(tx, holdInput);
     // The computer already has its place. Check the provider's spend before renewing its time.
     if (entry && (entry.monthlySpendUsd !== undefined || payer.limits?.dailySpendUsd !== undefined || payer.limits?.monthlySpendUsd !== undefined)) {
-        const { usage, refusal } = await readHomeComputeSpendInTx(tx, [entry.id], input.now, payer);
+        const { monthlyLimitedProviders, refusal } = await readHomeComputeSpendInTx(tx, [entry], input.now, payer);
         if (refusal) throw refusal;
-        if (!withinHomeProviderMonthlySpend(entry, usage.get(entry.id)!.millicredits)) {
+        if (monthlyLimitedProviders.has(entry.id)) {
             throw computeSpendingLimitError(input.now, {
                 period: 'month', providerId: entry.id, ...(kind === 'team' && lease.teamId ? { teamId: lease.teamId } : {}),
             });
@@ -515,6 +506,7 @@ const erasedProviderSpendSchema = z.object({
     day: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
     dailyMillicredits: z.number().int().nonnegative().optional(),
     settledMillicredits: z.number().int().nonnegative().optional(),
+    settledSpend: z.object({ millicredits: z.number().int().nonnegative(), milliUsd: z.string().regex(/^\d+$/) }).optional(),
 });
 const erasedPayerSpendSchema = erasedProviderSpendSchema.pick({ month: true }).extend({
     settledSpendMilliUsd: z.string().regex(/^\d+$/),
@@ -696,11 +688,7 @@ async function readMeasuredProviderUsageInTx(tx: Tx, now: Date,
 
 /** Use of each provider entry: computers that are on or starting, and standard hours of this UTC month in millicredits. */
 export async function readHomeProviderUsageInTx(tx: Tx, providers: readonly string[], now: Date, options?: UsageOptions) {
-    return await readProviderUsageInTx(tx, providers, now, options);
-}
-
-async function readProviderUsageInTx(tx: Tx, providers: readonly string[], now: Date, options?: UsageOptions, member?: TeamProviderMemberUsage) {
-    return (await readProviderUsageAndCarryForwardInTx(tx, providers, now, options, member)).usage;
+    return (await readProviderUsageAndCarryForwardInTx(tx, providers, now, options)).usage;
 }
 
 async function readProviderUsageAndCarryForwardInTx(tx: Tx, providers: readonly string[], now: Date,
@@ -716,14 +704,14 @@ async function readProviderUsageAndCarryForwardInTx(tx: Tx, providers: readonly 
     const erasedByKey = new Map(erased.map(({ key, value }) => [key, value]));
     const month = monthOfProviderSpend(now);
     const day = options?.includeDailySpend ? dayOfProviderSpend(now) : undefined;
-    const erasedSettledMillicredits = new Map<string, number>();
+    const erasedProviders = new Map<string, z.infer<typeof erasedProviderSpendSchema>>();
     for (const provider of new Set(providers)) {
         const own = usage.get(provider) ?? emptyProviderUsage(options?.includeDailySpend);
         const value = erasedByKey.get(erasedProviderSpendKey(provider));
         const previous = value === undefined ? undefined : readErasedProviderSpend(value);
         if (previous?.month === month) {
             own.millicredits += previous.millicredits;
-            if (payerKey && previous.settledMillicredits) erasedSettledMillicredits.set(provider, previous.settledMillicredits);
+            erasedProviders.set(provider, previous);
         }
         if (day !== undefined && previous?.day === day) {
             own.dailyMillicredits = (own.dailyMillicredits ?? 0) + (previous.dailyMillicredits ?? 0);
@@ -732,12 +720,60 @@ async function readProviderUsageAndCarryForwardInTx(tx: Tx, providers: readonly 
     }
     const value = payerKey ? erasedByKey.get(payerKey) : undefined;
     const erasedPayerSpend = value === undefined ? undefined : readErasedPayerSpend(value);
-    return { usage, erasedSettledMillicredits,
+    return { usage, erasedProviders,
         erasedSpendMilliUsd: erasedPayerSpend?.month === month ? BigInt(erasedPayerSpend.settledSpendMilliUsd) : 0n };
 }
 
+type SettledProviderSpend = { millicredits: number; milliUsd: bigint };
+
+async function readSettledProviderSpendInTx(tx: Tx, now: Date, scope: Prisma.SandboxCreditEntryWhereInput) {
+    const rows = await tx.sandboxCreditEntry.groupBy({
+        by: ['bucket'], where: { ...measuredWithAmount(now), ...scope },
+        _sum: { credits: true, settledSpendMilliUsd: true },
+    });
+    return new Map(rows.map(row => [row.bucket, { millicredits: row._sum.credits ?? 0, milliUsd: row._sum.settledSpendMilliUsd ?? 0n }]));
+}
+
+function providerMonthlyLimits(entries: readonly HomeComputeProviderV1[]) {
+    return entries.flatMap(({ id, standardHourUsd: rate, monthlySpendUsd: limit }) =>
+        rate === undefined || limit === undefined ? [] : [{ id, rate, limit }]);
+}
+
+function monthlySpendMilliUsd(rate: number, millicredits: number, settled: SettledProviderSpend): Prisma.Decimal {
+    return new prismaRuntime.Decimal(settled.milliUsd.toString())
+        .plus(new prismaRuntime.Decimal(rate).times(millicredits - settled.millicredits));
+}
+
+function reachesSpendLimit(amount: number | undefined, total: Prisma.Decimal): boolean {
+    return amount !== undefined && total.gte(new prismaRuntime.Decimal(amount).times(SANDBOX_MILLICREDITS_PER_STANDARD_HOUR));
+}
+
+function readMonthlyLimitedProviders(
+    limits: ReturnType<typeof providerMonthlyLimits>,
+    { usage, erasedProviders }: Pick<Awaited<ReturnType<typeof readProviderUsageAndCarryForwardInTx>>, 'usage' | 'erasedProviders'>,
+    settled: ReadonlyMap<string, SettledProviderSpend>,
+): ReadonlySet<string> {
+    const limited = new Set<string>();
+    for (const { id, rate, limit } of limits) {
+        if (rate === 0) {
+            if (limit === 0) limited.add(id);
+            continue;
+        }
+        const own = usage.get(id)!;
+        const live = settled.get(id);
+        const erased = erasedProviders.get(id)?.settledSpend;
+        // Older erasures retain hours but have no recoverable provider-specific price.
+        const total = monthlySpendMilliUsd(rate, own.millicredits + own.unusedHoldMillicredits, {
+            millicredits: (live?.millicredits ?? 0) + (erased?.millicredits ?? 0),
+            milliUsd: (live?.milliUsd ?? 0n) + BigInt(erased?.milliUsd ?? 0),
+        });
+        if (reachesSpendLimit(limit, total)) limited.add(id);
+    }
+    return limited;
+}
+
 /** Read provider usage and the requester's capped Team time in one active-lease walk. */
-export async function readTeamProviderOfferUsageInTx(tx: Tx, accountId: string, now: Date, activeProviders: readonly string[],
+export async function readTeamProviderOfferUsageInTx(tx: Tx, accountId: string, now: Date, activeProviders: readonly HomeComputeProviderV1[],
     teams: readonly Readonly<{ id: string; managedDefaults: unknown; providerIds: readonly string[] }>[]) {
     const limits = new Map<string, number | null>();
     const teamByProvider = new Map<string, string>();
@@ -755,54 +791,61 @@ export async function readTeamProviderOfferUsageInTx(tx: Tx, accountId: string, 
         });
         for (const row of settled) committedByTeam.set(row.teamId!, Math.max(0, row._sum.credits ?? 0));
     }
-    const providers = [...new Set([...activeProviders, ...teamByProvider.keys()])];
-    const usage = providers.length ? await readProviderUsageInTx(tx, providers, now, { includeUnusedHolds: true, suppliedByTeam: true },
-        teamByProvider.size ? { accountId, teamByProvider, committedByTeam } : undefined) : new Map<string, ProviderUsage>();
+    const providers = [...new Set([...activeProviders.map(entry => entry.id), ...teamByProvider.keys()])];
+    const snapshot = providers.length ? await readProviderUsageAndCarryForwardInTx(tx, providers, now, { includeUnusedHolds: true, suppliedByTeam: true },
+        teamByProvider.size ? { accountId, teamByProvider, committedByTeam } : undefined)
+        : { usage: new Map<string, ProviderUsage>(), erasedProviders: new Map<string, z.infer<typeof erasedProviderSpendSchema>>() };
+    const limitsToCheck = providerMonthlyLimits(activeProviders);
+    const pricedIds = limitsToCheck.filter(({ rate }) => rate > 0).map(({ id }) => id);
+    const settled = pricedIds.length ? await readSettledProviderSpendInTx(tx, now, { bucket: { in: pricedIds } }) : new Map<string, SettledProviderSpend>();
+    const monthlyLimitedProviders = readMonthlyLimitedProviders(limitsToCheck, snapshot, settled);
     const memberHours = new Map<string, TeamProviderMemberHours>([...limits].map(([id, limit]) => [id, { limit, committed: committedByTeam.get(id) ?? 0 }]));
-    return { usage, memberHours };
+    return { usage: snapshot.usage, monthlyLimitedProviders, memberHours };
 }
 
-/** Reads provider usage and the payer’s UTC spending windows from one snapshot. */
-export async function readHomeComputeSpendInTx(tx: Tx, providers: readonly string[], now: Date, options: {
+/** Reads provider usage, installation limits and the payer’s UTC spending windows from one snapshot. */
+export async function readHomeComputeSpendInTx(tx: Tx, providers: readonly HomeComputeProviderV1[], now: Date, options: {
     entries: readonly HomeComputeProviderV1[]; limits?: ComputePayerSpendLimitsV1; includeUnusedHolds?: boolean; teamId?: string;
 }) {
     const { dailySpendUsd, monthlySpendUsd } = options.limits ?? {};
     const priced = dailySpendUsd === undefined && monthlySpendUsd === undefined ? [] : options.entries.flatMap(entry =>
         entry.standardHourUsd === undefined ? [] : [{ id: entry.id, rate: entry.standardHourUsd }]);
+    const providerLimits = providerMonthlyLimits(providers);
+    const pricedProviderIds = providerLimits.filter(({ rate }) => rate > 0).map(({ id }) => id);
     const teamId = options.teamId ?? null;
-    const { usage, erasedSettledMillicredits, erasedSpendMilliUsd } = await readProviderUsageAndCarryForwardInTx(
-        tx, [...new Set([...providers, ...priced.map(entry => entry.id)])], now, {
+    const snapshot = await readProviderUsageAndCarryForwardInTx(
+        tx, [...new Set([...providers.map(entry => entry.id), ...priced.map(entry => entry.id)])], now, {
             includeUnusedHolds: options.includeUnusedHolds, suppliedByTeam: teamId !== null,
             includeDailySpend: dailySpendUsd !== undefined && priced.length > 0,
             payer: monthlySpendUsd === undefined ? undefined : { teamId },
         },
     );
-    // Include settled spend for this payer even when its provider no longer exists.
-    const settled = monthlySpendUsd === undefined ? [] : await tx.sandboxCreditEntry.groupBy({
-        by: ['bucket'], where: { ...measuredWithAmount(now), ...measuredPayer(teamId) },
-        _sum: { credits: true, settledSpendMilliUsd: true },
-    });
-    const settledMillicredits = new Map(settled.map(row => [row.bucket, row._sum.credits ?? 0]));
-    const settledSpendMilliUsd = settled.reduce((sum, row) => sum + (row._sum.settledSpendMilliUsd ?? 0n), erasedSpendMilliUsd);
-    // Dollar-millicredits retain the exact configured threshold for fractional rates.
+    // A payer's monthly cap includes settlement on removed providers.
+    const settledScope = monthlySpendUsd !== undefined ? measuredPayer(teamId)
+        : pricedProviderIds.length > 0 ? { ...measuredPayer(teamId), bucket: { in: pricedProviderIds } } : undefined;
+    const settled = settledScope ? await readSettledProviderSpendInTx(tx, now, settledScope) : new Map<string, SettledProviderSpend>();
+    const { usage, erasedProviders, erasedSpendMilliUsd } = snapshot;
+    // The payer also retains the money from legacy erasures without a provider breakdown.
+    let settledPayerMilliUsd = erasedSpendMilliUsd;
+    for (const row of settled.values()) settledPayerMilliUsd += row.milliUsd;
+    let month = new prismaRuntime.Decimal(settledPayerMilliUsd.toString());
     let day = new prismaRuntime.Decimal(0);
-    let month = new prismaRuntime.Decimal(settledSpendMilliUsd.toString());
     for (const { id, rate } of priced) {
         const own = usage.get(id)!;
-        const price = new prismaRuntime.Decimal(rate);
-        if (dailySpendUsd !== undefined) day = day.plus(price.times((own.dailyMillicredits ?? 0) + own.unusedHoldMillicredits));
+        const held = options.includeUnusedHolds ? own.unusedHoldMillicredits : 0;
+        if (dailySpendUsd !== undefined) day = day.plus(new prismaRuntime.Decimal(rate).times((own.dailyMillicredits ?? 0) + held));
         if (monthlySpendUsd !== undefined) {
-            const unpriced = own.millicredits + own.unusedHoldMillicredits
-                - (settledMillicredits.get(id) ?? 0) - (erasedSettledMillicredits.get(id) ?? 0);
-            month = month.plus(price.times(unpriced));
+            month = month.plus(monthlySpendMilliUsd(rate, own.millicredits + held, {
+                millicredits: (settled.get(id)?.millicredits ?? 0) + (erasedProviders.get(id)?.settledMillicredits ?? 0),
+                milliUsd: 0n, // Already included in the payer's settled total.
+            }));
         }
     }
-    const exceeds = (amount: number | undefined, total: typeof day) =>
-        amount !== undefined && total.gte(new prismaRuntime.Decimal(amount).times(SANDBOX_MILLICREDITS_PER_STANDARD_HOUR));
-    const period = exceeds(dailySpendUsd, day) ? 'day' : exceeds(monthlySpendUsd, month) ? 'month' : undefined;
-    return { usage, refusal: period === undefined ? undefined : computeSpendingLimitError(now, {
-        period, ...(options.teamId ? { teamId: options.teamId } : {}),
-    }) };
+    const period = reachesSpendLimit(dailySpendUsd, day) ? 'day' : reachesSpendLimit(monthlySpendUsd, month) ? 'month' : undefined;
+    return { usage, monthlyLimitedProviders: readMonthlyLimitedProviders(providerLimits, snapshot, settled),
+        refusal: period === undefined ? undefined : computeSpendingLimitError(now, {
+            period, ...(options.teamId ? { teamId: options.teamId } : {}),
+        }) };
 }
 
 /** Preserve spend from the entries and leases this erasure pass removes. */
@@ -814,12 +857,15 @@ export async function anonymizeAccountProviderSpendInTx(
         by: ['kind', 'teamId', 'bucket'], where: { ...measuredWithAmount(now), accountId },
         _sum: { credits: true, settledSpendMilliUsd: true },
     });
-    const settledMillicreditsByProvider = new Map<string, number>();
+    const settledByProvider = new Map<string, SettledProviderSpend>();
     const settledSpendByPayer = new Map<string, bigint>();
     for (const row of settled) {
         const key = erasedPayerSpendKey(row.kind === measuredTeamProviderSpendKind ? row.teamId : null);
-        settledMillicreditsByProvider.set(row.bucket, (settledMillicreditsByProvider.get(row.bucket) ?? 0) + (row._sum.credits ?? 0));
-        settledSpendByPayer.set(key, (settledSpendByPayer.get(key) ?? 0n) + (row._sum.settledSpendMilliUsd ?? 0n));
+        const provider = settledByProvider.get(row.bucket);
+        const milliUsd = row._sum.settledSpendMilliUsd ?? 0n;
+        settledByProvider.set(row.bucket, { millicredits: (provider?.millicredits ?? 0) + (row._sum.credits ?? 0),
+            milliUsd: (provider?.milliUsd ?? 0n) + milliUsd });
+        settledSpendByPayer.set(key, (settledSpendByPayer.get(key) ?? 0n) + milliUsd);
     }
     const month = monthOfProviderSpend(now);
     const day = dayOfProviderSpend(now);
@@ -836,8 +882,15 @@ export async function anonymizeAccountProviderSpendInTx(
             ? { day: previous.day, dailyMillicredits: previous.dailyMillicredits }
             : { day, dailyMillicredits: dailyMillicredits + (previous?.day === day ? previous.dailyMillicredits ?? 0 : 0) };
         const sameMonth = previous?.month === month;
+        const settled = settledByProvider.get(provider);
+        const previousSpend = sameMonth ? previous.settledSpend : undefined;
         const next = { month, millicredits: millicredits + (sameMonth ? previous.millicredits : 0), ...latestDay,
-            settledMillicredits: (settledMillicreditsByProvider.get(provider) ?? 0) + (sameMonth ? previous.settledMillicredits ?? 0 : 0) };
+            settledMillicredits: (settled?.millicredits ?? 0) + (sameMonth ? previous.settledMillicredits ?? 0 : 0),
+            ...(settled || previousSpend ? { settledSpend: {
+                millicredits: (settled?.millicredits ?? 0) + (previousSpend?.millicredits ?? 0),
+                milliUsd: ((settled?.milliUsd ?? 0n) + BigInt(previousSpend?.milliUsd ?? 0)).toString(),
+            } } : {}),
+        };
         await writeErasedSpendInTx(tx, key, value, next);
     }
     for (const key of [...settledSpendByPayer.keys()].sort()) {
