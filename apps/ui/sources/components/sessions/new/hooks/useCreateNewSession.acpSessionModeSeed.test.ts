@@ -2422,7 +2422,7 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
             expect(refusedRelease).toBe(refusedHomeRelease);
             const alerts = modalAlertSpy.mock.calls.map(args => args.join(' '));
             expect(alerts).toEqual(expect.arrayContaining([
-              expect.stringContaining('inbox.actionOperations.followUpNeedsAttention'),
+              expect.stringMatching(/plugins\.triage\.tasks\.write\.versionConflict[\s\S]*task_version_conflict/),
               expect.stringContaining('session_input_muted'),
             ]));
             expect(promptStore.getPrompt()).toBe(editedRequest);
