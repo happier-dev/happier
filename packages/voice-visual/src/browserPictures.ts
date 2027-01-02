@@ -1,3 +1,4 @@
+import type { ImageMarksDocumentV1 } from '@happier-dev/protocol/sessions/media/imageMarksV1';
 import type {
     VoiceVisualBrowserPicture,
     VoiceVisualBrowserPictureDraft,
@@ -30,11 +31,10 @@ export function createBrowserPictures(selection: VoiceVisualSelection, host: Voi
     }
 
     // Voice works on the picture it got last. Only its change there replaces the marks still shown on an older one.
-    const annotationTarget: Pick<typeof marks, 'read' | 'update'>
-        & Pick<NonNullable<Parameters<typeof executeComputerAnnotation>[0]>, 'readEarlier'> = {
+    const annotationTarget = {
         read: () => newer ? unmarkedPicture(newer) : marks.read(),
         readEarlier: () => newer ? marks.read() : null,
-        update(picture, author, next) {
+        update(picture: VoiceVisualBrowserPicture, author: 'person' | 'voice', next: ImageMarksDocumentV1['marks']) {
             if (newer?.id === picture.id) show(newer);
             return marks.update(picture, author, next);
         },
@@ -78,12 +78,17 @@ export function createBrowserPictures(selection: VoiceVisualSelection, host: Voi
                 if (readComputerPictureConcealment(draft.document)) return 'person_marks' as const;
                 // Both addresses refer to the same image. Keep edits on the frozen picture the person sees.
                 return {
-                    read: () => ({ ...current, picture: { ...current.picture, id: captureRef } }),
+                    read: () => ({ ...current, person: draft.document, picture: { ...current.picture, id: captureRef } }),
                     update: (_picture, author, next) => marks.update(current.picture, author, next),
                 } satisfies Pick<typeof marks, 'read' | 'update'>;
             }
             if (!latest || latest.id !== captureRef || (draft && !matchesDraft(latest, draft))) return undefined;
-            return draft && readComputerPictureConcealment(draft.document) ? 'person_marks' as const : annotationTarget;
+            if (!draft) return annotationTarget;
+            if (readComputerPictureConcealment(draft.document)) return 'person_marks' as const;
+            return { ...annotationTarget, read() {
+                const held = annotationTarget.read();
+                return held && { ...held, person: draft.document };
+            } };
         },
     };
 }

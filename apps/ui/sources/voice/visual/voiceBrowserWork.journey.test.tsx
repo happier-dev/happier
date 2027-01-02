@@ -686,6 +686,19 @@ describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) ||
         expect(changeMatchingDraft).not.toHaveBeenCalled();
         expect(await draw(draftPicture)).toMatchObject({ ok: false });
 
+        // Voice reads what the person drew on the still, and again after they moved it.
+        await showDraft(matchingDraft);
+        const reviewedPicture = await getPicture();
+        const { image } = matchingDraft.annotationDraftByViewId[viewId]!.document;
+        for (const part of [0.25, 0.5]) {
+            const marks = operations.map(({ mark }) => ({ ...mark, id: 'person-arrow',
+                from: { x: part * image.width, y: part * image.height }, to: { x: image.width, y: image.height } }));
+            await showDraft(updateBrowserAnnotationDocument(matchingDraft, { viewId, document: {
+                ...matchingDraft.annotationDraftByViewId[viewId]!.document, marks } }));
+            expect(await draft.call('media.annotation.read', { target: target(reviewedPicture) })).toMatchObject({ ok: true,
+                document: { marks: [{ id: 'person-arrow', from: { x: part * 1000, y: part * 1000 }, to: { x: 1000, y: 1000 } }] } });
+        }
+
         // The person covers something on the still, then leaves: the uncovered one must not come up behind it.
         await showDraft(matchingDraft);
         expect(await draw(await getPicture())).toMatchObject({ ok: true });

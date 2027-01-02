@@ -151,7 +151,8 @@ export function createVoicePictureMarks<Picture extends HeldPicture = HeldPictur
 }
 
 export function executeComputerAnnotation(
-    marks: Pick<ReturnType<typeof createVoicePictureMarks>, 'read' | 'update'> & Readonly<{
+    marks: Pick<ReturnType<typeof createVoicePictureMarks>, 'update'> & Readonly<{
+        read(): PictureMarks | null;
         /** What Voice drew on the picture before this one, while the person still sees it. */
         readEarlier?(): PictureMarks | null;
         /** Undo and reset can edit the Voice layer of the prior chosen capture. */
