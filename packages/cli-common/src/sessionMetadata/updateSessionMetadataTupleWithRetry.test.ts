@@ -93,6 +93,7 @@ const displayOwnerCurrentness = {
 };
 function displayCryptoAdapter() {
   return {
+    readOwnerDisplayAccountMode: () => 'e2ee' as const,
     encryptPayload: async (payload: unknown) => JSON.stringify(payload),
     encodeOwnerMetadata: (ownerMetadata: SessionOwnerMetadataV1) => sealSessionOwnerMetadataEnvelopeV1({
       writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
@@ -114,7 +115,7 @@ function displayCryptoAdapter() {
 
 function linkedDisplaySnapshot(params: Parameters<typeof ownerSnapshot>[0] = {}) {
   const current = ownerSnapshot(params);
-  const display = projectSessionDisplayV1(current.value);
+  const display = projectSessionDisplayV1({ ...current.value, accountMode: 'e2ee' });
   if (!display.owner) throw new Error('Expected owner display');
   const crypto = displayCryptoAdapter();
   return { ...current,
@@ -314,6 +315,34 @@ describe('updateSessionMetadataTupleWithRetry', () => {
       crypto: cryptoAdapter() });
     if (edited?.mode !== 'shared_editor') throw new Error('Expected a shared edit');
     expect(edited.sharedMetadata.ciphertext).toContain('"usageLimitWaitV1"');
+  });
+
+  it('seals a newly promoted Session and keeps its hint through a rename and a shared summary edit', async () => {
+    const source = linkedDisplaySnapshot();
+    const crypto = displayCryptoAdapter();
+    let current = source;
+    const updated = async (update: (metadata: Metadata) => Metadata) => {
+      const expectedVersion = current.metadataVersion + 1;
+      const next = await updateSessionMetadataTupleWithRetry({ initialSnapshot: current, crypto,
+        mutation: { kind: 'metadata', update },
+        commit: async () => ({ result: 'success', metadataVersion: expectedVersion, agentStateVersion: current.agentStateVersion }),
+      });
+      if (next.mode !== 'owner' || !next.value.ownerMetadata || !next.displayProjectionV1) throw new Error('Expected the written tuple');
+      const displayProjectionV1 = SessionDisplayProjectionV1Schema.parse(next.displayProjectionV1);
+      const opened = openSessionOwnerDisplayEnvelopeV1({
+        accountMode: 'e2ee', envelope: displayProjectionV1.owner, material: displayAccountMaterial,
+      });
+      if (!opened.ok) throw new Error(opened.reason);
+      expect(opened.display.isBot).toBe(true);
+      current = { ...current, ...next, displayProjectionV1, value: { ...next.value, ownerMetadata: next.value.ownerMetadata } };
+      return { display: opened.display, envelope: displayProjectionV1.owner };
+    };
+    const promoted = await updated(metadata => ({ ...metadata, bot: { kind: 'bot' } }));
+    expect(promoted.envelope).not.toEqual(source.displayProjectionV1.owner);
+    const renamed = await updated(metadata => ({ ...metadata, name: 'Renamed' }));
+    expect(renamed.display.name).toBe('Renamed');
+    const summary = await updated(metadata => ({ ...metadata, summary: { text: 'New summary', updatedAt: 2 } }));
+    expect(summary.envelope).toEqual(renamed.envelope);
   });
 
   it('leaves owner timing unknown for a shared-only editor', async () => {

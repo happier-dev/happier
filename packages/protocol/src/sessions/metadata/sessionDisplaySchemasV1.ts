@@ -165,6 +165,7 @@ export const SessionOwnerDisplayV1Schema = lazyZodSchema(() => z.strictObject({
   forkV1: z.optional(SessionForkDisplayV1Schema),
   hiddenSystemSession: z.optional(z.boolean()),
   systemSessionKind: z.optional(z.literal('voice_custody')),
+  isBot: z.optional(z.literal(true)),
 }));
 export type SessionOwnerDisplayV1 = z.infer<typeof SessionOwnerDisplayV1Schema>;
 
@@ -189,7 +190,10 @@ export const SessionSharedDisplayEnvelopeV1Schema = lazyZodSchema(() => z.discri
   )) }),
 ]));
 export const SessionOwnerDisplayEnvelopeV1Schema = lazyZodSchema(() => z.discriminatedUnion('t', [
-  z.strictObject({ t: z.literal('plain'), v: SessionOwnerDisplayPayloadV1Schema }),
+  z.strictObject({ t: z.literal('plain'), v: z.strictObject({
+    ...SessionOwnerDisplayPayloadV1Schema.shape,
+    display: z.omit(SessionOwnerDisplayV1Schema, { isBot: true }),
+  }) }),
   z.strictObject({ t: z.literal('encrypted'), c: z.string().check(z.minLength(1), z.refine(
     c => readAccountScopedCiphertextKindByte(c, 'canonical') === getAccountScopedBlobKindByte(SESSION_OWNER_DISPLAY_ACCOUNT_SCOPED_KIND),
     { message: 'Expected canonical Session owner-display ciphertext' },

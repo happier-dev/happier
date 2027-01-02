@@ -1267,6 +1267,15 @@ The owner leaf's optional `systemSessionKind: 'voice_custody'` is derived only
 from a hidden `systemSessionV1` with the current, legacy or retired Voice key.
 It keeps hidden actionable Voice sessions in Activity custody without carrying
 the private system key or making the display a reusable Voice-session authority.
+The sealed owner leaf can carry `isBot: true` so the App can open the inline
+Session display with locally available keys. Bot membership still comes from
+the shared Bot record. Shared recipients can also open an inline Session
+display with locally available keys. Plain Account owner leaves omit the hint,
+including for E2EE Sessions.
+A Bot appears once its row is shown or opened if the Account switches to E2EE
+without access to the retained Bot record, or if a shared row lacks an inline
+display or a locally available key. A write that projects the owner leaf from
+the Bot record populates the display hint.
 The App can show an opened compact owner display while full owner metadata is
 locked if the Home, Account, audience, key and source metadata revision match.
 The in-memory evidence cannot establish a current display for a newer observed

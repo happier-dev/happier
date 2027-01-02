@@ -115,7 +115,10 @@ export function sealSessionOwnerDisplayEnvelopeV1(params: Readonly<{
   const payload = SessionOwnerDisplayPayloadV1Schema.parse({
     v: 1, audience: 'owner', purpose: 'session_owner_display', display: params.display,
   });
-  if (params.accountMode === 'plain') return { ok: true, envelope: { t: 'plain', v: payload } };
+  if (params.accountMode === 'plain') {
+    const plain = SessionOwnerDisplayEnvelopeV1Schema.safeParse({ t: 'plain', v: payload });
+    return plain.success ? { ok: true, envelope: plain.data } : { ok: false, reason: 'invalid_envelope' };
+  }
   if (!params.material) return { ok: false, reason: 'material_unavailable' };
   if (!params.randomBytes) return { ok: false, reason: 'crypto_unavailable' };
   try {

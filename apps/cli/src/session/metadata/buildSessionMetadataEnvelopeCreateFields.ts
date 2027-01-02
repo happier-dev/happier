@@ -96,7 +96,8 @@ function buildSessionMetadataEnvelopeFieldsWithMaterial(
   // Both full documents and display leaves describe this exact create tuple.
   let displayProjectionV1: SessionDisplayProjectionV1 | null = null;
   try {
-    const display = projectSessionDisplayV1({ sharedMetadata, ownerMetadata: ownerMetadata.ownerMetadata });
+    const display = projectSessionDisplayV1({ sharedMetadata, ownerMetadata: ownerMetadata.ownerMetadata,
+      accountMode: params.accountEncryptionMode });
     if (!display.owner) throw new SessionMetadataPrivacyUpgradeRequiredError(['ownerDisplay']);
     const sharedDisplay = sealSessionSharedDisplayEnvelopeV1Sync({
       sessionMode: params.storedContentMode,

@@ -2128,24 +2128,7 @@ async function fetchAndApplySessionsWithOwnerContent(
         return admitted.ok && (row.metadataAudience !== 'owner' || admitted.projection.owner != null)
             ? [{ row, projection: admitted.projection }] : [];
     });
-    const encryptedDisplayRows = displayCandidates.filter(({ row }) => row.encryptionMode !== 'plain'
-        && hasDisplayDemand(row.id)).map(({ row }) => row);
-    if (encryptedDisplayRows.length > 0) {
-        const inlineIds = new Set(encryptedDisplayRows.map(row => row.id));
-        if (!inlineDisplayOnly) {
-            // Compact and detail responses carry the same viewer envelope. Open demanded keys
-            // together, leaving non-inline keys staged until their detail response admits them.
-            for (const row of sessions) {
-                if (isCompactSessionListRow(row) && row.encryptionMode !== 'plain' && row.dataEncryptionKey != null
-                    && !inlineIds.has(row.id) && isSessionCurrent(row.id) && hasInteractiveRowDemand(row.id)
-                    && needsDisplayHydration(row, readCurrentDisplay(row.id))) encryptedDisplayRows.push(row);
-            }
-        }
-        if (!(await hydrateDataKeyRows(encryptedDisplayRows, inlineIds))) return buildFetchResult();
-    }
-    for (const { row, projection } of displayCandidates) {
-        if (!isDataKeyHydrationCurrent()) return buildFetchResult();
-        if (!isSessionCurrent(row.id)) continue;
+    const bindInlineDisplay = (row: CompactSessionListRow) => {
         const descriptor = readRowAdmission(row);
         const readPrevious = () => {
             const incumbent = readInlineDisplayBase(row);
@@ -2157,12 +2140,22 @@ async function fetchAndApplySessionsWithOwnerContent(
                 metadataVersion: row.metadataVersion, metadataLayoutVersion: row.metadataLayoutVersion,
                 [SESSION_LIST_DOCUMENT_ADMISSION]: previous?.[SESSION_LIST_DOCUMENT_ADMISSION],
             });
+        return { descriptor, readPrevious, isCurrentDisplay };
+    };
+    const demandedInlineDisplays: Array<typeof displayCandidates[number] & ReturnType<typeof bindInlineDisplay> & {
+        owner?: ReturnType<typeof ownerContentReader.openOwnerDisplay>;
+        openedOwner: ReturnType<typeof readRowAdmission>[typeof SESSION_LIST_OPENED_OWNER_DISPLAY];
+    }> = [];
+    const encryptedDisplayRows: CompactSessionListRow[] = [];
+    const localDisplayRows: CompactSessionListRow[] = [];
+    for (const { row, projection } of displayCandidates) {
+        if (!isDataKeyHydrationCurrent()) return buildFetchResult();
+        if (!isSessionCurrent(row.id)) continue;
+        const { descriptor, readPrevious, isCurrentDisplay } = bindInlineDisplay(row);
         let previous = readPrevious();
         if (!isCurrentDisplay(previous)) continue;
         const previousOwner = previous?.[SESSION_LIST_DOCUMENT_ADMISSION]?.[SESSION_LIST_OPENED_OWNER_DISPLAY];
         const ownerCiphertext = projection.owner?.t === 'encrypted' ? projection.owner.c : undefined;
-        const crypto = createSessionDisplayCrypto({ sessionMode: row.encryptionMode === 'plain' ? 'plain' : 'e2ee',
-            accountMode: accountCurrentness?.mode, credentials, sessionEncryption: encryption?.getSessionEncryption(row.id) });
         // The admission scope binds the exact Home, credentials, Account identity and Session audience.
         // Compare ciphertext bytes across decoded wire objects; a visible row's shared leaf is admitted separately.
         let owner = row.metadataAudience === 'owner'
@@ -2185,12 +2178,19 @@ async function fetchAndApplySessionsWithOwnerContent(
                 ? previousOwner
                 : { sourceMetadataVersion: projection.sourceMetadataVersion, ciphertext: ownerCiphertext, display: owner.display }
             : undefined;
-        const displayDemanded = row.encryptionMode === 'plain' || hasDisplayDemand(row.id);
+        if (row.encryptionMode === 'plain' || hasDisplayDemand(row.id)) {
+            demandedInlineDisplays.push({ row, projection, descriptor, readPrevious, isCurrentDisplay, owner, openedOwner });
+            if (row.encryptionMode !== 'plain') encryptedDisplayRows.push(row);
+            continue;
+        }
+        if (row.metadataAudience === 'shared' || (projection.owner?.t === 'encrypted' && owner?.ok && owner.display.isBot)) {
+            demandedInlineDisplays.push({ row, projection, descriptor, readPrevious, isCurrentDisplay, owner, openedOwner });
+            localDisplayRows.push(row);
+        }
         // Account-owned names/visibility do not demand the independent Session cipher.
         // An owner-only semantic projection carries no opened shared-document witness.
-        if (!displayDemanded) {
-            if (!owner?.ok) continue;
-            if (openedOwner === previousOwner && openedOwner !== undefined) continue;
+        if (owner?.ok && (openedOwner === undefined
+            || openedOwner !== previous?.[SESSION_LIST_DOCUMENT_ADMISSION]?.[SESSION_LIST_OPENED_OWNER_DISPLAY])) {
             const access = readRowAccess(row);
             const source = { ...row, serverId: params.serverId ?? previous?.serverId,
                 metadata: null, ownerMetadataView: null, agentState: null, metadataUndecided: true,
@@ -2205,8 +2205,32 @@ async function fetchAndApplySessionsWithOwnerContent(
             openedDisplayRows.set(row.id, buildSessionListRenderableFromSession(source, previous ?? undefined, undefined, undefined,
                 { shared: { v: 1 }, owner: { v: 1, name: owner.display.name, hiddenSystemSession: owner.display.hiddenSystemSession,
                     systemSessionKind: owner.display.systemSessionKind } }));
-            continue;
         }
+    }
+    if (encryptedDisplayRows.length > 0) {
+        const inlineIds = new Set(encryptedDisplayRows.map(row => row.id));
+        if (!inlineDisplayOnly) {
+            // Compact and detail responses carry the same viewer envelope. Open demanded keys
+            // together, leaving non-inline keys staged until their detail response admits them.
+            for (const row of sessions) {
+                if (isCompactSessionListRow(row) && row.encryptionMode !== 'plain' && row.dataEncryptionKey != null
+                    && !inlineIds.has(row.id) && isSessionCurrent(row.id) && hasInteractiveRowDemand(row.id)
+                    && needsDisplayHydration(row, readCurrentDisplay(row.id))) encryptedDisplayRows.push(row);
+            }
+        }
+        if (!(await hydrateDataKeyRows(encryptedDisplayRows, inlineIds))) return buildFetchResult();
+    }
+    // Early inline opens use keys already available here. Recovery history and
+    // exact snapshot requests continue to follow ordinary row demand.
+    if (localDisplayRows.length > 0) {
+        const inlineIds = new Set(localDisplayRows.map(row => row.id));
+        if (!(await hydrateDataKeyRows(localDisplayRows, inlineIds, true))) return buildFetchResult();
+    }
+    for (const { row, projection, descriptor, readPrevious, isCurrentDisplay, owner, openedOwner } of demandedInlineDisplays) {
+        if (!isDataKeyHydrationCurrent()) return buildFetchResult();
+        if (!isSessionCurrent(row.id) || !isCurrentDisplay(readPrevious())) continue;
+        const crypto = createSessionDisplayCrypto({ sessionMode: row.encryptionMode === 'plain' ? 'plain' : 'e2ee',
+            accountMode: accountCurrentness?.mode, credentials, sessionEncryption: encryption?.getSessionEncryption(row.id) });
         const shared = await crypto.openSharedDisplay(projection.shared);
         if (!isDataKeyHydrationCurrent()) return buildFetchResult();
         if (!isSessionCurrent(row.id)) continue;
@@ -2214,7 +2238,7 @@ async function fetchAndApplySessionsWithOwnerContent(
             console.info(`[sessionsSnapshot] Display projection unavailable for ${row.id}: ${!shared.ok ? shared.reason : owner && !owner.ok ? owner.reason : 'invalid_envelope'}`);
             continue;
         }
-        previous = readPrevious();
+        const previous = readPrevious();
         if (!isCurrentDisplay(previous)) continue;
         const observed = mergeSessionListDocumentObservations(previous?.[SESSION_LIST_DOCUMENT_ADMISSION] ?? descriptor, descriptor);
         const admission = admitOpenedSessionListDisplayProjection(openedOwner === observed[SESSION_LIST_OPENED_OWNER_DISPLAY] ? observed
@@ -2374,7 +2398,11 @@ async function fetchAndApplySessionsWithOwnerContent(
     if (!hydratedKeys) return buildFetchResult();
     const { missingEncryptedDataKeySessionIds, hydrationStates } = hydratedKeys;
 
-    async function hydrateDataKeyRows(rows: readonly SessionListRow[], inlineIds?: ReadonlySet<string>) {
+    async function hydrateDataKeyRows(
+        rows: readonly SessionListRow[],
+        inlineIds?: ReadonlySet<string>,
+        currentDataKeyOnly?: true,
+    ) {
     if (rows.length === 0) {
         return {
             missingEncryptedDataKeySessionIds: new Set<string>() as ReadonlySet<string>,
@@ -2419,7 +2447,7 @@ async function fetchAndApplySessionsWithOwnerContent(
                 sessionDataKeys: stagedKeys,
                 sessionDataKeyEnvelopes: stagedEnvelopes,
                 ...(sessionDataKeyEnvelopes ? { opened: { keys: sessionDataKeys, envelopes: sessionDataKeyEnvelopes } } : {}),
-                scope: dataKeyHydrationScope,
+                scope: currentDataKeyOnly ? { ...dataKeyHydrationScope, currentDataKeyOnly } : dataKeyHydrationScope,
                 isInteractiveSession: hasInteractiveRowDemand,
                 capturedScope: capturedEncryptionGeneration,
                 shouldContinue: isDataKeyHydrationCurrent,

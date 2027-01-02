@@ -341,19 +341,22 @@ function createSessionMetadataTupleCrypto(params: Readonly<{
       if (!sealed.ok) throw createMetadataUpdateError(`Session display encryption unavailable: ${sealed.reason}`, 'metadata_privacy_upgrade_required');
       return sealed.envelope;
     },
-    ...(params.readOwnerAuthority ? { encodeOwnerDisplay: (display: SessionOwnerDisplayV1) => {
-      const owner = requireOwnerAuthority();
-      const scope = resolveSessionOwnerContentWriteScope(owner.accountEncryptionMode, owner.writePolicy);
-      return withSessionOwnerContentMaterial(owner.credentials, scope, material => {
-        const sealed = sealSessionOwnerDisplayEnvelopeV1({
-          accountMode: owner.accountEncryptionMode, display, material,
-          writePolicy: owner.writePolicy,
-          randomBytes: length => nodeRandomBytes(length),
+    ...(params.readOwnerAuthority ? {
+      readOwnerDisplayAccountMode: () => requireOwnerAuthority().accountEncryptionMode,
+      encodeOwnerDisplay: (display: SessionOwnerDisplayV1) => {
+        const owner = requireOwnerAuthority();
+        const scope = resolveSessionOwnerContentWriteScope(owner.accountEncryptionMode, owner.writePolicy);
+        return withSessionOwnerContentMaterial(owner.credentials, scope, material => {
+          const sealed = sealSessionOwnerDisplayEnvelopeV1({
+            accountMode: owner.accountEncryptionMode, display, material,
+            writePolicy: owner.writePolicy,
+            randomBytes: length => nodeRandomBytes(length),
+          });
+          if (!sealed.ok) throw createMetadataUpdateError(`Owner display encryption unavailable: ${sealed.reason}`, 'metadata_privacy_upgrade_required');
+          return sealed.envelope;
         });
-        if (!sealed.ok) throw createMetadataUpdateError(`Owner display encryption unavailable: ${sealed.reason}`, 'metadata_privacy_upgrade_required');
-        return sealed.envelope;
-      });
-    } } : {}),
+      },
+    } : {}),
   };
 }
 

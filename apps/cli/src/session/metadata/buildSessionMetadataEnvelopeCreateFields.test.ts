@@ -137,7 +137,7 @@ describe('buildSessionMetadataEnvelopeCreateFields', () => {
       writePolicy: admitAccountWritePolicy({ mode: accountMode, accountScopedWriteV2At: null }),
       credentials,
       accountEncryptionMode: accountMode,
-      metadata,
+      metadata: { ...metadata, bot: { kind: 'bot' } },
       agentState: { privateAgentState: 'owner-only' },
       ...(sessionMode === 'plain' ? { storedContentMode: 'plain' as const } : {
         storedContentMode: 'e2ee' as const,
@@ -161,13 +161,15 @@ describe('buildSessionMetadataEnvelopeCreateFields', () => {
     expect(openedOwner.ownerMetadata.work?.authoringOriginV1).toEqual(metadata.work.authoringOriginV1);
     expect(JSON.stringify(sharedMetadata)).not.toContain('/private/original');
     if (accountMode === 'e2ee') expect(JSON.stringify(fields)).not.toContain('/private/original');
-    const expected = projectSessionDisplayV1({ sharedMetadata, ownerMetadata: openedOwner.ownerMetadata });
+    const expected = projectSessionDisplayV1({ accountMode, sharedMetadata, ownerMetadata: openedOwner.ownerMetadata });
     const shared = openSessionSharedDisplayEnvelopeV1Sync({ sessionMode, envelope: projection.shared,
       decryptPayload: value => decrypt(sessionKey, 'dataKey', decodeBase64(value)) });
     const owner = openSessionOwnerDisplayEnvelopeV1({ accountMode, envelope: projection.owner,
       material: { type: 'legacy', secret: credentials.encryption.secret } });
     expect(shared).toEqual({ ok: true, display: expected.shared });
     expect(owner).toEqual({ ok: true, display: expected.owner });
+    if (projection.owner?.t === 'plain') expect(projection.owner.v.display).not.toHaveProperty('isBot');
+    else expect(owner).toMatchObject({ ok: true, display: { isBot: true } });
     expect(JSON.stringify(shared)).not.toContain(metadata.path);
     expect(JSON.stringify(shared)).not.toContain('privateAgentState');
     expect(JSON.stringify(owner)).not.toContain('privateAgentState');

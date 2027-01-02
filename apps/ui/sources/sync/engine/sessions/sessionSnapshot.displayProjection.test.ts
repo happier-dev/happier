@@ -6,12 +6,15 @@ import { createScopedRecoveryHistoryReader } from '@/sync/encryption/readScopedR
 import { openOwnSessionOwnerMetadata } from '@/sync/encryption/openOwnSessionOwnerMetadata';
 import { createPredecessorSessionOwnerWriteContentFixture } from '@/dev/testkit/fixtures/sessionDisplayFixtures';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { xWingDraft11Kem } from '@happier-dev/protocol/crypto/xWingDraft11Kem';
+import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { prepareSessionMetadataTuplePatchV1 } from '@happier-dev/cli-common/sessionMetadata';
 import React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, expect, it, vi } from 'vitest';
 import tweetnacl from 'tweetnacl';
-import { SessionOwnerMetadataV1Schema, SessionSharedMetadataV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
-import { projectSessionDisplayV1, SessionDisplayProjectionV1Schema, validateSessionDisplayProjectionV1 } from '@happier-dev/protocol/sessions';
+import { SessionOwnerMetadataV1Schema, SessionSharedMetadataV1Schema, projectSessionOwnerCompatibilityViewV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { openSessionOwnerDisplayEnvelopeV1, projectSessionDisplayV1, SessionDisplayProjectionV1Schema, validateSessionDisplayProjectionV1 } from '@happier-dev/protocol/sessions';
 import { SessionListQueryResponseV1Schema } from '@happier-dev/protocol/sessions/listing/response';
 import { SESSION_READ_BATCH_OWNER_METADATA_PROJECTION, SessionReadBatchResponseV1Schema } from '@happier-dev/protocol/sessions/read/sessionReadBatchV1';
 import { SESSION_OWNER_METADATA_BATCH_MEDIA_TYPE } from '@happier-dev/protocol/sessions/read/sessionOwnerMetadataBatchV1';
@@ -26,13 +29,13 @@ import { fetchAndApplySessions } from './sessionSnapshot';
 import { createSessionDisplayCrypto } from '@/sync/encryption/sessionDisplayCrypto';
 import { Encryption } from '@/sync/encryption/encryption';
 import { createFakeCryptoWorker } from '@/sync/encryption/nativeCryptoWorker/fakeCryptoWorker';
-import { encodeBase64 } from '@/encryption/base64';
+import { decodeBase64, encodeBase64 } from '@/encryption/base64';
 import { sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import { SessionUsageLimitRecoveryV1Schema } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
 import { projectUiSessionAwareness } from '@/sync/domains/session/awareness/sessionAwareness';
 import { buildSessionFromListRenderable, createSessionListPresentationSource } from '@/sync/domains/session/listing/sessionListRenderableSessionProjection';
 import { SESSION_LIST_DOCUMENT_ADMISSION } from '@/sync/domains/session/sessionDocumentAdmission';
-import { createAccountScopedCryptoMaterialSnapshotV1, openAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { createAccountScopedCryptoMaterialSnapshotV1, openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { retainVisibleSessionListSurfaces } from '@/sync/domains/session/sessionSurfaceVisibility';
 import { buildSessionListRenderableFromSession } from '@/sync/domains/session/listing/sessionListRenderable';
@@ -43,6 +46,10 @@ import {
     resolveDisplayMachineTargetForSessionFromState, resolveMachineTargetForSessionFromState,
     resolveMachineTerminalTargetForSessionFromState,
 } from '@/sync/domains/session/resolveMachineTargetForSessionFromState';
+
+import { useOrderedBotNames, useOrderedBots } from '@/components/sessions/bots/botsSummary';
+import { getActiveServerSnapshot, removeServerProfile, setActiveServerId } from '@/sync/domains/server/serverProfiles';
+import { upsertAndActivateServer } from '@/sync/domains/server/serverRuntime';
 
 const initialState = storage.getState();
 afterEach(() => storage.setState(initialState, true));
@@ -1171,4 +1178,272 @@ it.each([
     const newerRow = readRow(sessionId)!;
     expect(newerRow.metadata).toBeNull();
     expect(isUserFacingSession(newerRow)).toBe(false);
+});
+
+
+it.each([
+    { mode: 'plain', role: 'owner', demand: 'cold' },
+    { mode: 'e2ee', role: 'owner', demand: 'cold' },
+    { mode: 'plain', role: 'view', demand: 'cold' },
+    { mode: 'e2ee', role: 'view', demand: 'cold' },
+    { mode: 'e2ee', role: 'owner', demand: 'visible' },
+    { mode: 'e2ee', role: 'view', demand: 'visible' },
+    { mode: 'e2ee', role: 'owner', demand: 'cold', plainAccount: true },
+    { mode: 'e2ee', role: 'owner', demand: 'cold', markedOnly: true },
+    { mode: 'e2ee', role: 'owner', demand: 'cold', demoted: true },
+] as const)('derives the roster from Session content for %j', async (scenario) => {
+    const { mode, role, demand } = scenario;
+    const accountMode = 'plainAccount' in scenario ? 'plain' : mode;
+    const markedOnly = 'markedOnly' in scenario;
+    const demoted = 'demoted' in scenario;
+    const previousServerId = getActiveServerSnapshot().serverId;
+    const home = await upsertAndActivateServer({ serverUrl: 'https://cold-bots-' + mode + '-' + role + '.test' });
+    const serverId = home.id;
+    const secret = new Uint8Array(32).fill(67);
+    const viewerSecret = role === 'view' ? new Uint8Array(32).fill(91) : secret;
+    const credentials = { token: 'cold-bots-account', secret: accountMode === 'e2ee' ? encodeBase64(viewerSecret) : '' };
+    const botIds = ['bot-crab', 'bot-cat'] as const;
+    const ids = [...Array.from({ length: 200 }, (_, index) => 'ordinary-' + index), ...botIds];
+    const keys = new Map(ids.map((id, index) => [id, new Uint8Array(32).fill(index + 1)]));
+    const encoder = await Encryption.create(secret);
+    const encryption = accountMode === 'e2ee' ? await Encryption.create(viewerSecret) : null;
+    encoder.configureNativeCryptoWorker({ routing: { mode: 'off' } });
+    encryption?.configureNativeCryptoWorker({ routing: { mode: 'off' } });
+    if (mode === 'e2ee') await encoder.initializeSessions(keys, { serverId });
+    const accountCurrentness = accountMode === 'e2ee'
+        ? createLegacyAccountEncryptionCurrentnessFixture({ secret: viewerSecret })
+        : createPlainAccountEncryptionCurrentnessFixture();
+    const accountOwnerContent = createPredecessorSessionOwnerWriteContentFixture(accountMode, credentials);
+    const faces = { 'bot-crab': { body: 'crab' }, 'bot-cat': { body: 'cat' } } as const;
+    const sessions = await Promise.all(ids.map(async id => {
+        const face = id === 'bot-crab' || id === 'bot-cat' ? faces[id] : undefined;
+        const shared = SessionSharedMetadataV1Schema.parse({ v: 1, summary: { text: 'Shared ' + id, updatedAt: 3 },
+            ...(face && !markedOnly ? { bot: { kind: 'bot' }, botFace: face } : {}) });
+        const owner = SessionOwnerMetadataV1Schema.parse({
+            v: 1,
+            workspace: { name: 'Owner ' + id, path: '/repo', host: 'host' },
+            ...(shared.bot ? { work: { bot: shared.bot } } : {}),
+        });
+        const recipient = face !== undefined && role === 'view';
+        const base = createPlainSessionCurrentProjectionRecordFixture({ id, metadataVersion: 3, active: false });
+        const access = recipient ? { v: 1 as const, level: 'view' as const, sources: [],
+            capabilities: createSessionAccessFixture('view').capabilities } : undefined;
+        const row = createCompactSessionListRowFixture({ ...base, ...(access ? {
+            effectiveAccess: access, share: { accessLevel: 'view', canApprovePermissions: false },
+        } : {}) });
+        const displayInput = { sharedMetadata: shared, accountMode, ...(recipient ? {} : { ownerMetadata: owner }) };
+        const display = projectSessionDisplayV1(displayInput);
+        const ownerDisplay = face && markedOnly && display.owner ? { ...display.owner, isBot: true as const } : display.owner;
+        const sessionEncryption = encoder.getSessionEncryption(id);
+        const crypto = createSessionDisplayCrypto({ accountOwnerContent, sessionMode: mode, accountMode,
+            credentials, sessionEncryption });
+        let projection = SessionDisplayProjectionV1Schema.parse({
+            v: 1, sourceMetadataVersion: 3, metadataLayoutVersion: 1,
+            shared: await crypto.encodeSharedDisplay(display.shared),
+            ...(ownerDisplay ? { owner: crypto.encodeOwnerDisplay(ownerDisplay) } : {}),
+        });
+        if (face && demoted) {
+            if (!sessionEncryption || !accountOwnerContent.material) throw new Error('Expected the owning keys');
+            const ownerMetadataEnvelope = sealSessionOwnerMetadataEnvelopeV1({
+                ownerMetadata: owner, ...accountOwnerContent, material: accountOwnerContent.material, randomBytes: tweetnacl.randomBytes,
+            });
+            const metadata = projectSessionOwnerCompatibilityViewV1({ sharedMetadata: shared, ownerMetadata: owner });
+            const patch = await prepareSessionMetadataTuplePatchV1({
+                current: { mode: 'owner', metadataLayoutVersion: 1, metadataVersion: 3,
+                    value: { metadata, sharedMetadata: shared, ownerMetadata: owner, agentState: null },
+                    sharedMetadataCiphertext: await sessionEncryption.encryptRaw(shared),
+                    displayProjectionV1: projection, ownerMetadataEnvelope, agentStateVersion: 0, agentStateCiphertext: null },
+                mutation: { kind: 'metadata', update: ({ bot: _bot, ...retained }) => retained },
+                crypto: { ...crypto, readOwnerDisplayAccountMode: () => accountMode,
+                    encryptPayload: payload => sessionEncryption.encryptRaw(payload), encodeOwnerMetadata: () => ownerMetadataEnvelope },
+            });
+            if (patch?.mode !== 'owner' || !patch.displayProjectionV1) throw new Error('Expected a new owner tuple');
+            expect(patch.displayProjectionV1.owner).not.toEqual(projection.owner);
+            const openedOwner = openSessionOwnerDisplayEnvelopeV1({
+                accountMode, envelope: patch.displayProjectionV1.owner, material: accountOwnerContent.material,
+            });
+            if (!openedOwner.ok) throw new Error('Expected the demoted owner display');
+            expect(openedOwner.display.name).toBe('Owner ' + id);
+            expect(openedOwner.display).not.toHaveProperty('isBot');
+            projection = patch.displayProjectionV1;
+        }
+        const recipientPublicKey = (encryption ?? encoder).contentDataKey;
+        return { ...row, encryptionMode: mode, metadataVersion: projection.sourceMetadataVersion,
+            dataEncryptionKey: mode === 'e2ee' ? encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+                suite: 'legacy', purpose: 'session', dataKey: keys.get(id)!, recipientPublicKey, randomBytes: tweetnacl.randomBytes,
+            })) : null,
+            displayProjectionV1: projection,
+        };
+    }));
+    const wire = V2SessionListResponseSchema.parse({ sessions });
+    for (const row of wire.sessions.filter(session => session.id === 'bot-crab' || session.id === 'bot-cat')) {
+        const ownerEnvelope = row.displayProjectionV1?.owner;
+        if (role === 'view') expect(ownerEnvelope).toBeUndefined();
+        else if (accountMode === 'plain') {
+            expect(ownerEnvelope?.t).toBe('plain');
+            if (ownerEnvelope?.t === 'plain') expect(ownerEnvelope.v.display).not.toHaveProperty('isBot');
+        } else {
+            expect(ownerEnvelope?.t).toBe('encrypted');
+            const opened = openSessionOwnerDisplayEnvelopeV1({ accountMode, envelope: ownerEnvelope, material: accountOwnerContent.material });
+            if (!opened.ok) throw new Error(opened.reason);
+            expect(opened.display.isBot).toBe(demoted ? undefined : true);
+        }
+    }
+    const keyOpens = encryption ? vi.spyOn(encryption, 'decryptEncryptionKeys') : undefined;
+    const roster = await renderHook(() => {
+        const bots = useOrderedBots();
+        return { bots, names: useOrderedBotNames(bots) };
+    });
+    const releaseVisibility = demand === 'visible'
+        ? retainVisibleSessionListSurfaces(botIds.map(sessionId => ({ serverId, sessionId })))
+        : undefined;
+    let listReads = 0;
+    try {
+        await act(async () => {
+            await fetchAndApplySessions({ serverId, credentials, encryption, accountCurrentness,
+                sessionDataKeys: new Map(), sessionListEagerHydrationCount: 0, sessionListBackgroundHydrationMaxRows: 0,
+                request: async path => {
+                    if (new URL(path, 'https://cold-bots.test').pathname === '/v2/sessions') {
+                        listReads++;
+                        return Response.json(wire);
+                    }
+                    throw new Error('The compact list should supply the display: ' + path);
+                },
+                getCurrentSessionListRenderable: id => storage.getState().sessionListRowsByServerId[serverId]?.[id],
+                applySessionListRenderables: rows => storage.getState().applyServerScopedSessionListRows(serverId, rows, { source: 'ordinary', mode: 'replace' }),
+                applySessionListRenderablePatches: patches => storage.getState().applyServerScopedSessionListRowPatches(serverId, patches),
+                applySessions() {}, log: { log() {} },
+            });
+        });
+        expect(listReads).toBe(1);
+        expect(Object.keys(storage.getState().sessionListRowsByServerId[serverId] ?? {})).toHaveLength(ids.length);
+        const { bots, names } = roster.getCurrent();
+        const shouldShowBots = !markedOnly && !demoted && (mode === 'plain' || accountMode === 'e2ee');
+        expect.soft(bots.map((bot, index) => [bot.sessionId, names[index], bot.face.face?.body]).sort()).toEqual(shouldShowBots ? [
+            ['bot-cat', 'Shared bot-cat', 'cat'],
+            ['bot-crab', 'Shared bot-crab', 'crab'],
+        ] : []);
+        const botKeyEnvelopes = mode === 'e2ee' && accountMode === 'e2ee' && !demoted
+            ? wire.sessions.filter(row => row.id === 'bot-crab' || row.id === 'bot-cat').map(row => row.dataEncryptionKey).sort()
+            : [];
+        expect(keyOpens?.mock.calls.flatMap(([envelopes]) => envelopes).sort() ?? []).toEqual(botKeyEnvelopes);
+    } finally {
+        releaseVisibility?.();
+        keyOpens?.mockRestore();
+        await roster.unmount();
+        if (previousServerId) await setActiveServerId(previousServerId);
+        await removeServerProfile(serverId);
+    }
+});
+
+it('measures the wire cost of adding an optional marker to the Account-sealed owner leaf', () => {
+    const payload = { v: 1, audience: 'owner', purpose: 'session_owner_display', display: { v: 1, name: 'Private' } };
+    const seal = (value: unknown) => sealAccountScopedBlobCiphertext({ kind: 'session_owner_display', payload: value,
+        material: { type: 'legacy', secret: new Uint8Array(32).fill(67) },
+        randomBytes: tweetnacl.randomBytes,
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+    });
+    const ordinary = seal(payload);
+    const bot = seal({ ...payload, display: { ...payload.display, isBot: true } });
+    expect(decodeBase64(bot).length - decodeBase64(ordinary).length).toBe(13);
+});
+
+it('opens a cold shared inline Bot without reading exact snapshots or recovery history until visible', async () => {
+    const homeId = 'srv_01jbr9mpvxt8a3h4nq6y7k5w2z';
+    const accountId = 'shared-session-recipient';
+    const previousSecret = new Uint8Array(32).fill(81);
+    const currentSecret = new Uint8Array(32).fill(82);
+    const contentRoot = deriveAccountContentRootV2(currentSecret);
+    const rotated = await createRotatedRecoveryAccountFixture({ homeId, accountId, previousSecret, currentSecret });
+    const credentials = { token: 'shared-session-recipient-token', rotatedContent: {
+        contentRoot: encodeBase64(contentRoot), recoveryLocator: rotated.recoveryLocator,
+    } };
+    const previousServerId = getActiveServerSnapshot().serverId;
+    const { id: serverId } = await upsertAndActivateServer({ serverUrl: 'https://shared-inline-display.test' });
+    const requests: string[] = [];
+    const encryption = Encryption.createForRotatedAccount({
+        contentKeyFingerprint: rotated.currentness.rotatedContentKeyFingerprint,
+        readContentRoot: async () => contentRoot.slice(),
+        readHistory: createScopedRecoveryHistoryReader({
+            transport: { key: serverId, async read(path, init, _options, consume) {
+                requests.push((init?.method ?? 'GET') + ' ' + path);
+                return consume(Response.json(rotated.historyResponse));
+            } },
+            homeId, accountId, signingKeyFingerprint: rotated.currentness.signingKeyFingerprint,
+            rotatedContentKeyFingerprint: rotated.currentness.rotatedContentKeyFingerprint,
+            isCurrent: () => true,
+        }),
+    });
+    const encoder = await Encryption.create(new Uint8Array(32).fill(83));
+    const priorRecipient = tweetnacl.box.keyPair.fromSecretKey(decodeBase64(rotated.legacyContentKey, 'base64url')).publicKey;
+    const currentRecipient = decodeBase64(rotated.historyResponse.binding.xWingDraft11Pk, 'base64url');
+    const botIds = ['bot-inline', 'bot-without-inline', 'bot-older-key'];
+    const ids = [...botIds, ...Array.from({ length: 197 }, (_, index) => 'ordinary-' + index)];
+    const keys = new Map(ids.map((id, index) => [id, new Uint8Array(32).fill(index + 1)]));
+    await encoder.initializeSessions(keys, { serverId });
+    const access = { v: 1 as const, level: 'view' as const, sources: [],
+        capabilities: createSessionAccessFixture('view').capabilities };
+    const records = await Promise.all(ids.map(async id => {
+        const shared = SessionSharedMetadataV1Schema.parse({ v: 1, summary: { text: id, updatedAt: 3 },
+            ...(botIds.includes(id) ? { bot: { kind: 'bot' } } : {}) });
+        const sessionEncryption = encoder.getSessionEncryption(id)!;
+        const crypto = createSessionDisplayCrypto({ sessionMode: 'e2ee', credentials, sessionEncryption });
+        const { ownerMetadata: _owner, ...base } = createPlainSessionCurrentProjectionRecordFixture({
+            id, metadataVersion: 3, active: false,
+        });
+        const key = { purpose: 'session' as const, dataKey: keys.get(id)!, randomBytes: tweetnacl.randomBytes };
+        return { ...base, effectiveAccess: access, share: { accessLevel: 'view' as const, canApprovePermissions: false },
+            encryptionMode: 'e2ee' as const, metadata: await sessionEncryption.encryptRaw(shared), agentState: null,
+            dataEncryptionKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1(id === 'bot-older-key'
+                ? { ...key, suite: 'legacy', recipientPublicKey: priorRecipient }
+                : { ...key, suite: 'other', recipientPublicKey: currentRecipient, kem: xWingDraft11Kem })),
+            ...(id === 'bot-without-inline' ? {} : { displayProjectionV1: SessionDisplayProjectionV1Schema.parse({
+                v: 1, sourceMetadataVersion: 3, metadataLayoutVersion: 1,
+                shared: await crypto.encodeSharedDisplay(projectSessionDisplayV1({ sharedMetadata: shared }).shared),
+            }) }),
+        };
+    }));
+    const wire = V2SessionListResponseSchema.parse({ sessions: records.map(createCompactSessionListRowFixture) });
+    const roster = await renderHook(() => useOrderedBots().map(bot => bot.sessionId).sort());
+    const sessionDataKeys = new Map<string, Uint8Array>();
+    const reload = () => fetchAndApplySessions({
+        serverId, credentials, encryption, accountCurrentness: rotated.currentness, sessionDataKeys,
+        sessionListEagerHydrationCount: 0, sessionListBackgroundHydrationMaxRows: 0,
+        request: async (path, init) => {
+            const pathname = new URL(path, 'https://shared-inline-display.test').pathname;
+            requests.push((init?.method ?? 'GET') + ' ' + pathname);
+            if (pathname === '/v2/sessions') return Response.json(wire);
+            if (pathname === '/v2/sessions/read-batch') {
+                const { sessionIds } = JSON.parse(String(init?.body)) as { sessionIds: string[] };
+                return Response.json(SessionReadBatchResponseV1Schema.parse({
+                    results: records.filter(record => sessionIds.includes(record.id))
+                        .map(session => ({ sessionId: session.id, detail: { status: 200, body: { session } } })),
+                }));
+            }
+            throw new Error('Unexpected shared Session request ' + path);
+        },
+        getCurrentSessionListRenderable: id => storage.getState().sessionListRowsByServerId[serverId]?.[id],
+        applySessionListRenderables: rows => storage.getState().applyServerScopedSessionListRows(serverId, rows, { source: 'ordinary', mode: 'replace' }),
+        applySessionListRenderablePatches: patches => storage.getState().applyServerScopedSessionListRowPatches(serverId, patches),
+        applySessions() {}, log: { log() {} },
+    });
+    try {
+        await act(async () => { await reload(); });
+        expect.soft(requests).toEqual(['GET /v2/sessions']);
+        expect.soft(roster.getCurrent()).toEqual(['bot-inline']);
+        requests.length = 0;
+        const visible = retainVisibleSessionListSurfaces(botIds.slice(1).map(sessionId => ({ serverId, sessionId })));
+        try {
+            await act(async () => { await reload(); });
+            expect(roster.getCurrent()).toEqual(botIds.slice().sort());
+            expect(requests).toContain('POST /v2/sessions/read-batch');
+            expect(requests).toContain('POST ' + ACCOUNT_RECOVERY_HISTORY_PATH_V1);
+        } finally {
+            visible();
+        }
+    } finally {
+        await roster.unmount();
+        if (previousServerId) await setActiveServerId(previousServerId);
+        await removeServerProfile(serverId);
+    }
 });

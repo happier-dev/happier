@@ -151,6 +151,7 @@ export type SessionMetadataTupleMutationCryptoV1 = Readonly<{
     | Promise<SessionOwnerMetadataEnvelopeV1>;
   /** Seal only the canonical projected value with the captured Session key/mode. */
   encodeSharedDisplay?: (display: SessionSharedDisplayV1) => SessionSharedDisplayEnvelopeV1 | Promise<SessionSharedDisplayEnvelopeV1>;
+  readOwnerDisplayAccountMode?: () => 'plain' | 'e2ee' | undefined;
   /** Owner authority only. Shared editors never call this Account-domain encoder. */
   encodeOwnerDisplay?: (display: SessionOwnerDisplayV1) => SessionOwnerDisplayEnvelopeV1 | Promise<SessionOwnerDisplayEnvelopeV1>;
 }>;
@@ -290,7 +291,8 @@ async function prepareDisplayProjection<M, A>(params: Readonly<{
         SessionOwnerDisplayEnvelopeV1Schema,
       },
     } = await loadSessionDisplayModules();
-    const next = projectSessionDisplayV1(params);
+    const accountMode = params.ownerMetadata ? params.crypto.readOwnerDisplayAccountMode?.() : undefined;
+    const next = projectSessionDisplayV1({ ...params, accountMode });
     const parsed = SessionDisplayProjectionV1Schema.safeParse(params.current?.displayProjectionV1);
     const current = parsed.success && params.current
       && parsed.data.sourceMetadataVersion === params.current.metadataVersion
@@ -298,6 +300,7 @@ async function prepareDisplayProjection<M, A>(params: Readonly<{
     // Derive both semantic values before any crypto callback. The tuple's existing
     // CAS proves the unchanged full source; the sidecar has no independent writer.
     const previous = current && params.current ? projectSessionDisplayV1({
+      accountMode,
       sharedMetadata: params.current.value.sharedMetadata,
       ...(params.current.mode === 'owner' && params.current.value.ownerMetadata
         ? { ownerMetadata: params.current.value.ownerMetadata } : {}),

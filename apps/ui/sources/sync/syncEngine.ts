@@ -7563,6 +7563,7 @@ class Sync {
             },
             acquireTupleSnapshot,
             tupleCrypto: {
+                readOwnerDisplayAccountMode: () => requireTupleWriterContext().ownerDisplayAccountMode,
                 sharedMetadataIsPlain: () => patchContext.sessionEncryptionMode === 'plain',
                 encryptPayload: async (payload) => {
                     const encrypted = await requireTupleWriterContext().encryptPayload(payload);

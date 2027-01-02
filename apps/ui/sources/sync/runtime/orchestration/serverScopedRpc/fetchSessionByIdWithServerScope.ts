@@ -56,6 +56,7 @@ type AppliedSession = Omit<Session, 'presence'> & { presence?: 'online' | number
 
 export type SessionMetadataTupleWriterContext = Readonly<{
     encodeSharedDisplay: ReturnType<typeof createSessionDisplayCrypto>['encodeSharedDisplay'];
+    ownerDisplayAccountMode?: 'plain' | 'e2ee';
     encodeOwnerDisplay: ReturnType<typeof createSessionDisplayCrypto>['encodeOwnerDisplay'];
     encryptPayload: (payload: unknown) => Promise<string>;
     encodeOwnerMetadata: (
@@ -361,6 +362,7 @@ async function withMetadataTupleWriterContext<T extends Awaited<
     return {
         ...result,
         metadataTupleWriterContext: {
+            ownerDisplayAccountMode: accountCurrentness.mode,
             encodeSharedDisplay,
             encodeOwnerDisplay: display => {
                 params.accountCurrentnessSource.assertCurrent();
@@ -460,6 +462,7 @@ async function maintainAuthorizedFullRead(params: Readonly<{
                 encryptPayload: payload => writer().encryptPayload(payload),
                 encodeOwnerMetadata: (metadata, retained) => writer().encodeOwnerMetadata(metadata, retained),
                 encodeSharedDisplay: display => writer().encodeSharedDisplay(display),
+                readOwnerDisplayAccountMode: () => writer().ownerDisplayAccountMode,
                 encodeOwnerDisplay: display => writer().encodeOwnerDisplay(display),
             },
             getOwnerMigrationCurrentness: () => writer().ownerMigrationCurrentness,

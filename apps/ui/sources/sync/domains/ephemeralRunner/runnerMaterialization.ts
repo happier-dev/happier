@@ -500,6 +500,7 @@ export async function buildRunnerMaterializationRequestV1(input: Readonly<{
         credentials: input.credentials, request: input.request, assertCurrent: input.assertCurrent,
     });
     const semanticDisplay = projectSessionDisplayV1({
+        accountMode: mode,
         sharedMetadata: shared,
         ownerMetadata: owner.ownerMetadata,
     });

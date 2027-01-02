@@ -14,6 +14,7 @@ export * from './sessionDisplaySchemasV1.js';
 export function projectSessionDisplayV1(input: Readonly<{
   sharedMetadata: SessionSharedMetadataV1;
   ownerMetadata?: SessionOwnerMetadataV1;
+  accountMode?: 'plain' | 'e2ee';
 }>): SessionSemanticDisplayV1 {
   // A merged compatibility view must fail here, not become a shared presentation source.
   const shared = SessionSharedMetadataV1Schema.parse(input.sharedMetadata);
@@ -29,11 +30,16 @@ export function projectSessionDisplayV1(input: Readonly<{
     ...(shared.sessionTurnProgressV1 ? { sessionTurnProgressV1: shared.sessionTurnProgressV1 } : {}),
   });
   const owner = input.ownerMetadata;
-  return { shared: sharedDisplay, ...(owner ? { owner: projectSessionOwnerDisplayV1(owner) } : {}) };
+  return { shared: sharedDisplay, ...(owner ? { owner: projectSessionOwnerDisplayV1(owner, {
+    accountMode: input.accountMode, isBot: sharedDisplay.bot?.kind === 'bot',
+  }) } : {}) };
 }
 
 /** Account-content transitions already open the full owner document, without a Session key. */
-export function projectSessionOwnerDisplayV1(owner: SessionOwnerMetadataV1): SessionOwnerDisplayV1 {
+export function projectSessionOwnerDisplayV1(
+  owner: SessionOwnerMetadataV1,
+  options?: Readonly<{ accountMode?: 'plain' | 'e2ee'; isBot: boolean }>,
+): SessionOwnerDisplayV1 {
   const workspace = owner.workspace;
   const runtime = owner.runtime;
   const terminal = runtime?.terminal?.controlServiceabilityV1;
@@ -91,5 +97,6 @@ export function projectSessionOwnerDisplayV1(owner: SessionOwnerMetadataV1): Ses
       parentCutoffSeqInclusive: fork.parentCutoffSeqInclusive, createdAtMs: fork.createdAtMs, strategy: fork.strategy } } : {}),
     ...(owner.system?.systemSessionV1?.hidden !== undefined ? { hiddenSystemSession: owner.system.systemSessionV1.hidden } : {}),
     ...(isVoiceConversationCustodySessionMetadata(owner.system) ? { systemSessionKind: 'voice_custody' } : {}),
+    ...(options?.accountMode === 'e2ee' && options.isBot ? { isBot: true } : {}),
   });
 }

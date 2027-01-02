@@ -870,7 +870,13 @@ async function buildSessionDirective(params: Readonly<{
         // The full owner document is already open under the captured Account identity.
         // Only outer/shared admission is needed: the Session DEK is unrelated to this leaf.
         const ownerDisplay = currentDisplay?.ok ? sealSessionOwnerDisplayEnvelopeV1({
-            accountMode: params.toMode, display: projectSessionOwnerDisplayV1(ownerMetadataForConversion),
+            accountMode: params.toMode,
+            display: projectSessionOwnerDisplayV1(ownerMetadataForConversion, {
+                accountMode: params.toMode,
+                isBot: (currentDisplay.projection.shared.t === 'plain'
+                    ? currentDisplay.projection.shared.v.display.bot
+                    : ownerMetadataForConversion.work?.bot)?.kind === 'bot',
+            }),
             material: targetMaterial, writePolicy: params.targetWritePolicy, randomBytes: getRandomBytes,
         }) : null;
         if (ownerDisplay && !ownerDisplay.ok) {

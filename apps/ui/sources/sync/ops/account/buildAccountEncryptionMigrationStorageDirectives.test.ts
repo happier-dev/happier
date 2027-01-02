@@ -41,7 +41,7 @@ import {
     computeSessionKeyDigestV1, sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import {
     projectSessionDisplayV1,
-    sealSessionSharedDisplayEnvelopeV1Sync,
+    sealSessionSharedDisplayEnvelopeV1,
     sealSessionOwnerDisplayEnvelopeV1,
     openSessionOwnerDisplayEnvelopeV1} from '@happier-dev/protocol/sessions';
 import {
@@ -478,14 +478,25 @@ describe('buildAccountEncryptionMigrationStorageDirectives', () => {
         expect((await new AES256Encryption(dataKey).decrypt([Buffer.from(stored.c, 'base64')]))[0]).toEqual(task);
     });
 
-    it.each(['plain', 'e2ee'] as const)('reseals owner display from full owner content for a %s Account target while retaining Session mode', async (toMode) => {
+    it.each([
+        { toMode: 'plain', sessionMode: 'plain' },
+        { toMode: 'e2ee', sessionMode: 'plain' },
+        { toMode: 'plain', sessionMode: 'e2ee' },
+        { toMode: 'e2ee', sessionMode: 'e2ee' },
+    ] as const)('reseals owner display for a $toMode Account target while retaining a $sessionMode Session', async ({ toMode, sessionMode }) => {
         const fromMode = toMode === 'plain' ? 'e2ee' : 'plain';
         const material = { type: 'legacy' as const, secret: new Uint8Array(32).fill(7) };
-        const ownerMetadata = { v: 1 as const, workspace: { name: 'Retained private title', path: '/private/project' } };
-        const semantic = projectSessionDisplayV1({ sharedMetadata: { v: 1 }, ownerMetadata });
-        const shared = sealSessionSharedDisplayEnvelopeV1Sync({ sessionMode: 'plain', display: semantic.shared });
+        const sharedMetadata = { v: 1 as const, bot: { kind: 'bot' as const } };
+        const ownerMetadata = { v: 1 as const, workspace: { name: 'Retained private title', path: '/private/project' },
+            ...(sessionMode === 'e2ee' ? { work: { bot: sharedMetadata.bot } } : {}) };
+        const semantic = projectSessionDisplayV1({ sharedMetadata, ownerMetadata });
+        const cipher = new AES256Encryption(new Uint8Array(32).fill(28));
+        const shared = await sealSessionSharedDisplayEnvelopeV1({
+            sessionMode, display: semantic.shared,
+            encryptPayload: async payload => Buffer.from((await cipher.encrypt([payload]))[0]!).toString('base64'),
+        });
         if (!shared.ok || !semantic.owner) throw new Error('Expected canonical display fixture');
-        const owner = sealSessionOwnerDisplayEnvelopeV1({ writePolicy: admitAccountWritePolicy({ mode: fromMode, accountScopedWriteV2At: null }), accountMode: fromMode, display: { v: 1, name: 'Older display' },
+        const owner = sealSessionOwnerDisplayEnvelopeV1({ writePolicy: admitAccountWritePolicy({ mode: fromMode, accountScopedWriteV2At: null }), accountMode: fromMode, display: { v: 1, name: 'Older display', ...(fromMode === 'e2ee' ? { isBot: true } : {}) },
             material, randomBytes: length => new Uint8Array(length).fill(12) });
         if (!owner.ok) throw new Error('Expected owner display fixture');
         const sourceOwnerMetadata = fromMode === 'plain' ? { t: 'plain' as const, v: ownerMetadata }
@@ -501,11 +512,11 @@ describe('buildAccountEncryptionMigrationStorageDirectives', () => {
             sessionTargetCredentials: toMode === 'plain' ? null : legacyCredentials,
             sessions: [
                 { id: 'current', metadataLayoutVersion: 1, metadataVersion: 7, agentStateVersion: 8,
-                    ownerMetadata: sourceOwnerMetadata, encryptionMode: 'plain', displayProjectionV1 },
+                    ownerMetadata: sourceOwnerMetadata, encryptionMode: sessionMode, displayProjectionV1 },
                 { id: 'stale', metadataLayoutVersion: 1, metadataVersion: 8, agentStateVersion: 8,
-                    ownerMetadata: sourceOwnerMetadata, encryptionMode: 'plain', displayProjectionV1 },
+                    ownerMetadata: sourceOwnerMetadata, encryptionMode: sessionMode, displayProjectionV1 },
                 { id: 'missing', metadataLayoutVersion: 1, metadataVersion: 7, agentStateVersion: 8,
-                    ownerMetadata: sourceOwnerMetadata, encryptionMode: 'plain', displayProjectionV1: null },
+                    ownerMetadata: sourceOwnerMetadata, encryptionMode: sessionMode, displayProjectionV1: null },
             ],
         } satisfies Parameters<typeof buildAccountEncryptionMigrationStorageDirectives>[0];
         const result = await buildAccountEncryptionMigrationStorageDirectives(input);
@@ -515,7 +526,9 @@ describe('buildAccountEncryptionMigrationStorageDirectives', () => {
         expect(result.sessions.items[1]).not.toHaveProperty('expectedOwnerDisplay');
         expect(result.sessions.items[2]).not.toHaveProperty('expectedOwnerDisplay');
         expect(openSessionOwnerDisplayEnvelopeV1({ accountMode: toMode,
-            envelope: result.sessions.items[0]!.ownerDisplay, material })).toEqual({ ok: true, display: semantic.owner });
+            envelope: result.sessions.items[0]!.ownerDisplay, material })).toEqual({
+            ok: true, display: { ...semantic.owner, ...(toMode === 'e2ee' ? { isBot: true } : {}) },
+        });
         expect(result.sessions.items[1]).not.toHaveProperty('ownerDisplay');
         expect(result.sessions.items[2]).not.toHaveProperty('ownerDisplay');
         if (fromMode === 'e2ee') {
