@@ -12426,6 +12426,8 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.tasks.job.reuseIssueStays.other'
     | 'plugins.triage.tasks.job.reuseKeep'
     | 'plugins.triage.tasks.job.reuseKept'
+    | 'plugins.triage.tasks.job.reuseLeftOut.few'
+    | 'plugins.triage.tasks.job.reuseLeftOut.many'
     | 'plugins.triage.tasks.job.reuseLeftOut.one'
     | 'plugins.triage.tasks.job.reuseLeftOut.other'
     | 'plugins.triage.tasks.job.reuseLooked'
@@ -25444,6 +25446,8 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.tasks.job.reuseIssueStays.other",
   "plugins.triage.tasks.job.reuseKeep",
   "plugins.triage.tasks.job.reuseKept",
+  "plugins.triage.tasks.job.reuseLeftOut.few",
+  "plugins.triage.tasks.job.reuseLeftOut.many",
   "plugins.triage.tasks.job.reuseLeftOut.one",
   "plugins.triage.tasks.job.reuseLeftOut.other",
   "plugins.triage.tasks.job.reuseLooked",
