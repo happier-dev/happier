@@ -70,7 +70,7 @@ function endAtInnerCommand(line: string): string {
 const SHELL_WORD = /(?:"(?:\\.|[^"\\])*(?:"|$)|'[^']*(?:'|$)|\\.|[^\s"'\\;|&])+|[;|&]+/gu;
 
 /**
- * Redaction knows the usual forms of a secret, not every program's own (`mysql -p…`, `curl -u …`). So the name
+ * Redaction knows the usual forms of a secret and some programs' own, never every form. So the name
  * never shows where such values stand: after an option, after `=` or `?`, in quoted text, or what `echo` prints.
  */
 function hideValues(line: string): string {

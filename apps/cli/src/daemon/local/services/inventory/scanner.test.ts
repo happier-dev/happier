@@ -59,6 +59,16 @@ describe('normalizeLocalServiceScan', () => {
         expect(LocalServiceInventoryProcessProvenanceV1Schema.parse(snapshot.entries[0]?.provenance?.process))
             .toMatchObject({ pid: 10, command: 'unknown', redacted: true });
     });
+    it('lists a port without the password in the command that opened it', () => {
+        const snapshot = normalizeLocalServiceScan({ machineId: 'machine-a', now: 1, previous: null, workspaces: [],
+            listeners: [{ address: '127.0.0.1', port: 3307, protocol: 'tcp', pid: 10 }, { address: '127.0.0.1', port: 8080, protocol: 'tcp', pid: 11 }],
+            processes: new Map([[10, { pid: 10, ppid: 1, command: 'sshpass -p abc123 ssh -p 2222 -L 3307:db:3306 host' }],
+                [11, { pid: 11, ppid: 1, command: 'docker run -p 8080:80 nginx' }]]),
+        });
+        expect(JSON.stringify(snapshot)).not.toContain('abc123');
+        expect(snapshot.entries.map(entry => entry.provenance?.process?.command))
+            .toEqual(['sshpass -p [REDACTED] ssh -p 2222 -L 3307:db:3306 host', 'docker run -p 8080:80 nginx']);
+    });
     it('presents wildcard listeners at their machine-local address without changing the bind fact', () => {
         const snapshot = normalizeLocalServiceScan({ machineId: 'machine-a', now: 1, previous: null,
             processes: new Map(), workspaces: [], listeners: [

@@ -3,6 +3,100 @@ import { redactProcessCommand } from './redactProcessCommand';
 import { createHappierLinuxScopeName } from '@/daemon/platform/linux/systemdUserResourceGovernor';
 import { createWindowsJobCustodyName } from '@/subprocess/supervision/processCustody';
 
+describe('programs with their own option for a secret', () => {
+    it.each([
+        ['mysql -pabc123 shop', 'mysql -p[REDACTED] shop'],
+        ['mysql --password1=abc123 shop', 'mysql --password1=[REDACTED] shop'],
+        ['/usr/bin/mysqldump -h db -pabc123 shop', '/usr/bin/mysqldump -h db -p[REDACTED] shop'],
+        ['docker exec -i mysql mariadb -pabc123 shop', 'docker exec -i mysql mariadb -p[REDACTED] shop'],
+        ['mongosh -u app -p abc123', 'mongosh -u app -p [REDACTED]'],
+        ['redis-cli -a abc123 ping', 'redis-cli -a [REDACTED] ping'],
+        ['redis-cli --pass abc123 ping', 'redis-cli --pass [REDACTED] ping'],
+        ['docker run redis:7 redis-server --requirepass abc123', 'docker run redis:7 redis-server --requirepass [REDACTED]'],
+        ['sqlcmd -S db -U sa -P abc123', 'sqlcmd -S db -U sa -P [REDACTED]'],
+        ['sshpass -p abc123 ssh -p 2222 host', 'sshpass -p [REDACTED] ssh -p 2222 host'],
+        ['sshpass -P word: -pabc123 ssh host', 'sshpass -P word: -p[REDACTED] ssh host'],
+        ['docker login -u me -p abc123 registry.test', 'docker login -u me -p [REDACTED] registry.test'],
+        ['podman login -pabc123', 'podman login -p[REDACTED]'],
+        ['zip -rP abc123 a.zip dir', 'zip -rP [REDACTED] a.zip dir'],
+        ['unzip -P abc123 a.zip', 'unzip -P [REDACTED] a.zip'],
+        ['gpg --batch --passphrase abc123 -d f', 'gpg --batch --passphrase [REDACTED] -d f'],
+        ['openssl enc -k abc123 -in f', 'openssl enc -k [REDACTED] -in f'],
+        ['openssl rsa -passin pass:abc123 -in f', 'openssl rsa -passin [REDACTED] -in f'],
+        ['mysql -NBpabc123 shop', 'mysql -NBp[REDACTED] shop'],
+        ['mysql -Bspabc123 shop', 'mysql -Bsp[REDACTED] shop'],
+        ['mysqldump -Cepabc123 shop', 'mysqldump -Cep[REDACTED] shop'],
+        ['mongodump -vpabc123', 'mongodump -vp[REDACTED]'],
+        ['sshpass -vpabc123 ssh -p 2222 host', 'sshpass -vp[REDACTED] ssh -p 2222 host'],
+        ['podman login -vp abc123 registry.test', 'podman login -vp [REDACTED] registry.test'],
+        // The name of a known program can be an ordinary argument of another one.
+        ['curl https://x.test/api/mysql -u me:abc123', 'curl https://x.test/api/mysql -u [REDACTED]'],
+        ['curl -o zip -u me:abc123 https://x.test', 'curl -o zip -u [REDACTED] https://x.test'],
+        ['curl https://x.test/mongo -p -u me:abc123', 'curl https://x.test/mongo -p [REDACTED] [REDACTED]'],
+        ['docker login https://x.test/docker -p abc123', 'docker login https://x.test/docker -p [REDACTED]'],
+        ['docker login --username docker -p abc123', 'docker login --username docker -p [REDACTED]'],
+        ['curl -u me:abc123 https://x.test', 'curl -u [REDACTED] https://x.test'],
+        ['curl -sSume:abc123 https://x.test', 'curl -sSu[REDACTED] https://x.test'],
+        ['curl --proxy-user=me:abc123 https://x.test', 'curl --proxy-user=[REDACTED] https://x.test'],
+        ['curl -b session=abc123 https://x.test', 'curl -b [REDACTED] https://x.test'],
+        [String.raw`C:\tools\curl.exe -u me:abc123 https://x.test`, String.raw`C:\tools\curl.exe -u [REDACTED] https://x.test`],
+    ])('hides the secret of %s as arguments, as text and inside a shell command', (command, shown) => {
+        expect(redactProcessCommand(command.split(' '))).toBe(shown);
+        expect(redactProcessCommand(command)).toBe(shown);
+        expect(redactProcessCommand(['bash', '-lc', command])).toBe(`bash -lc ${JSON.stringify(shown)}`);
+        expect(redactProcessCommand(`bash -lc '${command}'`)).toBe(`bash -lc '${shown}'`);
+        expect(redactProcessCommand(`bash -lc "cd app && ${command} && echo done"`)).toBe(`bash -lc "cd app && ${shown} && echo done"`);
+    });
+    it.each([
+        ['mysql.exe -pabc&abc123 shop', 'mysql.exe -p[REDACTED] shop'],
+        ['mysql.exe -p&abc123 shop', 'mysql.exe -p[REDACTED] shop'],
+        ['redis-cli.exe -a (abc123 ping', 'redis-cli.exe -a [REDACTED] ping'],
+        ['curl.exe -u me:a(b;abc123 https://x.test', 'curl.exe -u [REDACTED] https://x.test'],
+        ['curl.exe --user=me:a|b)abc123 https://x.test', 'curl.exe --user=[REDACTED] https://x.test'],
+        ['curl.exe -u me:a;b -U me:abc123 https://x.test', 'curl.exe -u [REDACTED] -U [REDACTED] https://x.test'],
+        ['curl.exe https://x.test/?a=1&b=(2) -u me:abc123', 'curl.exe https://x.test/?a=1&b=(2) -u [REDACTED]'],
+    ])('reads &, ;, | and brackets as ordinary characters in the raw Windows text %s', (command, shown) => {
+        expect(redactProcessCommand(command)).toBe(shown);
+    });
+    it.each([
+        ['mysql -pabc123&&curl -u me:abc123 h', 'mysql -p[REDACTED] -u [REDACTED] h'],
+        ['redis-cli -a abc123|docker login -p abc123', 'redis-cli -a [REDACTED] login -p [REDACTED]'],
+    ])('hides the secret of a program that follows another secret without a space: %s', (command, shown) => {
+        expect(redactProcessCommand(command)).toBe(shown);
+        expect(redactProcessCommand(['bash', '-lc', command])).toBe(`bash -lc "${shown}"`);
+    });
+    it.each(['Authorization: Basic abc123', 'X-Api-Key: abc123', 'PRIVATE-TOKEN: abc123', 'Cookie: id=abc123'])('hides the value of the curl header %s and keeps its name', header => {
+        const shown = `${header.slice(0, header.indexOf(':'))}: [REDACTED]`;
+        expect(redactProcessCommand(['curl', '-H', header, 'https://x.test'])).toBe(`curl -H "${shown}" https://x.test`);
+        expect(redactProcessCommand(['curl', '-sSH', header, 'https://x.test'])).toBe(`curl -sSH "${shown}" https://x.test`);
+        expect(redactProcessCommand(`bash -lc 'curl -H "${header}" https://x.test'`)).toBe(`bash -lc 'curl -H "${shown}" https://x.test'`);
+    });
+    it('hides a quoted secret with spaces, also in quotes inside quotes', () => {
+        expect(redactProcessCommand(`mysql -p'abc 123' shop`)).toBe('mysql -p[REDACTED] shop');
+        expect(redactProcessCommand(`redis-cli -a "abc 123" ping`)).toBe('redis-cli -a [REDACTED] ping');
+        expect(redactProcessCommand(String.raw`bash -lc "redis-cli -a \"abc 123\" ping"`)).toBe('bash -lc "redis-cli -a [REDACTED] ping"');
+        expect(redactProcessCommand(String.raw`bash -lc 'redis-cli -a '\''abc 123'\'' ping'`)).toBe(`bash -lc 'redis-cli -a [REDACTED] ping'`);
+    });
+    it.each([
+        'docker run -p 8080:80 nginx',
+        'next dev -p 3000', 'vite --port 3000', 'psql -h db -p 5432 shop', 'redis-cli -h db -p 6379 ping', 'mysql -u root -p shop',
+        'mysql -h db -P 3306 shop', 'ssh -p 2222 host', 'sshpass -e ssh -p 2222 host',
+        'curl -sSL -XPUT -o out https://x.test', 'openssl req -key k.pem -out o', 'unzip a.zip -d dir', 'node server.js -u x -a y -P z',
+    ])('keeps %s readable as arguments, as text and inside a shell command', command => {
+        expect(redactProcessCommand(command.split(' '))).toBe(command);
+        expect(redactProcessCommand(command)).toBe(command);
+        expect(redactProcessCommand(['bash', '-lc', command])).toBe(`bash -lc "${command}"`);
+        expect(redactProcessCommand(`bash -lc "${command}"`)).toBe(`bash -lc "${command}"`);
+    });
+    it('ends a program at the end of its command and keeps ordinary headers', () => {
+        for (const command of ['curl https://x.test | node a.js -u me', 'mysql shop; ssh -p22 host', 'curl -H "Content-Type: application/json" https://x.test']) {
+            expect(redactProcessCommand(command)).toBe(command);
+            expect(redactProcessCommand(['bash', '-lc', command])).toBe(`bash -lc ${JSON.stringify(command)}`);
+        }
+        expect(redactProcessCommand('curl https://x.test 2>&1 -u me:abc123')).toBe('curl https://x.test 2>&1 -u [REDACTED]');
+    });
+});
+
 describe('redactProcessCommand', () => {
     it.each([
         '--key=fixture-key',

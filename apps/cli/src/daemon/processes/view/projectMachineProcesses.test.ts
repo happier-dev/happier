@@ -353,4 +353,18 @@ describe('inline credential privacy through process presentation', () => {
         expect(MachineProcessesAnswerV1Schema.safeParse(answer).success).toBe(true);
         expect(JSON.stringify(answer)).not.toMatch(/ordinary-token|ordinary-password|ordinary-key|ordinary-secret|alice|url-password/);
     });
+    it.each(['argv', 'string'] as const)('shows a process and its parent without the password a known program takes (%s)', form => {
+        const read = setup();
+        const own = (args: readonly string[]) => form === 'argv' ? { argv: args } : { argv: undefined, commandLine: args.join(' ') };
+        const snapshot = { ...read.snapshot, rows: read.snapshot.rows.map(row => row.pid === 20
+            ? { ...row, ...own(['sshpass', '-p', 'abc123', 'ssh', '-p', '2222', 'host']) }
+            : row.pid === 21 ? { ...row, ...own(['curl', '-u', 'me:abc123', 'https://example.test', '--max-time', '30']) } : row) };
+        const detailToken = processRef(21, snapshot.rows.find(row => row.pid === 21)!.start);
+        const answer = projectMachineProcesses({ ...read, snapshot }, { ...request, detailToken },
+            { accountId: 'owner', custodianAccountId: 'owner' }, options);
+        const members = answer.owners.flatMap(owner => owner.members);
+        expect(members.find(row => row.pid === 21)?.command).toBe('curl -u [REDACTED] https://example.test --max-time 30');
+        expect(members.find(row => row.pid === 20)?.command).toBe('sshpass -p [REDACTED] ssh -p 2222 host');
+        expect(JSON.stringify(answer)).not.toContain('abc123');
+    });
 });

@@ -147,6 +147,18 @@ describe('createProcessLineageProjector', () => {
         ]))(400).presentation.lineagePids).toEqual([400, 300]);
     });
 
+    it('names neither a listener nor its starter with the password a known program takes', () => {
+        const row = (pid: number, ppid: number, argv: readonly string[]) => ({ pid, ppid, command: argv.join(' '),
+            censusRow: { pid, ppid, start: { startTimeMs: 1 }, principal: null, name: argv[0]!, argv, memory: null, cpuTimeUs: null } });
+        const project = createProcessLineageProjector(new Map([
+            [400, row(400, 300, ['redis-server', '--requirepass', 'abc123', '--port', '6379'])],
+            [300, row(300, 1, ['bash', '-lc', 'mysql -pabc123 shop && npm run dev -- --port 6379'])],
+        ]))(400);
+
+        expect(project.listenerCommand).toBe('redis-server --requirepass [REDACTED] --port 6379');
+        expect(project.presentation.command).toBe('bash -lc "mysql -p[REDACTED] shop && npm run dev -- --port 6379"');
+    });
+
     it('stops lineage walking on cycles', () => {
         const result = createProcessLineageProjector(new Map([
                 [10, { pid: 10, ppid: 11, command: 'node server.js', cwd: '/repo' }],
