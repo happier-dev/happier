@@ -358,7 +358,7 @@ describe('Sync Server/Account lifetime reset boundary', () => {
         await connection!.dispose();
         await restoreAccount('fresh-home', { warmAutomationCatalog: false });
         const lifetime = captureActiveServerAccountScopeLifetime()!;
-        const unreadable = { ...automationSummary(), revision: 'invalid-stored-revision' };
+        const unreadable = { ...automationSummary(), enabled: null };
         answer('/v3/automations', { automations: [unreadable], nextCursor: null });
         const page = { runs: [runSummary], nextCursor: 'next-created-run' };
         answer('/v3/automations/runs', page);
