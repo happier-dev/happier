@@ -54,7 +54,7 @@ import type { HappyMcpSessionClient } from './startHappyServer';
 
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); vi.unstubAllGlobals(); });
 
-it.each(['account_depth', 'account_agent', 'account_ceiling', 'policy_read_unavailable', 'guest_policy_unavailable', 'workflow_preflight', 'ordinary_run_authority',
+it.each(['account_depth', 'account_agent', 'account_ceiling', 'policy_read_unavailable', 'guest_policy_unavailable', 'workflow_preflight', 'ordinary_run_authority', 'two_attached_delegates',
   'work_capacity', 'protected_guest_run_observation', 'home_authority', 'review_inventory', 'review_start_inventory', 'review_start_inventory_account_runtime', 'usage_price_read'] as const)(
   'dispatches through the production daemon/native composition for an authored Agent (%s)', async scenario => {
   let installed: Parameters<typeof controlServer.startDaemonControlServer>[0] | null = null;
@@ -481,6 +481,20 @@ it.each(['account_depth', 'account_agent', 'account_ceiling', 'policy_read_unava
     const start = (input: Record<string, unknown>) => runTool('execution.run.start', input);
     const workflowRequester = h.requester;
     await setAccountPolicy({});
+    if (scenario === 'two_attached_delegates') {
+      const options = { permissionMode: 'default', retentionPolicy: 'resumable', notifyParentOnCompletion: true };
+      const first = await runTool('subagents.delegate.start', { ...options, instructions: 'Check the sale page.',
+        backendTargetKeys: [buildBackendTargetKeyV2({ kind: 'agent', identity })] });
+      expect(first, JSON.stringify({ first, daemonOutcomes })).toMatchObject({ ok: true,
+        result: { results: [{ ok: true, result: { runId: expect.any(String) } }] } });
+
+      const second = await start({ ...options, intent: 'delegate', backendTarget: { kind: 'agent', identity },
+        instructions: 'Recommend pictures.', runClass: 'bounded', ioMode: 'request_response' });
+      expect(second, JSON.stringify({ second, daemonOutcomes })).toMatchObject({ ok: true,
+        result: { runId: expect.any(String) } });
+      expect(manager?.listPublicForRequest({}, h.sessionId, undefined, undefined, undefined)?.runs).toHaveLength(2);
+      return;
+    }
     if (scenario === 'workflow_preflight') {
       settingsChangeDuringProfileRead = true;
       try {
