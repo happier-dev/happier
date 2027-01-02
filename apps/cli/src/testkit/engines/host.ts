@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import axios from 'axios';
 import type { McpServerConfig } from '@/agent/core/AgentTypes';
 import { createReplayedAcpToolIdentity } from '@happier-dev/agent-session-host/acpToolIdentity';
@@ -609,7 +610,12 @@ export async function openSession(
         drafts.set(opts.localId, [provider, body, opts]);
         return { accepted: true, epoch: 0 };
       },
-      settleExplicitStopTurn: ApiSessionClient.prototype.settleExplicitStopTurn,
+      settleExplicitStopTurn: async (turnId, observedAt) => {
+        if (turnId) await writeTurn({
+          v: 1, sessionId: fixtureSessionId, mutationId: randomUUID(), observedAt,
+          action: 'cancel', turnId, reason: 'explicit_stop',
+        });
+      },
       ...(engine.retainedSessionHistory ? {
         getStoredContentEncryptionContext: () => ({ mode: 'plain' as const, ctx: null }),
         retainNativeRecoveryReplaySeed: ApiSessionClient.prototype.retainNativeRecoveryReplaySeed,
