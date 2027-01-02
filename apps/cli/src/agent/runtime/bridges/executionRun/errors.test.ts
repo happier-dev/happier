@@ -149,7 +149,9 @@ describe('Run startup failure redaction', () => {
             failure(reason), value => value.replaceAll(privateText, '').replaceAll('team_context_required', '[redacted]').trimEnd(),
         )));
         expect(project('team_context_required')).toEqual({
-            code, message: 'Team credential binding refused', details: { reason: 'team_context_required' },
+            code,
+            message: 'This Team model works only in Sessions that belong to its Team. Start the Session in that Team.',
+            details: { reason: 'team_context_required' },
         });
         expect(project(privateText)).toEqual({ code, message: 'Team credential binding refused' });
     });

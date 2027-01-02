@@ -351,7 +351,7 @@ it('keeps the Session sign-in and the colleague starter when an attached Run reo
                 // The Session has switched to the owner's other sign-in. This retained Run must keep its own.
                 sessionOptions.parentConnectedServices = bindings('owner-other-sign-in');
                 const reopened = await fixture.restartRunHost();
-                hosted = admittedRunActions({ ...fixture, bridge: reopened });
+                hosted = admittedRunActions(fixture);
                 expect(await reopened.getForRequest(runId, sessionId, fixture.requesterWorkAttributionV1, { scopedWorkProof: undefined })).toMatchObject({
                     admittedAccountId: fixture.requesterWorkAttributionV1.accountId,
                     launch: { actionRequestAttributionV1: starter, connectedServicesSelection: bindings('owner-session-sign-in') },

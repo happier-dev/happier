@@ -11,6 +11,8 @@ import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/proto
 import { createActionExecutor, type ActionExecutorContext } from '@happier-dev/protocol';
 import { definePlugin } from '@happier-dev/plugin-sdk';
 import { createActionAutomationPortV1 } from '@happier-dev/protocol/actions/executor/actionAutomationAdmission';
+import { REVIEW_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ReviewGetResponseV1Schema } from '@happier-dev/protocol/reviews/reviewListV1';
 import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { completeExecutionRunServiceActionResult } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { readBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
@@ -220,7 +222,8 @@ it.each([
           acquireRuntimeRegistryLease: () => forgeRuntime.controller.acquireRuntimeRegistry(),
         }),
       });
-      const requesterRead = vi.fn<NonNullable<typeof authorization.requesterAccountExecutor>['execute']>(
+      type RequesterRead = NonNullable<typeof authorization.requesterAccountExecutor>['execute'];
+      const readHostedSource = vi.fn<RequesterRead>(
         async (actionId, input, context) => {
           expect(actionId).toBe('action.invoke');
           expect(input).toEqual({ action: sourceAction.action, input: { number: 1, comparison: true } });
@@ -231,6 +234,27 @@ it.each([
           if (forgeExecutor) return await forgeExecutor.execute(actionId, input, context);
           return { ok: true, result: hostedPage('c'.repeat(40), 'fresh hosted evidence') };
         });
+      const requesterRead: RequesterRead = async (actionId, input, context) => {
+        if (actionId !== REVIEW_GET_ACTION_ID_V1) return await readHostedSource(actionId, input, context);
+        const { reviewId } = reviewRound;
+        expect(input).toEqual({ reviewId });
+        expect(context?.externalActionExecutionAuthorization?.binding).toMatchObject({
+          accountId: requester.accountId, custodianAccountId: 'custodian',
+        });
+        if (sessionActionOrigin) expect(context?.actionCaller).toEqual(sessionActionOrigin.caller);
+        const record = await reviewRecords.read(reviewId);
+        const first = record?.rounds[0];
+        const latest = record?.rounds.at(-1);
+        if (!first || !latest) throw new Error('Review record is missing');
+        const roundOrdinal = latest.ordinal;
+        return { ok: true, result: ReviewGetResponseV1Schema.parse({
+          review: { reviewId, projectSourceId: null, workflowId: null, subjectKind: 'comparison', sourceKind: 'direct',
+            state: latest.state, currentRoundOrdinal: roundOrdinal, startedAt: first.startedAt, finishedAt: latest.finishedAt,
+            createdAt: first.startedAt, updatedAt: latest.finishedAt ?? latest.startedAt, counts: { total: 0, needsDecision: 0 } },
+          human: { reviewId, roundOrdinal, requests: [], verdicts: [], needsYou: { reviewId, roundOrdinal,
+            reason: 'review_needs_you', needsYou: false, requestedVerdict: false, pendingDecisions: false, canSubmitVerdict: true } },
+        }) };
+      };
       const admittedRoundAuthorization = hosted && roundAuthorization
         ? Object.defineProperties({ ...roundAuthorization }, {
             ...Object.getOwnPropertyDescriptors(roundAuthorization),
@@ -245,8 +269,6 @@ it.each([
         const machineActions = createExecutionRunRpcActionExecutor({ manager: fixture.bridge!, policy: resolveExecutionRunPolicy(),
           isExecutionRunsEnabled: () => true, context: agentIngress ? sessionContext : { sessionId: null, cwd: repository.rootPath, serverId: requester.serverId,
             resolveAgentStartContext: createMachineExecutionRunAgentStartContextResolver({ machineId: requester.machineId, cwd: repository.rootPath }) } });
-        const request = { runId: started.runId, actionId: 'review.new_round', input: { fresh: true },
-          ...(hosted ? { sessionId } : {}) };
         const rpc = new RpcHandlerManager({ scopePrefix: requester.machineId, localMachineId: requester.machineId, encryptionMode: 'plain' });
         registerExecutionRunActionRpcHandlers(rpc, { executor: machineActions, defaultSessionId: null,
           machineId: requester.machineId, serverId: requester.serverId });
@@ -290,7 +312,12 @@ it.each([
           actionCaller: { kind: 'session' as const, sessionId: fixture.session.sessionId, starterDepth: 0, turnDepth: 0 },
           actionRequestAttributionV1: roundRequest };
         const detachedCall = { surface: 'rpc' as const, authority: 'present_user' as const, runtimeAccountId: requester.accountId };
-        const startRound = async () => {
+        const roundRequestInput = (scope?: 'all_changes') => ({
+          runId: started.runId, actionId: 'review.new_round', input: { fresh: true, ...(scope ? { scope } : {}) },
+          ...(hosted ? { sessionId } : {}),
+        });
+        const startRound = async (scope?: 'all_changes') => {
+          const request = roundRequestInput(scope);
           if (sessionRpc && sessionId) {
             const answer = await sessionRpc.invokeLocal(SESSION_RPC_METHODS.EXECUTION_RUN_ACTION, {
               ...request, input: { fresh: false, scope: 'all_changes' },
@@ -335,7 +362,8 @@ it.each([
               : { ...detachedCall, runtimeAccountContext: detachedCall }),
           });
         };
-        const executeRound = () => ambientAccountId ? runWithScmAccountScope(ambientAccountId, startRound) : startRound();
+        const executeRound = (scope?: 'all_changes') => ambientAccountId
+          ? runWithScmAccountScope(ambientAccountId, () => startRound(scope)) : startRound(scope);
         if (settingsWithheld) openAccountSettings = () => { throw new AccountSettingsEncryptionMaterialUnavailableError(); };
         const roundResult = await executeRound();
         if (unavailableParentEngine) {
@@ -393,14 +421,14 @@ it.each([
         }
         if (directHostedIngress) {
           carryApprovalSigner = false;
-          expect(await executeRound()).toMatchObject({ ok: false, errorCode: 'approval_context_unavailable', effectAttempted: false });
+          expect(await executeRound('all_changes')).toMatchObject({ ok: false, errorCode: 'approval_context_unavailable', effectAttempted: false });
           expect((await reviewRecords.read(reviewRound.reviewId))?.rounds).toHaveLength(2);
           carryApprovalSigner = true;
         } else if (hosted) {
           const denied = { ok: false, errorCode: 'action_forbidden', error: 'action_forbidden',
             details: { actionHandlerInvocation: 'notStarted' }, effectAttempted: false } as const;
-          requesterRead.mockResolvedValueOnce(denied);
-          expect(await executeRound()).toMatchObject(denied);
+          readHostedSource.mockImplementationOnce(async () => denied);
+          expect(await executeRound('all_changes')).toMatchObject(denied);
           expect((await reviewRecords.read(reviewRound.reviewId))?.rounds).toHaveLength(2);
         }
         if (useRequesterModelReader) {
@@ -415,7 +443,7 @@ it.each([
           const { runId } = withoutCatalog.result as { runId: string };
           await fixture.bridge!.stop(runId);
           await fixture.bridge!.waitForTerminal(runId);
-          const unavailable = () => machineActions.execute('execution.run.action', request, {
+          const unavailable = () => machineActions.execute('execution.run.action', roundRequestInput(), {
             ...buildActionExecutorContextForRpc({ actionId: 'execution.run.action', serverId: requester.serverId,
               callerAuthority: 'present_user', callerInputAuthorization: authorization, localActionContext: { surface: 'rpc', actionAutomationPort } }),
             executionRunTargetMachineId: requester.machineId,
@@ -423,7 +451,7 @@ it.each([
           expect(await runWithScmAccountScope('custodian', unavailable)).toMatchObject({ ok: false });
           const foreignAuthorization = { ...authorization, binding: { ...authorization.binding,
             accountId: 'custodian', custodianAccountId: 'custodian' } };
-          expect(await machineActions.execute('execution.run.action', request, {
+          expect(await machineActions.execute('execution.run.action', roundRequestInput(), {
             ...buildActionExecutorContextForRpc({ actionId: 'execution.run.action', serverId: requester.serverId,
               callerAuthority: 'present_user', callerInputAuthorization: foreignAuthorization,
               localActionContext: { surface: 'rpc', actionAutomationPort } }),
@@ -434,9 +462,15 @@ it.each([
         if (!sessionOwnerIngress) {
           currentRoles = {};
           roleAvailable = false;
-          // The Account no longer has this Role, which names the refusal over a missing start context.
-          expect(await executeRound()).toMatchObject({ ok: false,
+          if (!machineIngress) {
+            // A retry of the same press returns the Run that was already admitted.
+            expect(await executeRound()).toMatchObject({ ok: true, result: { runId: response.result.runId } });
+          }
+          // A different round request must use the current Role.
+          const admittedRuns = fixture.bridge!.listPublic().map(run => run.runId);
+          expect(await executeRound('all_changes')).toMatchObject({ ok: false,
             ...(agentIngress ? {} : { errorCode: 'role_target_unavailable' }) });
+          expect(fixture.bridge!.listPublic().map(run => run.runId)).toEqual(admittedRuns);
         }
       } finally {
         restoreTransport?.();

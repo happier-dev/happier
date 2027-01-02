@@ -57,6 +57,7 @@ describe('ExecutionRunHostBridge ensure-or-start response', () => {
                 ok: true, created: true, runId: retained.runId, callId: publishedCallId, sidechainId: retained.sidechainId,
                 requestedConfiguration: { modelId: 'selected-model', reasoningEffort: 'high' },
                 resolvedSelection: { source: 'explicit', modelId: 'selected-model', connectedServices: null },
+                signIn: [{ label: 'This computer’s own sign-in' }],
             });
             // A retained identity keeps ensure semantics even with start params:
             // it cannot create a replacement for a stopped Run.
