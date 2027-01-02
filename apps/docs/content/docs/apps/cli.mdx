@@ -792,6 +792,14 @@ happier auth service logout
 
 If your sign-in service offers certificate sign-in, you can use the certificate configured for that service's HTTPS address. A linked Account can list its Homes without unlocking encrypted content. Creating an Account for a new certificate asks for your approval.
 
+A certificate signs you in but doesn't unlock an encrypted Account. If this computer doesn't have that Account's key, the CLI says so after signing in. To link a Home from here, add your recovery key first:
+
+```bash
+happier auth service use <endpoint> --recovery-key
+```
+
+The key is accepted only for the Account you are signed in to. If the service doesn't accept recovery keys, the CLI says that instead.
+
 ### Repair an existing setup
 
 Use setup for first-time connection of this computer. Use doctor repair when an existing install has drifted or broken state: wrong automatic startup lane, stopped daemon, stale service definition, missing auth, or mismatched Home state.
