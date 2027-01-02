@@ -1,8 +1,25 @@
 import { describe, expect, it } from 'vitest';
 
-import { ComposerContentHandleV1Schema, ComposerContentClaimRequestV1Schema, ComposerContentClaimResponseV1Schema } from './composerContentV1.js';
+import {
+  ComposerContentHandleV1Schema, ComposerContentClaimRequestV1Schema, ComposerContentClaimResponseV1Schema,
+  ComposerStagedAttachmentsV1Schema,
+} from './composerContentV1.js';
 
 describe('composer content V1', () => {
+  it('carries the exact claimed file and folder handles in order through a JSON round trip', () => {
+    const file = {
+      v: 1, kind: 'file', id: '39a15429-d811-42c0-91ce-43ab5fb17c62',
+      executionTarget: { serverId: 'server-1', machineId: 'machine-1' },
+      name: 'notes.txt', sizeBytes: 14, sha256: 'a'.repeat(64),
+    };
+    const folder = { ...file, kind: 'folder', id: '39a15429-d811-42c0-91ce-43ab5fb17c63', name: 'Sources' };
+    const selection = [file, folder];
+
+    expect(ComposerStagedAttachmentsV1Schema.parse(JSON.parse(JSON.stringify(selection)))).toEqual(selection);
+    expect(ComposerStagedAttachmentsV1Schema.safeParse([{ ...file, path: '/private/stage/notes.txt' }]).success).toBe(false);
+    expect(ComposerStagedAttachmentsV1Schema.safeParse([{ ...file, id: file.name }]).success).toBe(false);
+  });
+
   it.each(['webm', 'mp4'])('admits %s video handles while refusing image/video MIME mismatches', (format) => {
     const handle = { v: 1, id: 'video-stage', executionTarget: { serverId: 'server-1', machineId: 'machine-1' },
       owner: { pluginId: 'acme.media', localId: 'video' }, mediaKind: 'video', mimeType: `video/${format}`,

@@ -1,5 +1,5 @@
 export type TransferLifecycleDiagnosticContext = Readonly<{
-  transferKind: 'session_file' | 'session_attachment' | 'prompt_asset' | 'prompt_registry' | 'composer_media_stage' | 'deployment_restore';
+  transferKind: 'session_file' | 'session_attachment' | 'prompt_asset' | 'prompt_registry' | 'composer_media_stage' | 'composer_attachment_stage' | 'deployment_restore';
   archiveRequested?: boolean;
   destinationClass?: 'workspace' | 'os_temp';
 }>;

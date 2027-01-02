@@ -30,7 +30,7 @@ import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { workflowTriggerAdmissionSlotWhere } from '@/app/workflows/workflowTriggerAdmission';
 import { discardSettledWorkflowRunStartMaterialInTx } from '@/app/workflows/pressedWorkflowRunAdmission';
 
-type AutomationTerminalState = "succeeded" | "failed" | "cancelled" | "outcome_uncertain" | "skipped";
+type AutomationTerminalState = "succeeded" | "failed" | "cancelled" | "outcome_uncertain" | "skipped" | "missed";
 
 const AUTOMATION_TERMINAL_EVENT_BY_STATE = {
     succeeded: "run_succeeded",
@@ -38,6 +38,7 @@ const AUTOMATION_TERMINAL_EVENT_BY_STATE = {
     cancelled: "run_cancelled",
     outcome_uncertain: "run_outcome_uncertain",
     skipped: "run_skipped",
+    missed: "run_missed",
 } as const satisfies Record<AutomationTerminalState, string>;
 
 function uninitializedEventRunChangeHint(run: AutomationRunItem): { workflowRun: WorkflowRunChangeHintV1 } | undefined {
@@ -70,7 +71,7 @@ function terminalWorkflowRunPublication(run: AutomationRunItem): {
 export async function failAutomationRunWithoutContentInTx(params: Readonly<{
     tx: Tx; accountId: string; runId: string; previousState: WorkflowRunSummaryV1['state'];
     where: Prisma.AutomationRunWhereInput;
-    errorCode: string; settleWorkflowCustody: boolean; now: Date; state?: 'skipped';
+    errorCode: string; settleWorkflowCustody: boolean; now: Date; state?: 'skipped' | 'missed';
     /** This Home ends the Run by itself: no computer reports it, and the person didn't cause it just now. */
     tellPerson?: boolean;
 }>): Promise<Readonly<{ changed: boolean; run: AutomationRunItem | null }>> {

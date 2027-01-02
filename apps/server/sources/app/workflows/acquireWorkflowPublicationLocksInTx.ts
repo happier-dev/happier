@@ -111,6 +111,7 @@ function isScopeAlreadyCovered(
         || scope.admission !== undefined
         || scope.watcherMachineIds !== undefined
         || scope.includeSourceWatchers !== undefined
+        || scope.includeScheduledComposerCompletion === true
     ) {
         return false;
     }

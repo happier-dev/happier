@@ -1,4 +1,10 @@
-import { basename } from 'node:path';
+import { createHash } from 'node:crypto';
+import { constants, createWriteStream } from 'node:fs';
+import { mkdtemp, open, rm } from 'node:fs/promises';
+import { Transform } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
+import { tmpdir } from 'node:os';
+import { basename, join } from 'node:path';
 
 import type { RpcHandlerInvoker, RpcHandlerRegistrar } from '@/api/rpc/types';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
@@ -11,6 +17,7 @@ import type { FilesystemAccessPolicy } from '@/rpc/handlers/fileSystem/accessPol
 import { createFilesystemEffectRpcRegistrar, type FilesystemEffectAdmission } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemEffectAdmission';
 import {
   createTransferUploadInitTargetResolver,
+  type SessionAttachmentUploadInitRequest,
   type TransferUploadInitRequest,
   type TransferUploadInitAttachmentDeps,
 } from '../targets/resolveTransferUploadInitTarget';
@@ -20,7 +27,9 @@ import { createNativeFilesystemTransferRpcRegistrar, type PrepareNativeFilesyste
 import type { WorkspaceFinalizeFileOperationsFactory } from '../targets/resolveWorkspaceFileUploadTarget';
 import { sniffSessionMediaMimeTypeFromFile } from '@/session/media/mime';
 import { isDeploymentRestoreUploadKind, resolveDeploymentRestoreUploadTarget } from '../targets/deploymentRestoreUpload';
-import { bindWorkspaceSourceRegistrar } from '@/workspaces/source/workspaceSource';
+import { hashWorkspaceFile } from '@/scm/workspace/workspaceExportPackaging/hashWorkspaceFile';
+import type { ScheduledAttachmentFile } from '@/transfers/staging/composerMediaStageStore';
+import { bindWorkspaceSourceRegistrar, currentWorkspaceSource } from '@/workspaces/source/workspaceSource';
 
 type TransferUploadInitResponse =
   | Readonly<{ success: true; uploadId: string; chunkSizeBytes: number; expiresAt?: number }>
@@ -30,6 +39,14 @@ type TransferUploadFinalizeResponse =
   | Readonly<{ success: true; path: string; sizeBytes: number; sha256: string; result?: unknown; attachmentHandle?: SessionAttachmentHandleV1 }>
   | Readonly<{ success: true; transferId: string; sizeBytes: number; sha256: string }>
   | Readonly<{ success: false; error: string; errorCode?: string; expiresAt?: number }>;
+
+type LocalSessionAttachmentPreparation = Readonly<{
+  prepareSessionAttachment: (
+    request: SessionAttachmentUploadInitRequest & Readonly<{ relativePath: string }>,
+    file: ScheduledAttachmentFile | null,
+    signal: AbortSignal,
+  ) => Promise<SessionAttachmentHandleV1>;
+}>;
 
 export function registerTransferUploadRpcHandlers(
   rpcHandlerManager: RpcHandlerRegistrar,
@@ -49,10 +66,23 @@ export function registerTransferUploadRpcHandlers(
     /** Immutable Session namespace; native hosts can fix placement inside the workspace. */
     sessionAttachment?: Readonly<{ sessionId: string; uploadLocation?: 'workspace' }>;
   }>,
-): RpcHandlerInvoker {
+): RpcHandlerInvoker & LocalSessionAttachmentPreparation {
   const resolveTransferUploadInitTarget = createTransferUploadInitTargetResolver();
 
-  return registerUploadTransferLifecycleHandlers<TransferUploadInitResponse, TransferUploadFinalizeResponse, unknown>({
+  type ResolvedTarget = Extract<Awaited<ReturnType<typeof resolveTransferUploadInitTarget>>, { success: true }>;
+  const issueAttachment = async (request: SessionAttachmentUploadInitRequest, resolved: ResolvedTarget,
+    input: Readonly<{ uploadId: string; path: string; sizeBytes: number; sha256: string; mimeType?: string | null }>) => {
+    const { uploadId, path, sizeBytes, sha256, mimeType } = input;
+    const common = { uploadId, sessionId: request.sessionId, filePath: resolved.target.destPath, displayPath: path,
+      ...(request.attachmentId ? { attachmentId: request.attachmentId } : {}) };
+    if (resolved.directoryPaths !== undefined) return deps.store.issueDirectoryAttachment({
+      ...common, name: basename(resolved.target.destPath), directoryPaths: resolved.directoryPaths,
+    });
+    return deps.store.issueAttachment({ ...common, name: sanitizeAttachmentFileName(String(request.fileName)),
+      sizeBytes, sha256, ...(mimeType ? { mimeType } : {}) });
+  };
+
+  const invoker = registerUploadTransferLifecycleHandlers<TransferUploadInitResponse, TransferUploadFinalizeResponse, unknown>({
     rpcHandlerManager: deps.prepareNativeTransfer ? createNativeFilesystemTransferRpcRegistrar(deps.effectAdmission
       ? bindWorkspaceSourceRegistrar(rpcHandlerManager, (context, input) => deps.effectAdmission!.selectWorkspaceSource(context, input))
       : rpcHandlerManager, {
@@ -117,6 +147,7 @@ export function registerTransferUploadRpcHandlers(
         workingDirectory: deps.workingDirectory,
         accessPolicy: deps.accessPolicy,
         request: uploadRequest,
+        requesterAccountId: deps.requesterAccountId ?? context?.machineAdmission?.actorAccountId,
         additionalAllowedWriteDirs: deps.getAdditionalAllowedWriteDirs?.(),
         sessionRpcTransferMaxBytes: deps.sessionRpcTransferMaxBytes ?? null,
         ...(deps.finalizeFileOperations ? { finalizeFileOperations: deps.finalizeFileOperations } : {}),
@@ -139,25 +170,9 @@ export function registerTransferUploadRpcHandlers(
                 const mimeType = resolved.directoryPaths === undefined
                   ? await sniffSessionMediaMimeTypeFromFile(input.tempPath) : null;
                 const finalized = await resolved.target.finalizeUpload(input);
-                if (finalized.success) {
-                  if (resolved.directoryPaths !== undefined) deps.store.issueDirectoryAttachment({
-                    uploadId: input.uploadId, sessionId: deps.sessionAttachment!.sessionId,
-                    filePath: resolved.target.destPath, name: basename(resolved.target.destPath), displayPath: finalized.path,
-                    directoryPaths: resolved.directoryPaths,
-                    ...(uploadRequest.attachmentId ? { attachmentId: uploadRequest.attachmentId } : {}),
-                  });
-                  else deps.store.issueAttachment({
-                    uploadId: input.uploadId,
-                    sessionId: deps.sessionAttachment!.sessionId,
-                    filePath: resolved.target.destPath,
-                    name: sanitizeAttachmentFileName(String(uploadRequest.fileName)),
-                    displayPath: finalized.path,
-                    sizeBytes: finalized.sizeBytes,
-                    sha256: input.sha256,
-                    ...(mimeType ? { mimeType } : {}),
-                    ...(uploadRequest.attachmentId ? { attachmentId: uploadRequest.attachmentId } : {}),
-                  });
-                }
+                if (finalized.success) await issueAttachment(uploadRequest, resolved, {
+                  uploadId: input.uploadId, path: finalized.path, sizeBytes: finalized.sizeBytes, sha256: input.sha256, mimeType,
+                });
                 return finalized;
               },
             }
@@ -189,4 +204,75 @@ export function registerTransferUploadRpcHandlers(
       ...(deps.sessionAttachment ? { attachmentHandle: { v: 1 as const, sessionId: deps.sessionAttachment.sessionId, id: uploadId } } : {}),
     }),
   });
+
+  return { ...invoker, prepareSessionAttachment: async (request, file, signal) => {
+    signal.throwIfAborted();
+    if (request.sessionId !== deps.sessionAttachment?.sessionId) throw new Error('Attachment Session is not hosted');
+    const resolved = await resolveTransferUploadInitTarget({
+      workingDirectory: deps.workingDirectory, accessPolicy: deps.accessPolicy,
+      request: { ...request, uploadLocation: deps.sessionAttachment.uploadLocation ?? request.uploadLocation },
+      attachmentUpload: deps.attachmentUpload, finalizeFileOperations: deps.finalizeFileOperations,
+      createAttachmentFileOnly: true,
+    });
+    if (!resolved.success) throw new Error(resolved.error);
+    const workspace = currentWorkspaceSource();
+    const { destPath, destDisplayPath: path } = resolved.target;
+    const uploadId = createHash('sha256').update(JSON.stringify([request.sessionId, request.messageLocalId, request.relativePath])).digest('hex');
+    if (!file) {
+      if (!resolved.directoryPaths) throw new Error('Missing attachment folder target');
+      for (const directory of resolved.directoryPaths) {
+        signal.throwIfAborted();
+        await workspace.mkdir(directory, { recursive: true });
+        if (!(await workspace.lstat(directory)).isDirectory()) throw new Error('Invalid attachment folder target');
+      }
+      return issueAttachment(request, resolved, { uploadId, path, sizeBytes: 0, sha256: '' });
+    }
+    const verifyDestination = async () => {
+      try {
+        const stat = await workspace.lstat(destPath);
+        if (!stat.isFile() || stat.size !== file.sizeBytes
+          || await hashWorkspaceFile({ filePath: destPath, assertCanContinue: () => signal.throwIfAborted() }) !== `sha256:${file.sha256}`) {
+          throw new Error('Prepared attachment content changed');
+        }
+        return true;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return false;
+        throw error;
+      }
+    };
+    const scratch = await mkdtemp(join(tmpdir(), 'happier-session-attachment-'));
+    try {
+      const tempPath = join(scratch, 'content');
+      if (!await verifyDestination()) {
+        const hash = createHash('sha256');
+        let sizeBytes = 0;
+        const digest = new Transform({
+          transform(chunk: Buffer, _encoding, callback) {
+            hash.update(chunk);
+            sizeBytes += chunk.length;
+            callback(null, chunk);
+          },
+        });
+        const source = await open(file.path, constants.O_RDONLY | constants.O_NOFOLLOW);
+        try {
+          if (!(await source.stat()).isFile()) throw new Error('Invalid staged attachment');
+          await pipeline(source.createReadStream({ autoClose: false }), digest, createWriteStream(tempPath, { mode: 0o600 }), { signal });
+        } finally {
+          await source.close();
+        }
+        if (sizeBytes !== file.sizeBytes || hash.digest('hex') !== file.sha256) throw new Error('Staged attachment content changed');
+        const mimeType = await sniffSessionMediaMimeTypeFromFile(tempPath);
+        const finalized = await resolved.target.finalizeUpload({ uploadId, tempPath, sizeBytes, sha256: file.sha256 });
+        if (finalized.success || (finalized.errorCode === 'expected_file_absent' && await verifyDestination())) {
+          return issueAttachment(request, resolved, { uploadId, path, sizeBytes, sha256: file.sha256, mimeType });
+        }
+        throw new Error(finalized.error);
+      }
+      // Replay reissues the same handle. MIME sniffing uses the still-held source, like the first attempt.
+      const mimeType = await sniffSessionMediaMimeTypeFromFile(file.path);
+      return issueAttachment(request, resolved, { uploadId, path, sizeBytes: file.sizeBytes, sha256: file.sha256, mimeType });
+    } finally {
+      await rm(scratch, { recursive: true, force: true }).catch(() => undefined);
+    }
+  } };
 }

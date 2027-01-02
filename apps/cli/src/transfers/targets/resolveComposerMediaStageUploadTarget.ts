@@ -1,4 +1,5 @@
-import { ComposerContentDisplayNameV1Schema, ComposerContentMediaKindV1Schema, ComposerContentMimeTypeV1Schema } from '@happier-dev/protocol/runtime/input/composerContentV1';
+import { ComposerAttachmentStageUploadRequestV1Schema,
+  type ComposerAttachmentStageHandleV1, ComposerContentDisplayNameV1Schema, ComposerContentMediaKindV1Schema, ComposerContentMimeTypeV1Schema } from '@happier-dev/protocol/runtime/input/composerContentV1';
 import { PluginContributionIdentityV1Schema } from '@happier-dev/protocol/plugins/contribution-identity';
 import { SessionExecutionTargetV1Schema } from '@happier-dev/protocol/sessions/creation/sessionExecutionTargetV1';
 import type { ComposerContentHandleV1, ComposerContentMediaKindV1, ComposerContentMimeTypeV1, PluginContributionIdentityV1, SessionExecutionTargetV1 } from '@happier-dev/protocol';
@@ -145,6 +146,47 @@ export function resolveComposerMediaStageUploadTarget(input: Readonly<{
           sizeBytes: finalized.handle.sizeBytes,
           result: finalized.handle,
         };
+      },
+    },
+  };
+}
+
+export function resolveComposerAttachmentStageUploadTarget(input: Readonly<{
+  request: unknown;
+  accountId?: string;
+  deps: ComposerMediaStageUploadTargetDeps;
+  sessionRpcTransferMaxBytes?: number | null;
+}>):
+  | Readonly<{ success: true; target: UploadTransferTarget<ComposerAttachmentStageHandleV1> & { destPath: string }; sha256Expected: string }>
+  | Readonly<{ success: false; error: string }> {
+  const request = ComposerAttachmentStageUploadRequestV1Schema.safeParse(input.request);
+  const accountId = input.accountId;
+  if (!request.success || !accountId) return { success: false, error: 'Invalid Composer attachment stage request' };
+  const { executionTarget, kind, name, sizeBytes, sha256 } = request.data;
+  if (!sameExecutionTarget(executionTarget, input.deps.executionTarget)) {
+    return { success: false, error: 'Composer attachment stage target does not match target daemon' };
+  }
+  if (isServerRoutedTransferOverSizeLimit(sizeBytes, input.sessionRpcTransferMaxBytes ?? null)) {
+    return { success: false, error: SERVER_ROUTED_FILE_TRANSFER_SIZE_LIMIT_ERROR };
+  }
+  if (sizeBytes > configuration.filesUploadMaxFileBytes) {
+    return { success: false, error: 'File exceeds upload size limit' };
+  }
+  return {
+    success: true,
+    sha256Expected: sha256,
+    target: {
+      destPath: 'composer-attachment-stage',
+      destDisplayPath: 'Composer attachment stage',
+      expectedSizeBytes: sizeBytes,
+      overwrite: false,
+      finalizeUpload: async ({ tempPath, sizeBytes, sha256 }) => {
+        const finalized = await input.deps.store.finalizeAttachmentUpload({
+          tempPath, sizeBytes, sha256, executionTarget, kind, name, accountId,
+        });
+        return finalized.success
+          ? { success: true, path: 'Composer attachment stage', sizeBytes, result: finalized.handle }
+          : { success: false, error: finalized.error, errorCode: finalized.code };
       },
     },
   };

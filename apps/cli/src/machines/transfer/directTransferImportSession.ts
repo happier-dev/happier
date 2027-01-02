@@ -157,7 +157,9 @@ function fingerprintImportOpenAuthorizationScope(input: DirectTransferImportOpen
           sizeBytes: input.sizeBytes ?? null,
           sha256: input.sha256 ?? null,
         }
-      : ('t' in input && input.t === 'session_attachment_upload_v1'
+      : input.t === 'composer_attachment_stage_upload_v1'
+      ? { executionTarget: input.executionTarget, kind: input.kind, name: input.name, sizeBytes: input.sizeBytes, sha256: input.sha256 }
+      : input.t === 'session_attachment_upload_v1'
       ? {
           sessionId: input.sessionId,
           messageLocalId: input.messageLocalId ?? null,
@@ -175,7 +177,7 @@ function fingerprintImportOpenAuthorizationScope(input: DirectTransferImportOpen
             overwrite: input.overwrite ?? null,
             ...(input.expectedHash === undefined ? {} : { expectedHash: input.expectedHash }),
             sha256: input.sha256 ?? null,
-          })),
+          }),
     additionalAllowedWriteDirs: input.additionalAllowedWriteDirs ? [...input.additionalAllowedWriteDirs] : null,
     sessionRpcTransferMaxBytes: input.sessionRpcTransferMaxBytes ?? null,
   });
@@ -351,6 +353,12 @@ export function createDirectTransferImportSessionManager(params?: Readonly<{
     | WorkspaceFileUploadTargetFailure
   > => {
     cleanupExpiredImportSessions();
+    if (input.t === 'composer_attachment_stage_upload_v1') {
+      if (!filesystemScope) return finiteImportAdmissionMismatch;
+      // The scoped requester supplies custody. The daemon owns the private stage files.
+      if (filesystemScope.nativeImport) filesystemScope = { ...filesystemScope, nativeImport: undefined };
+    }
+    const admittedScope = filesystemScope;
     if (filesystemScope?.nativeImport) {
       await assertCurrentFilesystemOwner(filesystemScope);
       const opened = await filesystemScope.nativeImport.openTrustedImportSession(input, undefined, undefined, true);
@@ -368,19 +376,19 @@ export function createDirectTransferImportSessionManager(params?: Readonly<{
       ...transferRequest
     } = input as DirectTransferImportOpenRequest & Readonly<{ authorizationToken?: unknown }>;
     void _authorizationToken;
-    const finalizeFileOperations: WorkspaceFinalizeFileOperationsFactory | undefined = filesystemScope
+    const finalizeFileOperations: WorkspaceFinalizeFileOperationsFactory | undefined = admittedScope
       ? input => {
         const operations = params?.finalizeFileOperations?.(input);
         let commitAdmitted = false;
         const admitCommit = async () => {
           if (commitAdmitted) return;
-          await assertCurrentFilesystemOwner(filesystemScope);
+          await assertCurrentFilesystemOwner(admittedScope);
           commitAdmitted = true;
         };
         return {
           prepareCommit: async () => {
             await operations?.prepareCommit?.();
-            await assertCurrentFilesystemOwner(filesystemScope);
+            await assertCurrentFilesystemOwner(admittedScope);
           },
           copyFile: async (source, destination, mode) => {
             await admitCommit();
@@ -399,6 +407,7 @@ export function createDirectTransferImportSessionManager(params?: Readonly<{
       workingDirectory,
       accessPolicy: privateStagingDirectory ? { kind: 'restrictedRoots', roots: [privateStagingDirectory] } : params?.accessPolicy,
       request: transferRequest as TransferUploadInitRequest,
+      requesterAccountId: admittedScope?.requesterAccountId,
       additionalAllowedWriteDirs,
       sessionRpcTransferMaxBytes,
       ...(params?.attachmentUpload ? { attachmentUpload: params.attachmentUpload } : {}),
@@ -416,8 +425,8 @@ export function createDirectTransferImportSessionManager(params?: Readonly<{
     const recipient = await createFiniteTransferRecipient();
     const session = await openUploadTransferSession<unknown>({
       lifecycle,
-      target: filesystemScope ? { ...resolvedTarget.target, finalizeUpload: async input => {
-        await assertCurrentFilesystemOwner(filesystemScope);
+      target: admittedScope ? { ...resolvedTarget.target, finalizeUpload: async input => {
+        await assertCurrentFilesystemOwner(admittedScope);
         return await resolvedTarget.target.finalizeUpload(input);
       } } : resolvedTarget.target,
       sha256Expected: resolvedTarget.sha256Expected,

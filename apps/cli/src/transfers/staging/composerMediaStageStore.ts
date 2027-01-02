@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import {
+  copyFile,
   link,
   lstat,
   mkdir,
@@ -15,6 +16,18 @@ import {
 import { isAbsolute, join, relative, sep } from 'node:path';
 
 import { ComposerContentHandleV1Schema, ComposerContentClaimantV1Schema, type ComposerContentClaimantV1 } from '@happier-dev/protocol/runtime/input/composerContentV1';
+import {
+  ComposerAttachmentStageFolderV1Schema,
+  ComposerAttachmentStageHandleV1Schema,
+  OrdinaryAttachmentClaimantV1Schema,
+  ScheduledAttachmentClaimantV1Schema,
+  type ComposerAttachmentStageFolderV1,
+  type ComposerAttachmentStageHandleV1,
+  type ScheduledAttachmentClaimantV1,
+  type DraftAttachmentClaimantV1,
+  type OrdinaryAttachmentClaimantV1,
+} from '@happier-dev/protocol/runtime/input/composerContentV1';
+import type { AttachmentPayloadV1 } from '@happier-dev/protocol/transfers/attachments/attachmentPayloadV1';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { createProtocolStoredReadSchema } from '@happier-dev/protocol/plugins/actions/protocol-composable-schema';
 import { ComposerInstanceIdSchema } from '@happier-dev/protocol/runtime/input/composerAttachmentV1';
@@ -41,6 +54,7 @@ const ComposerRefV1StoredSchema = createProtocolStoredReadSchema(ComposerRefV1Sc
 const MANIFEST_MAX_BYTES = 16 * 1024;
 const MIME_SNIFF_BYTES = 4 * 1024;
 const CONTENT_FILE_NAME = 'content';
+const ATTACHMENT_FILES_DIRECTORY = 'files';
 const MANIFEST_FILE_NAME = 'manifest.json';
 const CLAIM_FILE_NAME = 'claim.json';
 const COMPLETED_DIRECTORY_NAME = 'completed';
@@ -57,7 +71,27 @@ type ComposerMediaStageManifest = Readonly<{
   custody?: 'submission';
 }>;
 
+type OrdinaryStageManifest = Readonly<{
+  v: typeof MANIFEST_VERSION;
+  createdAtMs: number;
+  accountId: string;
+  handle: ComposerAttachmentStageHandleV1;
+  layoutSizeBytes?: number;
+}>;
+type StageManifest = ComposerMediaStageManifest | OrdinaryStageManifest;
 export type ComposerMediaStageClaimant = ComposerContentClaimantV1;
+type StageClaimant = ComposerMediaStageClaimant | OrdinaryAttachmentClaimantV1;
+
+type OrdinaryStageRequest<TClaimant = OrdinaryAttachmentClaimantV1> = Readonly<{
+  handle: ComposerAttachmentStageHandleV1;
+  claimant: TClaimant;
+}>;
+type OrdinaryStageClaim = Readonly<{ status: 'claimed'; handle: ComposerAttachmentStageHandleV1 }> | StageUnavailable;
+type StageUnavailable = Extract<ComposerMediaStageInspection, { status: 'unavailable' }>;
+export type ScheduledAttachmentFile = Readonly<{ path: string; sizeBytes: number; sha256: string }>;
+type ScheduledStageRead =
+  | Readonly<{ status: 'ready'; attachment: AttachmentPayloadV1<ScheduledAttachmentFile> }>
+  | (StageUnavailable & Readonly<{ name: string }>);
 
 type ComposerMediaStageFailureCode =
   | 'invalid_metadata'
@@ -105,6 +139,24 @@ export type ComposerMediaStageClaimResult =
   | Extract<ComposerMediaStageInspection, { status: 'unavailable' }>;
 
 export type ComposerMediaStageStore = Readonly<{
+  finalizeAttachmentUpload: (input: Readonly<{
+    tempPath: string;
+    sizeBytes: number;
+    sha256: string;
+    executionTarget: SessionExecutionTargetV1;
+    accountId: string;
+    kind: ComposerAttachmentStageHandleV1['kind'];
+    name: string;
+  }>) => Promise<Readonly<{ success: true; handle: ComposerAttachmentStageHandleV1 }> | ComposerMediaStageFailure>;
+  claimAttachment: (request: OrdinaryStageRequest & Readonly<{
+    sourceClaimant?: OrdinaryAttachmentClaimantV1;
+  }>) => Promise<OrdinaryStageClaim>;
+  readAttachment: (request: OrdinaryStageRequest) => Promise<ScheduledStageRead>;
+  releaseDraftAttachment: (request: OrdinaryStageRequest<DraftAttachmentClaimantV1>) => Promise<ComposerMediaStageReleaseResult>;
+  listScheduledAttachmentClaims: (accountId: string) => Promise<ReadonlyMap<string, readonly ComposerAttachmentStageHandleV1[]>>;
+  releaseScheduledAttachment: (request: OrdinaryStageRequest<ScheduledAttachmentClaimantV1> & Readonly<{
+    confirmation: (ScheduledAttachmentClaimantV1 & Readonly<{ status: 'removed' }>) | null;
+  }>) => Promise<ComposerMediaStageReleaseResult>;
   finalizeUpload: (input: Readonly<{
     tempPath: string;
     sizeBytes: number;
@@ -181,11 +233,21 @@ function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 }
 
-function readManifest(value: unknown): ComposerMediaStageManifest | null {
+function readManifest(value: unknown): StageManifest | null {
   if (!isRecord(value)) return null;
   if (value.v !== MANIFEST_VERSION) return null;
   const createdAtMs = value.createdAtMs;
   if (typeof createdAtMs !== 'number' || !Number.isSafeInteger(createdAtMs) || createdAtMs < 0) return null;
+  if (isRecord(value.handle) && !Object.hasOwn(value.handle, 'owner')) {
+    const handle = ComposerAttachmentStageHandleV1Schema.safeParse(value.handle);
+    if (!handle.success || typeof value.accountId !== 'string' || value.accountId.length === 0) return null;
+    const layoutSizeBytes = value.layoutSizeBytes;
+    if (handle.data.kind === 'folder') {
+      if (typeof layoutSizeBytes !== 'number' || !Number.isSafeInteger(layoutSizeBytes) || layoutSizeBytes <= 0) return null;
+      return { v: MANIFEST_VERSION, createdAtMs, handle: handle.data, accountId: value.accountId, layoutSizeBytes };
+    }
+    return { v: MANIFEST_VERSION, createdAtMs, handle: handle.data, accountId: value.accountId };
+  }
   const handle = createStoredReadSchema(ComposerContentHandleV1Schema).safeParse(value.handle);
   if (!handle.success) return null;
   if (value.custody !== undefined && value.custody !== 'submission') return null;
@@ -210,7 +272,15 @@ function readClaimant(value: unknown, stored = false): ComposerMediaStageClaiman
     : null;
 }
 
-function sameClaimant(left: ComposerMediaStageClaimant, right: ComposerMediaStageClaimant): boolean {
+function sameClaimant(left: StageClaimant, right: StageClaimant): boolean {
+  if ('automationId' in left) {
+    return 'automationId' in right && left.automationId === right.automationId && left.accountId === right.accountId;
+  }
+
+  if ('draftId' in left) {
+    return 'draftId' in right && left.draftId === right.draftId && left.accountId === right.accountId;
+  }
+  if (!('composer' in right)) return false;
   return left.attachmentInstanceId === right.attachmentInstanceId
     && composerRefsV1Equal(left.composer, right.composer);
 }
@@ -225,7 +295,7 @@ function deterministicStageId(input: string): string {
 
 async function readStageClaim(
   directory: string,
-): Promise<ComposerMediaStageClaimant | null | 'unattachedRelease' | 'corrupt'> {
+): Promise<StageClaimant | null | 'unattachedRelease' | 'corrupt'> {
   const path = join(directory, CLAIM_FILE_NAME);
   const stat = await lstat(path).catch(() => null);
   if (!stat) return null;
@@ -238,6 +308,10 @@ async function readStageClaim(
     const value = JSON.parse(raw) as unknown;
     if (isRecord(value) && value.unattachedRelease === true) {
       return 'unattachedRelease';
+    }
+    if (isRecord(value) && !Object.hasOwn(value, 'composer') && Object.hasOwn(value, 'accountId')) {
+      const parsed = OrdinaryAttachmentClaimantV1Schema.safeParse(value);
+      return parsed.success ? parsed.data : 'corrupt';
     }
     return readClaimant(value, true) ?? 'corrupt';
   } catch {
@@ -276,11 +350,11 @@ async function isRegularContentFile(path: string, sizeBytes: number): Promise<bo
 /** Verifies staged bytes against their declared handle in one streaming pass (hash + MIME prefix). */
 async function verifyContentFile(input: Readonly<{
   path: string;
-  handle: ComposerContentHandleV1;
+  handle: Readonly<{ sizeBytes: number; sha256: string }> | ComposerContentHandleV1;
 }>): Promise<boolean> {
   if (!await isRegularContentFile(input.path, input.handle.sizeBytes)) return false;
   const hash = createHash('sha256');
-  const prefixCapacity = Math.min(MIME_SNIFF_BYTES, Math.max(1, input.handle.sizeBytes));
+  const prefixCapacity = 'mediaKind' in input.handle ? Math.min(MIME_SNIFF_BYTES, Math.max(1, input.handle.sizeBytes)) : 0;
   const prefixBuffer = Buffer.allocUnsafe(prefixCapacity);
   let prefixLength = 0;
   let totalBytes = 0;
@@ -301,7 +375,7 @@ async function verifyContentFile(input: Readonly<{
   }
   if (totalBytes !== input.handle.sizeBytes) return false;
   if (hash.digest('hex') !== input.handle.sha256.toLowerCase()) return false;
-  return matchesSniffedMime(prefixBuffer.subarray(0, prefixLength), input.handle);
+  return !('mediaKind' in input.handle) || matchesSniffedMime(prefixBuffer.subarray(0, prefixLength), input.handle);
 }
 
 /**
@@ -381,7 +455,7 @@ async function copyAndVerifyContentFile(input: Readonly<{
   }
 }
 
-async function readBoundedManifest(path: string): Promise<ComposerMediaStageManifest | null> {
+async function readBoundedManifest(path: string): Promise<StageManifest | null> {
   const manifestStat = await lstat(path).catch(() => null);
   if (
     !manifestStat?.isFile()
@@ -613,6 +687,100 @@ export function createComposerMediaStageStore(input: Readonly<{
     await removeStageEntryFromNamespace(canonicalCompletedDirectory, id);
   };
 
+  const inspectOrdinaryStage = async (value: ComposerAttachmentStageHandleV1, accountId: string) => {
+    const handle = ComposerAttachmentStageHandleV1Schema.safeParse(value);
+    if (!handle.success || !isStageId(handle.data.id)) return unavailable('corrupt');
+    if (!sameExecutionTarget(handle.data.executionTarget, input.executionTarget)) return unavailable('targetMismatch');
+    const namespace = await resolveStageNamespace(input.rootDirectory, COMPLETED_DIRECTORY_NAME);
+    if (!namespace) return unavailable('notFound');
+    const directory = join(namespace, handle.data.id);
+    const stat = await lstat(directory).catch(() => null);
+    if (!stat?.isDirectory()) return unavailable('notFound');
+    const manifest = await readBoundedManifest(join(directory, MANIFEST_FILE_NAME));
+    if (!manifest || !('accountId' in manifest)) return unavailable('corrupt');
+    if (manifest.accountId !== accountId) return unavailable('ownerMismatch');
+    if (JSON.stringify(manifest.handle) !== JSON.stringify(handle.data)) return unavailable('corrupt');
+    const claim = await readStageClaim(directory);
+    if (claim === 'corrupt') return unavailable('corrupt');
+    if (claim === 'unattachedRelease' || (claim && !('accountId' in claim))) return unavailable('claimedElsewhere');
+    return { status: 'ready' as const, directory, manifest, claim };
+  };
+
+  const readFolder = async (stage: OrdinaryStageManifest, path: string) => {
+    if (stage.layoutSizeBytes === undefined || !await isRegularContentFile(path, stage.layoutSizeBytes)) return null;
+    try {
+      const bytes = await readFile(path);
+      if (createHash('sha256').update(bytes).digest('hex') !== stage.handle.sha256) return null;
+      const parsed = ComposerAttachmentStageFolderV1Schema.safeParse(JSON.parse(bytes.toString('utf8')));
+      return parsed.success ? parsed.data : null;
+    } catch {
+      return null;
+    }
+  };
+
+  const publishOrdinaryStage = async (
+    manifest: OrdinaryStageManifest,
+    prepare: (directory: string) => Promise<void>,
+    claimant?: OrdinaryAttachmentClaimantV1,
+  ): Promise<void> => {
+    await mkdir(pendingDirectory, { recursive: true });
+    const pending = await resolveStageNamespace(input.rootDirectory, PENDING_DIRECTORY_NAME);
+    if (!pending) throw new Error('Attachment staging directory is unavailable');
+    const directory = join(pending, randomUUID());
+    await mkdir(directory);
+    try {
+      await prepare(directory);
+      await writeFile(join(directory, MANIFEST_FILE_NAME), JSON.stringify(manifest), { flag: 'wx' });
+      if (claimant) await writeFile(join(directory, CLAIM_FILE_NAME), JSON.stringify(claimant), { flag: 'wx' });
+      await mkdir(completedDirectory, { recursive: true });
+      const completed = await resolveStageNamespace(input.rootDirectory, COMPLETED_DIRECTORY_NAME);
+      if (!completed) throw new Error('Completed attachment staging directory is unavailable');
+      await rename(directory, join(completed, manifest.handle.id));
+    } finally {
+      await rm(directory, { recursive: true, force: true }).catch(() => undefined);
+    }
+  };
+
+  const linkFolderFiles = async (folder: ComposerAttachmentStageFolderV1, directory: string,
+    sourcePath: (file: ComposerAttachmentStageFolderV1['entries'][number]['file']) => Promise<string>) => {
+    const filesPath = join(directory, ATTACHMENT_FILES_DIRECTORY);
+    await mkdir(filesPath);
+    const seen = new Set<string>();
+    for (const { file } of folder.entries) {
+      if (seen.has(file.id)) continue;
+      seen.add(file.id);
+      const source = await sourcePath(file);
+      if (!await isRegularContentFile(source, file.sizeBytes)) throw new Error('Attachment file is unavailable');
+      await link(source, join(filesPath, file.id));
+    }
+  };
+
+  const readAttachment: ComposerMediaStageStore['readAttachment'] = async ({ handle, claimant }) => {
+    const named = (result: StageUnavailable, name = handle.name) => ({ ...result, name });
+    const checked = OrdinaryAttachmentClaimantV1Schema.safeParse(claimant);
+    if (!checked.success) return named(unavailable('corrupt'));
+    const stage = await inspectOrdinaryStage(handle, checked.data.accountId);
+    if (stage.status !== 'ready') return named(stage);
+    if (!stage.claim || !sameClaimant(stage.claim, checked.data)) return named(unavailable('claimedElsewhere'));
+    const content = join(stage.directory, CONTENT_FILE_NAME);
+    if (handle.kind === 'file') {
+      if (!await isRegularContentFile(content, handle.sizeBytes)) return named(unavailable('corrupt'));
+      return { status: 'ready', attachment: { kind: 'file', id: handle.id, name: handle.name,
+        file: { path: content, sizeBytes: handle.sizeBytes, sha256: handle.sha256 } } };
+    }
+    const folder = await readFolder(stage.manifest, content);
+    const filesPath = join(stage.directory, ATTACHMENT_FILES_DIRECTORY);
+    if (!folder || !(await lstat(filesPath).catch(() => null))?.isDirectory()) return named(unavailable('corrupt'));
+    const entries = [];
+    for (const { file, relativePath } of folder.entries) {
+      const path = join(filesPath, file.id);
+      if (!await isRegularContentFile(path, file.sizeBytes)) return named(unavailable('corrupt'), file.name);
+      entries.push({ relativePath, file: { path, sizeBytes: file.sizeBytes, sha256: file.sha256 } });
+    }
+    return { status: 'ready', attachment: { kind: 'folder', id: handle.id, name: handle.name, entries,
+      directories: folder.directories } };
+  };
+
   const inspectStage = async (request: Readonly<{
     handle: ComposerContentHandleV1;
     executionTarget: SessionExecutionTargetV1;
@@ -635,6 +803,7 @@ export function createComposerMediaStageStore(input: Readonly<{
       if (exists) await removeStage(handle.data.id);
       return unavailable(exists ? 'corrupt' : 'notFound');
     }
+    if ('accountId' in manifest) return unavailable('ownerMismatch');
     if (isExpired(manifest.createdAtMs, now(), orphanTtlMs)) {
       const claim = await readStageClaim(directory);
       if (claim === 'corrupt') return unavailable('corrupt');
@@ -789,7 +958,8 @@ export function createComposerMediaStageStore(input: Readonly<{
         return unavailable('claimedElsewhere');
       }
       const sourceManifest = await readBoundedManifest(join(stageDirectory(input.rootDirectory, sourceHandle.data.id), MANIFEST_FILE_NAME));
-      const sourceIsSubmissionSnapshot = sourceManifest?.handle.id === sourceHandle.data.id && sourceManifest.custody === 'submission';
+      const sourceIsSubmissionSnapshot = sourceManifest && !('accountId' in sourceManifest)
+        && sourceManifest.handle.id === sourceHandle.data.id && sourceManifest.custody === 'submission';
       return {
         status: 'claimed',
         newlyAcquired: false,
@@ -878,7 +1048,139 @@ export function createComposerMediaStageStore(input: Readonly<{
     return { status: 'claimed', newlyAcquired: true, handle: forkHandle, filePath: join(forkDirectory, CONTENT_FILE_NAME), ...sourceSnapshotFlag };
   };
 
+  const releaseOrdinaryClaim = async (
+    handle: ComposerAttachmentStageHandleV1,
+    claimant: OrdinaryAttachmentClaimantV1,
+  ): Promise<ComposerMediaStageReleaseResult> => {
+    const stage = await inspectOrdinaryStage(handle, claimant.accountId);
+    if (stage.status !== 'ready') return stage;
+    if (!stage.claim || !sameClaimant(stage.claim, claimant)) return unavailable('claimedElsewhere');
+    try {
+      await rm(stage.directory, { recursive: true, force: true });
+      return { status: 'released' };
+    } catch {
+      return unavailable('corrupt');
+    }
+  };
+
   return {
+    finalizeAttachmentUpload: async (request) => {
+      const handle = ComposerAttachmentStageHandleV1Schema.safeParse({
+        kind: request.kind, v: 1, id: randomUUID(), executionTarget: request.executionTarget,
+        name: request.name, sizeBytes: request.sizeBytes, sha256: request.sha256,
+      });
+      if (!handle.success || !request.accountId) return failure('invalid_metadata', 'Invalid Composer attachment metadata');
+      if (!sameExecutionTarget(handle.data.executionTarget, input.executionTarget)) {
+        return failure('target_mismatch', 'Composer attachment target does not match target daemon');
+      }
+      if (!await isRegularContentFile(request.tempPath, handle.data.sizeBytes)) {
+        return failure('source_corrupt', 'Composer attachment bytes do not match declared metadata');
+      }
+      const manifest: OrdinaryStageManifest = { v: MANIFEST_VERSION, createdAtMs: now(), accountId: request.accountId,
+        handle: handle.data, ...(request.kind === 'folder' ? { layoutSizeBytes: request.sizeBytes } : {}) };
+      const layout = request.kind === 'folder' ? await readFolder(manifest, request.tempPath) : null;
+      if (request.kind === 'folder' && !layout) return failure('invalid_metadata', 'Invalid Composer attachment folder');
+      const stagedHandle = layout
+        ? { ...handle.data, sizeBytes: layout.entries.reduce((size, entry) => size + entry.file.sizeBytes, 0) }
+        : handle.data;
+      if (!Number.isSafeInteger(stagedHandle.sizeBytes)) return failure('invalid_metadata', 'Invalid Composer attachment size');
+      try {
+        await publishOrdinaryStage({ ...manifest, handle: stagedHandle }, async directory => {
+          const content = join(directory, CONTENT_FILE_NAME);
+          await copyFile(request.tempPath, content);
+          if (!await verifyContentFile({ path: content, handle: handle.data })) throw new Error('Invalid attachment bytes');
+          if (layout) await linkFolderFiles(layout, directory, async file => {
+            const source = await inspectOrdinaryStage(file, request.accountId);
+            if (source.status !== 'ready' || source.claim || isExpired(source.manifest.createdAtMs, now(), orphanTtlMs)) {
+              throw new Error('Attachment file is unavailable');
+            }
+            return join(source.directory, CONTENT_FILE_NAME);
+          });
+        });
+        return { success: true, handle: stagedHandle };
+      } catch {
+        return failure('stage_unavailable', 'Unable to finalize Composer attachment stage');
+      }
+    },
+    claimAttachment: async ({ handle, claimant, sourceClaimant }) => {
+      const checked = OrdinaryAttachmentClaimantV1Schema.safeParse(claimant);
+      if (!checked.success) return unavailable('corrupt');
+      const from = sourceClaimant && OrdinaryAttachmentClaimantV1Schema.safeParse(sourceClaimant);
+      if (from && (!from.success || from.data.accountId !== checked.data.accountId)) return unavailable('ownerMismatch');
+      const source = await inspectOrdinaryStage(handle, checked.data.accountId);
+      if (source.status === 'ready' && source.claim && sameClaimant(source.claim, checked.data)) {
+        return { status: 'claimed', handle };
+      }
+      const fork = { ...handle, id: deterministicStageId(createCanonicalJsonSigningInput({
+        domain: 'composer-attachment-stage-schedule-v1', handle, claimant: checked.data,
+      })) };
+      const recoverClaim = async () => {
+        const existing = await inspectOrdinaryStage(fork, checked.data.accountId);
+        return existing.status === 'ready' && existing.claim && sameClaimant(existing.claim, checked.data)
+          ? { status: 'claimed' as const, handle: fork } : null;
+      };
+      const existing = await recoverClaim();
+      if (existing) return existing;
+      if (source.status !== 'ready') return source;
+      if (source.claim ? !from?.success || !sameClaimant(source.claim, from.data) : from !== undefined) {
+        return unavailable('claimedElsewhere');
+      }
+      if (!source.claim && isExpired(source.manifest.createdAtMs, now(), orphanTtlMs)) return unavailable('expired');
+      try {
+        await publishOrdinaryStage({ ...source.manifest, handle: fork, createdAtMs: now() }, async directory => {
+          const content = join(source.directory, CONTENT_FILE_NAME);
+          if (!await isRegularContentFile(content, source.manifest.layoutSizeBytes ?? handle.sizeBytes)) {
+            throw new Error('Attachment content is unavailable');
+          }
+          await link(content, join(directory, CONTENT_FILE_NAME));
+          if (handle.kind === 'folder') {
+            const folder = await readFolder(source.manifest, content);
+            const filesPath = join(source.directory, ATTACHMENT_FILES_DIRECTORY);
+            if (!folder || !(await lstat(filesPath).catch(() => null))?.isDirectory()) {
+              throw new Error('Attachment folder is unavailable');
+            }
+            await linkFolderFiles(folder, directory, async file => join(filesPath, file.id));
+          }
+        }, checked.data);
+        return { status: 'claimed', handle: fork };
+      } catch {
+        return await recoverClaim() ?? unavailable('corrupt');
+      }
+    },
+    readAttachment,
+    releaseDraftAttachment: async ({ handle, claimant }) => {
+      const checked = OrdinaryAttachmentClaimantV1Schema.safeParse(claimant);
+      if (!checked.success || !('draftId' in checked.data)) return unavailable('claimedElsewhere');
+      return releaseOrdinaryClaim(handle, checked.data);
+    },
+    listScheduledAttachmentClaims: async (accountId) => {
+      const completed = await resolveStageNamespace(input.rootDirectory, COMPLETED_DIRECTORY_NAME);
+      const claims = new Map<string, ComposerAttachmentStageHandleV1[]>();
+      if (!completed) return claims;
+
+      const entries = await readdir(completed, { withFileTypes: true });
+      const candidates = entries.filter(entry => entry.isDirectory() && !entry.isSymbolicLink() && isStageId(entry.name));
+      await mapWithConcurrency(candidates, STAGE_FS_CONCURRENCY, async (entry) => {
+        const directory = join(completed, entry.name);
+        const claim = await readStageClaim(directory);
+        if (!claim || typeof claim !== 'object' || !('automationId' in claim) || claim.accountId !== accountId) return;
+        const manifest = await readBoundedManifest(join(directory, MANIFEST_FILE_NAME));
+        if (!manifest || !('accountId' in manifest) || manifest.accountId !== accountId
+          || manifest.handle.id !== entry.name || !sameExecutionTarget(manifest.handle.executionTarget, input.executionTarget)) return;
+
+        const handles = claims.get(claim.automationId);
+        if (handles) handles.push(manifest.handle);
+        else claims.set(claim.automationId, [manifest.handle]);
+      });
+      return claims;
+    },
+    releaseScheduledAttachment: async ({ handle, claimant, confirmation }) => {
+      const checked = ScheduledAttachmentClaimantV1Schema.safeParse(claimant);
+      if (!checked.success || confirmation?.status !== 'removed' || !sameClaimant(confirmation, checked.data)) {
+        return unavailable('claimedElsewhere');
+      }
+      return releaseOrdinaryClaim(handle, checked.data);
+    },
     finalizeUpload: async (request) => {
       const sizeBytes = readPositiveSafeInteger(request.sizeBytes);
       const sha256 = normalizeSha256(request.sha256);

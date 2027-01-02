@@ -7,13 +7,14 @@ import { sameAutomationAccountContentIdentityV1 } from '@happier-dev/protocol/au
 import { sealAutomationRunFailureDetailStoredEnvelopeV1 } from '@happier-dev/protocol/automations/automationRunFailureDetailStoredContent';
 import type { ActionExecuteResult, ActionExecutorContext, ActionId, AutomationAccountCurrentnessWitnessV1 } from '@happier-dev/protocol';
 import { type ActionExecuteFailure, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { materializeAutomationRunExecutionRecipeV1, parseAutomationRunExecutionRecipeV1 } from '@happier-dev/protocol/automations/automationRunExecutionRecipeV1';
+import { materializeAutomationRunExecutionRecipeV1, openAutomationComposerTemplateV1, parseAutomationRunExecutionRecipeV1 } from '@happier-dev/protocol/automations/automationRunExecutionRecipeV1';
 import {
   isAvailableE2eeAutomationAccountEncryptionV1,
   type AdmittedAutomationAccountEncryptionV1,
   type ValidatedAutomationAccountEncryptionV1,
 } from '@/plugins/runtime/automations/automationAccountCurrentness';
 import { getRandomBytes } from '@/api/encryption';
+import type { StoredCredentials } from '@/persistence';
 import { logger } from '@/ui/logger';
 import { startAutomationLeaseHeartbeat } from './automationLeaseHeartbeat';
 import type { AutomationClaimClient, AutomationLeaseRenewalProgress } from './automationClaimClient';
@@ -25,6 +26,10 @@ import { toWorkflowClaimForCoordination, type WorkflowClaimForCoordination } fro
 import { readWorkflowPaidWorkAction } from '@/daemon/workflows/paidWorkAction';
 import { isWorkflowJsonObject } from '@/daemon/workflows/workflowValues';
 import { createAutomationStoredContentReader } from '@/daemon/workflows/openAutomationStoredContent';
+
+import type { ScheduledComposerAttachments } from './automationComposerRun';
+import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
+import { releaseConfirmedScheduledAttachmentClaims } from './releaseConfirmedScheduledAttachmentClaims';
 
 export type ClaimableRunPayload = AutomationClaimedRunPayload;
 
@@ -228,7 +233,10 @@ export async function executeClaimedRun(params: {
   resolveAutomationAccountEncryption?: ResolveAutomationAccountEncryption;
   /** The Run is another person's, whose Account key never comes to this computer. */
   requesterRun?: boolean;
+  /** Authenticated as the occurrence's requester. */
+  credentials?: StoredCredentials;
   /** The daemon's canonical contributed Action executor, shared with interactive callers. */
+  scheduledAttachments?: ScheduledComposerAttachments;
   actionExecutor?: Readonly<{ execute: (actionId: ActionId, input: unknown, context?: ActionExecutorContext) => Promise<ActionExecuteResult> }>;
   /** Worker-owned currentness signal for this exact claimed Run attempt. */
   signal?: AbortSignal;
@@ -444,6 +452,62 @@ export async function executeClaimedRun(params: {
         }
         return workflowCustodyResult(result);
       };
+      if (claimed.run.recipeKind === 'composer-v1') {
+        const { signal } = executionController;
+        const encryption = await resolveMatchingAutomationCurrentness({
+          signal, expected: claimed.accountCurrentness,
+          resolveAutomationAccountEncryption: params.resolveAutomationAccountEncryption,
+        });
+        if (!encryption || !isCurrent()) return { custodySettled: false };
+        const attemptIdentity = { protocol: 'v3' as const, runId: claimed.run.id, machineId, attempt };
+        let accountCurrentness: AutomationAccountCurrentnessWitnessV1 = encryption.witness;
+        const fail = async (errorCode: string, producedSessionId?: string, unavailableAttachmentName?: string) => {
+          if (!isCurrent()) return { custodySettled: false };
+          const errorDetailEnvelope = unavailableAttachmentName
+            ? createV3RunFailureSettlement({
+              machineId, claimed, accountEncryption: encryption, errorCode, errorMessage: unavailableAttachmentName,
+            }).errorDetailEnvelope : null;
+          await claimClient.failRun({
+            ...attemptIdentity, accountCurrentness, producedSessionId, errorCode, errorDetailEnvelope,
+          });
+          return { custodySettled: isCurrent() };
+        };
+        const parsed = parseAutomationRunExecutionRecipeV1(claimed.run.executionInputEnvelope);
+        const { scopeSessionId } = claimed.automation;
+        if (scopeSessionId === undefined || parsed.kind !== 'available'
+          || (parsed.recipe.target.kind !== 'composerMessage' && parsed.recipe.target.kind !== 'composerSessionStart')) {
+          return await fail('invalid_template');
+        }
+        const { template, target } = parsed.recipe;
+        const opened = await openAutomationComposerTemplateV1({ template, target, scopeSessionId, encryption });
+        if (!isCurrent()) return { custodySettled: false };
+        if (opened.kind !== 'available') return await fail('invalid_template');
+        if (!params.credentials || !claimClient.startRun || !claimClient.succeedRun) return await fail('target_unavailable');
+
+        const started = await claimClient.startRun({ ...attemptIdentity, accountCurrentness });
+        if (!started || !isCurrent()) return { custodySettled: false };
+        accountCurrentness = started;
+        const { deliverAutomationComposerRun } = await import('./automationComposerRun');
+        if (!isCurrent()) return { custodySettled: false };
+        const { cause } = claimed.run;
+        const result = await deliverAutomationComposerRun({
+          composer: opened.composer, attempt, credentials: params.credentials,
+          birthRecoveryOnly: claimed.run.composerBirthRecoveryOnly,
+          caller: { kind: 'automationRun', runId: claimed.run.id, automationId: claimed.run.automationId, cause },
+          scheduledFor: cause.kind === 'trigger' && cause.triggerKind === 'schedule' ? cause.evidence.scheduledFor : undefined,
+          actionExecutor: params.actionExecutor, scheduledAttachments: params.scheduledAttachments, signal,
+        });
+        if (!isCurrent() || result.kind === 'unconfirmed') return { custodySettled: false };
+        if (result.kind === 'refused') return await fail(result.code, result.producedSessionId, result.unavailableAttachmentName);
+        await claimClient.succeedRun({ ...attemptIdentity, accountCurrentness, producedSessionId: result.producedSessionId });
+        const handles = opened.composer.stagedAttachments;
+        if (handles?.length && params.scheduledAttachments && claimed.run.automationId) {
+          const accountId = readAccountIdFromToken(params.credentials.token);
+          if (accountId) await releaseConfirmedScheduledAttachmentClaims(params.scheduledAttachments.stages,
+            { accountId, automationId: claimed.run.automationId }, handles);
+        }
+        return { custodySettled: isCurrent() };
+      }
       if (claimed.run.recipeKind === 'action-v1') {
         const encryption = await resolveMatchingAutomationCurrentness({
           signal: executionController.signal, expected: claimed.accountCurrentness,
@@ -535,6 +599,8 @@ export async function executeClaimedRun(params: {
       });
       return { custodySettled: isCurrent() };
     } catch (error) {
+      // Transport failures leave the exact delivery eligible for recovery by its next claim.
+      if (!isDirectWorkflowRunClaim(claimed) && claimed.run.recipeKind === 'composer-v1') return { custodySettled: false };
       // The canonical execution owner retains target outcomes and recovery.
       // A failed dispatch leaves the incumbent lease available for reclaim,
       // unless a deterministic JS executor defect prevents recovery on reclaim.

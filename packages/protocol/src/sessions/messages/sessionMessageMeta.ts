@@ -1,4 +1,6 @@
 import { ActionActorV1Schema } from '../../actions/actionActorV1.js';
+import { AutomationOnceScheduleSchema } from '../../automations/automationSchedule.js';
+import { MaintenanceWindowTimeZoneV1Schema } from '../../machines/maintenanceWindowV1.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { SessionHostOnboardingPresentationV1Schema } from '../creation/hostOnboardingPresentationV1.js';
 import { z } from '../../zodRuntimePolicy.js';
@@ -96,6 +98,12 @@ export const SessionMessageStreamAppendBindingV1Schema = lazyZodSchema(() => z.s
 export const SESSION_USER_MESSAGE_DELIVERY_INTENT_META_KEY = 'happierDeliveryIntentV1';
 export const SESSION_TOOL_ANSWER_DELIVERY_KIND = 'tool-answer-delivery.v1';
 
+/** The chosen time travels with the message. The transcript timestamp is its actual send time. */
+export const ScheduledComposerSendMetaV1Schema = lazyZodSchema(() => z.strictObject({
+  scheduledAt: AutomationOnceScheduleSchema.shape.scheduledAt,
+  timezone: MaintenanceWindowTimeZoneV1Schema,
+}));
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
@@ -171,6 +179,7 @@ export function createSessionMessageMetaSchema(zod: typeof z) {
       allowedTools: zod.optional(zod.nullable(zod.array(zod.string()))),
       disallowedTools: zod.optional(zod.nullable(zod.array(zod.string()))),
       displayText: zod.optional(zod.string()),
+      scheduledSend: zod.catch(zod.optional(ScheduledComposerSendMetaV1Schema), undefined),
       // The sender's own name for commits in somebody else's Session, sealed to the computer that runs it.
       sealedGitIdentityV1: z.catch(z.optional(z.string()), undefined),
       [SESSION_REACTION_WAKE_META_KEY_V1]: zod.catch(zod.optional(SessionReactionWakeMetaV1Schema), undefined),

@@ -1,3 +1,6 @@
+import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
+import type { ScheduledComposerAttachments } from './automationComposerRun';
+import { releaseConfirmedScheduledAttachmentClaims } from './releaseConfirmedScheduledAttachmentClaims';
 import type { AdmitWorkflowSessionCopySource } from '../workflows/workflowSessionProjectCopy';
 import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { createBackupFreshnessObserver } from '@/deployments/backups/freshnessObserver';
@@ -102,6 +105,7 @@ export function startAutomationWorker(params: {
   env?: NodeJS.ProcessEnv;
   coordinateWorkflowRun?: (claim: WorkflowCoordinatorClaim, runCredentials: AutomationRunCredentials, scopedClaim?: AutomationClaimedRunPayload) =>
     ReturnType<ReturnType<typeof createProductionWorkflowRunCoordinator>>;
+  scheduledAttachments?: ScheduledComposerAttachments;
   finishOwnCreationSetup?: Parameters<typeof executeClaimedRun>[0]['finishOwnCreationSetup'];
   /** Existing custody reader, woken by control invalidation or release of a Workflow claim. */
   recoverWorkflowRuns?: (runId?: string, requester?: WorkflowRecoveryRequester, signal?: AbortSignal) => Promise<WorkflowClaimFollowUps | void>;
@@ -163,6 +167,30 @@ export function startAutomationWorker(params: {
     requesterCustodyObservation = { dispose: () => { healthChecks.dispose(); custody.dispose(); } };
   };
   const workerCancellation = new AbortController();
+  const stagedAccountId = params.scheduledAttachments && readAccountIdFromToken(params.token);
+
+  async function releaseDeletedAttachments(signal: AbortSignal, liveDeleteId?: string): Promise<void> {
+    const stages = params.scheduledAttachments?.stages;
+    if (!stages || !stagedAccountId || signal.aborted) return;
+    try {
+      const claims = await stages.listScheduledAttachmentClaims(stagedAccountId);
+      for (const [automationId, handles] of claims) {
+        if (signal.aborted) return;
+        try {
+          const deleted = liveDeleteId === undefined
+            ? (await claimClient.fetchAssignment(params.machineId, automationId, signal)).deleted
+            : liveDeleteId === automationId;
+          if (deleted && !signal.aborted) {
+            await releaseConfirmedScheduledAttachmentClaims(stages, { accountId: stagedAccountId, automationId }, handles);
+          }
+        } catch (error) {
+          if (!signal.aborted) logAutomationWarn('Scheduled attachment deletion could not be checked', error);
+        }
+      }
+    } catch (error) {
+      if (!signal.aborted) logAutomationWarn('Scheduled attachment claims could not be read', error);
+    }
+  }
   const reportMissingRequesterCustody = async (runId: string) => {
     // An interrupted read supplies no evidence that the requester custody is missing.
     if (!workerCancellation.signal.aborted) await claimClient.reportRequesterCustodyUnavailable({ machineId: params.machineId, runId });
@@ -679,6 +707,7 @@ export function startAutomationWorker(params: {
   const refreshAssignments = async (
     wakeReason: string,
     demand: 'join' | 'changed' | 'supersede' | 'exact' = 'join',
+    reconcileStagedClaims = false,
   ) => {
     if (stopped || paused) return;
     if (assignmentRetryAfter > Date.now()) {
@@ -710,7 +739,7 @@ export function startAutomationWorker(params: {
               if (cancellation.signal.aborted || stopped || paused) return;
               const freshnessIds: string[] = [];
               for (const [index, id] of automationIds.entries()) {
-                const row = rows[index];
+                const row = rows[index]?.assignment;
                 assignments.reconcile(id, row);
                 if (!row) {
                   knownFreshnessRecipeVersions.delete(id);
@@ -775,6 +804,8 @@ export function startAutomationWorker(params: {
             });
             fullRead = assignmentRefreshPending;
           } while (fullRead || pendingAssignmentIds.size > 0);
+          // Cleanup is optional and cannot delay the work the assignment read just found.
+          if (reconcileStagedClaims) void releaseDeletedAttachments(workerCancellation.signal);
           // The active claim loop consumes this snapshot and owns its next wake.
           if (claimInFlight) return;
           if (pendingQueuedWake) {
@@ -963,7 +994,8 @@ export function startAutomationWorker(params: {
       executionOwnsRequester = true;
       const admittedRequester = requester;
       const releaseClaimedScope = admittedRequester?.release;
-      const selectedActionExecutor = claimed.run.automationId !== null && claimed.run.recipeKind === 'action-v1' ? createCliActionExecutorFromCredentials({
+      const recipeKind = claimed.run.automationId !== null ? claimed.run.recipeKind : undefined;
+      const selectedActionExecutor = recipeKind === 'action-v1' || recipeKind === 'composer-v1' ? createCliActionExecutorFromCredentials({
         ...actionExecutorOptions,
         credentials: executionCredentials,
         readCredentials: async () => executionCredentials,
@@ -986,6 +1018,8 @@ export function startAutomationWorker(params: {
             machineId: params.machineId,
             claimClient: executionClaimClient,
             actionExecutor: selectedActionExecutor,
+            credentials: executionCredentials,
+            scheduledAttachments: params.scheduledAttachments,
             acquireMachineStartCapacity: (signal, onFull) => acquireMachineStartCapacity(claimed.run.id, executionController, signal, onFull),
             registerReviewHoldRefresh: (refresh) => {
               const active = activeExecutions.get(claimed.run.id);
@@ -1105,7 +1139,7 @@ export function startAutomationWorker(params: {
             // recovery so its existing operation-completion wait stays armed.
             // This also covers cancellation learned by the coordinator's read.
             const needsCustodyRecovery = !custodySettled || executionController.signal.aborted;
-            if (needsCustodyRecovery && !stopped && (claimed.run.automationId === null || claimed.run.recipeKind === 'workflow-v2'
+            if (needsCustodyRecovery && !stopped && recipeKind !== 'composer-v1' && (claimed.run.automationId === null || claimed.run.recipeKind === 'workflow-v2'
               || claimed.run.executionInputEnvelope !== null)) {
               if (admittedRequester) {
                 // Preserve the admitted credential while recovery joins any
@@ -1229,7 +1263,7 @@ export function startAutomationWorker(params: {
     // Installed assignment recovery must start even when requester Run custody is unavailable.
     // Resume already starts this read. Exact feed changes reconcile their own rows.
     const installedAssignments = assignmentRead ?? (!changes || assignmentReadFailed
-      ? refreshAssignments('work-catch-up', 'supersede') : undefined);
+      ? refreshAssignments('work-catch-up', 'supersede', changedRunIds === undefined) : undefined);
     try {
       const host = params.requesterWorkAttributionV1;
       if (host) {
@@ -1336,7 +1370,7 @@ export function startAutomationWorker(params: {
       observeRequesterCustody();
       wakeCapacityWaiters();
       // Assignment recovery can proceed even when requester custody is unavailable.
-      const resumedAssignments = refreshAssignments('resumed', 'supersede');
+      const resumedAssignments = refreshAssignments('resumed', 'supersede', true);
       rescheduleClaim('resumed');
       await catchUp(undefined, undefined, resumedAssignments);
     },
@@ -1350,6 +1384,7 @@ export function startAutomationWorker(params: {
         && backupFreshnessAutomationIds.has(body.automationId)) {
         publishBackupFreshness([body.automationId]);
       }
+      if (body.t === 'automation-delete') void releaseDeletedAttachments(workerCancellation.signal, body.automationId);
       if (body.t === 'automation-upsert' || body.t === 'automation-delete') {
         void reconcileAssignments([body.automationId], [body.automationId]);
         return;

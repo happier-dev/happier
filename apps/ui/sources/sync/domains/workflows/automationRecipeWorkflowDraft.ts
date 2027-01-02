@@ -9,7 +9,7 @@ import {
 import type { WorkflowEditorDraft } from './workflowEditorDraft';
 import type { WorkflowAuthoringTarget } from './workflowProjectTarget';
 
-type OneShotSessionTarget = Exclude<AutomationRunExecutionTargetV1, { kind: 'contributedAction' }>;
+type OneShotSessionTarget = Extract<AutomationRunExecutionTargetV1, { kind: 'existingSession' | 'newSession' }>;
 
 /** Read-only current one-shot composer handoff. Retained 0.2 conversion belongs to Protocol. */
 export type AutomationWorkflowEditorProjection = Readonly<{
@@ -58,10 +58,11 @@ export function projectLegacyAutomationRecipeToEditorDraft(params: Readonly<{
     draftId: string;
     name: string;
     program: AutomationRunTemplateV1;
-    target: OneShotSessionTarget;
+    target: AutomationRunExecutionTargetV1;
     /** The Automation's enabled assignment, used only where the target omits one. */
     machineId: string | null;
 }>): AutomationWorkflowEditorProjection | null {
+    if (params.target.kind !== 'existingSession' && params.target.kind !== 'newSession') return null;
     const defaults = oneShotExecutionSelection(params.target, params.machineId);
     if (defaults === null) return null;
     return {

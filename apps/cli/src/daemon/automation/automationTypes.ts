@@ -19,7 +19,8 @@ export type AutomationV3ClaimedRun = Readonly<{
   attempt: number;
   revision: number;
   workflowResumeRequestedRevision?: number;
-  recipeKind: 'legacy' | 'workflow-v2' | 'action-v1';
+  recipeKind: 'legacy' | 'workflow-v2' | 'action-v1' | 'composer-v1';
+  composerBirthRecoveryOnly?: true;
   triggerId: AutomationTriggerId | null;
   /** Server-owned metric Check now semantics, absent for ordinary Runs. */
   subject?: WorkflowRunMetricCheckSubjectV1;

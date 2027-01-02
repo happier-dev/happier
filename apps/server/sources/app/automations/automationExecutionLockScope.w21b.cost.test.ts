@@ -482,6 +482,7 @@ describe('W21-B PG publication-lock scope collapse on Automation & Workflow run 
         });
         console.info('W21B_PG_WF19_SUCCEED_COUNTS', manualSucceed.counts);
         expect(succeeded?.state).toBe('succeeded');
+        expect(manualSucceed.counts.automationRunFindFirst).toBe(1);
         expect(manualSucceed.counts.automationTriggerReads).toBe(0);
         expect(manualSucceed.counts.automationReads).toBe(0);
         expect(manualSucceed.counts.sessionFollowEdgeReads).toBe(0);

@@ -1,7 +1,7 @@
 import { lazyActionSpecArray } from '@happier-dev/protocol/actions/lazyActionSpecValue';
 import { AutomationRunState as StoredAutomationRunState } from '@/storage/prisma';
 import { type AutomationRunExecutionRecipeV1 } from '@happier-dev/protocol/automations/automationRunExecutionRecipeV1';
-import type { AutomationStoredActionDefinitionRecipeV1 } from '@happier-dev/protocol/automations/automationRunExecutionRecipeV1';
+import type { AutomationDefinitionCreateRequest } from '@happier-dev/protocol/automations/automationApiV3';
 import { type AutomationObservationOnlyDefinitionV1, type AutomationStoredWorkflowDefinitionRecipeV2 } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
 import { type AutomationReplyHandoffStateV1 } from '@happier-dev/protocol/automations/automationReplyHandoffStateV1';
 import { type AutomationDefinitionPatchRequest, type AutomationRunReadinessHoldV1, type AutomationExecutionDispatchStateV3, type AutomationTriggerCreateRequest } from '@happier-dev/protocol/automations/automationApiV3';
@@ -158,7 +158,7 @@ export type AutomationLegacyDefinitionInput = AutomationDefinitionInputCommon & 
 
 /** Current definition content: executable Workflow or a non-executable observation marker. */
 type AutomationCurrentDefinitionContent = Readonly<{
-    executionRecipe: AutomationStoredWorkflowDefinitionRecipeV2 | AutomationStoredActionDefinitionRecipeV1;
+    executionRecipe: NonNullable<AutomationDefinitionCreateRequest['executionRecipe']>;
     observationOnly?: never;
 }> | Readonly<{
     observationOnly: AutomationObservationOnlyDefinitionV1;

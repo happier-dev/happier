@@ -126,6 +126,24 @@ export const PRIVATE_REPOSITORY_WORKFLOW_BINDING_V1 = 'repository';
 export const WorkflowAutomationDefinitionBindingV1StringSchema = lazyZodSchema(() =>
   z.union([z.literal(PRIVATE_REPOSITORY_WORKFLOW_BINDING_V1), WorkflowAutomationDefinitionRefV1StringSchema]));
 
+export const COMPOSER_MESSAGE_PURPOSE_V1 = 'composer-message';
+export const COMPOSER_SESSION_START_PURPOSE_V1 = 'composer-session-start';
+export const AUTOMATION_COMPOSER_PURPOSES_V1 = [COMPOSER_MESSAGE_PURPOSE_V1, COMPOSER_SESSION_START_PURPOSE_V1] as const;
+export type AutomationComposerPurposeV1 = typeof AUTOMATION_COMPOSER_PURPOSES_V1[number];
+export const AutomationComposerPurposeV1Schema = lazyZodSchema(() => z.enum(AUTOMATION_COMPOSER_PURPOSES_V1));
+
+export function isAutomationComposerPurposeV1(value: unknown): value is AutomationComposerPurposeV1 {
+  return AUTOMATION_COMPOSER_PURPOSES_V1.some(purpose => purpose === value);
+}
+
+export function automationComposerPurposeForTargetV1(kind: string): AutomationComposerPurposeV1 | undefined {
+  if (kind === 'composerMessage') return COMPOSER_MESSAGE_PURPOSE_V1;
+  if (kind === 'composerSessionStart') return COMPOSER_SESSION_START_PURPOSE_V1;
+}
+
+export const AutomationDefinitionStoredBindingV1StringSchema = lazyZodSchema(() =>
+  z.union([WorkflowAutomationDefinitionBindingV1StringSchema, AutomationComposerPurposeV1Schema]));
+
 export function isRepositoryWorkflowBindingV1(value: unknown): boolean {
   return value === PRIVATE_REPOSITORY_WORKFLOW_BINDING_V1 || parseWorkflowDefinitionRefV1(value)?.kind === 'repo';
 }

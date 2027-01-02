@@ -18,6 +18,9 @@ import { ComposerRefV1Schema } from '../../plugins/ui/composerRef.js';
 import { ComposerInstanceIdProtocolSchema } from './composerInstanceId.js';
 import { PendingLocalIdSchema } from '../../sessions/pending/pendingLocalId.js';
 
+import { AttachmentRelativePathV1Schema } from '../../transfers/attachments/attachmentPathV1.js';
+import { checkAttachmentFolderPathsV1 } from '../../transfers/attachments/attachmentPayloadV1.js';
+
 /** Type-only public projection; content schemas keep their plain JSON runtime values. */
 type DeepReadonly<T> = T extends readonly (infer TItem)[]
   ? readonly DeepReadonly<TItem>[]
@@ -84,6 +87,96 @@ export const ComposerContentHandleV1Schema = lazyZodSchema(() => z.strictObject(
   }
 })));
 export type ComposerContentHandleV1 = DeepReadonly<z.infer<typeof ComposerContentHandleV1Schema>>;
+
+const ComposerAttachmentStageDigestV1Schema = lazyZodSchema(() => z.string().check(z.regex(/^[a-f0-9]{64}$/u)));
+const ComposerAttachmentStageSizeV1Schema = lazyZodSchema(() => z.number().check(z.int(), z.nonnegative()));
+
+const composerAttachmentFileFields = () => ({
+  v: z.literal(1),
+  id: z.string().check(z.uuid()),
+  executionTarget: SessionExecutionTargetV1Schema,
+  name: ComposerContentDisplayNameV1Schema,
+  sizeBytes: ComposerAttachmentStageSizeV1Schema,
+  sha256: ComposerAttachmentStageDigestV1Schema,
+});
+const ComposerAttachmentStageFileV1Schema = lazyZodSchema(() =>
+  z.strictObject({ ...composerAttachmentFileFields(), kind: z.literal('file') }));
+export const ComposerAttachmentStageHandleV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
+  ComposerAttachmentStageFileV1Schema,
+  z.strictObject({ ...composerAttachmentFileFields(), kind: z.literal('folder') }),
+]));
+export type ComposerAttachmentStageHandleV1 = DeepReadonly<z.infer<typeof ComposerAttachmentStageHandleV1Schema>>;
+
+/** Ordered selection of the exact handles returned when a composer claims its ordinary attachments. */
+export const ComposerStagedAttachmentsV1Schema = lazyZodSchema(() => z.array(ComposerAttachmentStageHandleV1Schema));
+export type ComposerStagedAttachmentsV1 = DeepReadonly<z.infer<typeof ComposerStagedAttachmentsV1Schema>>;
+
+export const ComposerAttachmentStageFolderV1Schema = lazyZodSchema(() => z.strictObject({
+  directories: z.array(AttachmentRelativePathV1Schema),
+  entries: z.array(z.strictObject({ relativePath: AttachmentRelativePathV1Schema, file: ComposerAttachmentStageFileV1Schema })),
+}).check(z.superRefine((folder, context) => {
+  checkAttachmentFolderPathsV1(folder, message => context.addIssue({ code: 'custom', message }));
+})));
+export type ComposerAttachmentStageFolderV1 = DeepReadonly<z.infer<typeof ComposerAttachmentStageFolderV1Schema>>;
+
+/** Folder uploads carry a UTF-8 JSON layout referencing completed file uploads on the same target. */
+export const ComposerAttachmentStageUploadRequestV1Schema = lazyZodSchema(() => z.strictObject({
+  t: z.literal('composer_attachment_stage_upload_v1'),
+  kind: z.enum(['file', 'folder']),
+  executionTarget: SessionExecutionTargetV1Schema,
+  name: ComposerContentDisplayNameV1Schema,
+  sizeBytes: ComposerAttachmentStageSizeV1Schema,
+  sha256: ComposerAttachmentStageDigestV1Schema,
+}));
+export type ComposerAttachmentStageUploadRequestV1 = z.infer<typeof ComposerAttachmentStageUploadRequestV1Schema>;
+
+export const ScheduledAttachmentClaimantV1Schema = lazyZodSchema(() => z.strictObject({
+  automationId: ComposerContentOpaqueIdV1Schema,
+  accountId: ComposerContentOpaqueIdV1Schema,
+}));
+export type ScheduledAttachmentClaimantV1 = DeepReadonly<z.infer<typeof ScheduledAttachmentClaimantV1Schema>>;
+
+export const DraftAttachmentClaimantV1Schema = lazyZodSchema(() => z.strictObject({
+  accountId: ComposerContentOpaqueIdV1Schema,
+  draftId: ComposerContentOpaqueIdV1Schema,
+}));
+export type DraftAttachmentClaimantV1 = DeepReadonly<z.infer<typeof DraftAttachmentClaimantV1Schema>>;
+
+export const OrdinaryAttachmentClaimantV1Schema = lazyZodSchema(() =>
+  z.union([ScheduledAttachmentClaimantV1Schema, DraftAttachmentClaimantV1Schema]));
+export type OrdinaryAttachmentClaimantV1 = DeepReadonly<z.infer<typeof OrdinaryAttachmentClaimantV1Schema>>;
+
+const OrdinaryAttachmentClaimLocationV1Schema = lazyZodSchema(() => z.union([
+  z.strictObject({ automationId: ComposerContentOpaqueIdV1Schema }),
+  z.strictObject({ draftId: ComposerContentOpaqueIdV1Schema }),
+]));
+
+/** The machine ingress supplies the authenticated Account for both locations. */
+export const OrdinaryAttachmentClaimRequestV1Schema = lazyZodSchema(() => z.strictObject({
+  t: z.literal('composer_attachment_claim_v1'),
+  handle: ComposerAttachmentStageHandleV1Schema,
+  source: z.optional(OrdinaryAttachmentClaimLocationV1Schema),
+  destination: OrdinaryAttachmentClaimLocationV1Schema,
+}));
+export type OrdinaryAttachmentClaimRequestV1 = DeepReadonly<z.infer<typeof OrdinaryAttachmentClaimRequestV1Schema>>;
+
+export const OrdinaryAttachmentClaimResponseV1Schema = lazyZodSchema(() => z.discriminatedUnion('success', [
+  z.strictObject({ success: z.literal(true), handle: ComposerAttachmentStageHandleV1Schema }),
+  z.strictObject({ success: z.literal(false), error: z.string() }),
+]));
+export type OrdinaryAttachmentClaimResponseV1 = DeepReadonly<z.infer<typeof OrdinaryAttachmentClaimResponseV1Schema>>;
+
+export const DraftAttachmentReleaseRequestV1Schema = lazyZodSchema(() => z.strictObject({
+  t: z.literal('composer_attachment_draft_release_v1'),
+  handle: ComposerAttachmentStageHandleV1Schema,
+  draftId: ComposerContentOpaqueIdV1Schema,
+}));
+
+/** Discard the claims of an Automation create that the Account has settled as unpublished. */
+export const UnpublishedScheduledAttachmentReleaseRequestV1Schema = lazyZodSchema(() => z.strictObject({
+  t: z.literal('composer_attachment_unpublished_release_v1'),
+  automationId: ComposerContentOpaqueIdV1Schema,
+}));
 
 /** Host-owned exact attachment custody at the current Composer location. */
 export const ComposerContentClaimantV1Schema = lazyZodSchema(() => z.strictObject({

@@ -2634,9 +2634,9 @@ export async function bootstrapMachineSyncRuntime(
         }
         return true;
       }
-      if (!activeAutomationWorker) return false;
-      const t = (update?.body as any)?.t;
-      if (t === 'automation-assignment-updated' || t === 'automation-run-updated') {
+      if (!activeAutomationWorker || params.isShuttingDown() || !body.success) return false;
+      const t = body.data.t;
+      if (t === 'automation-assignment-updated' || t === 'automation-run-updated' || t === 'automation-delete') {
         const automationWorkerHandle = activeAutomationWorker;
         automationWorkerHandle.handleServerUpdate(update);
         return true;

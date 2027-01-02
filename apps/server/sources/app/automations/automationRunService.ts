@@ -9,6 +9,8 @@ import { AutomationRunResultStoredV1Schema, validateAutomationReplyHandoffStored
 import { markAccountChanged } from '@/app/changes/markAccountChanged';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { parseAutomationStoredWorkflowDefinitionRecipeV2 } from '@happier-dev/protocol/automations/automationWorkflowRecipeSchemaV2';
+import { isAutomationComposerPurposeV1 } from '@happier-dev/protocol/workflows/workflowDefinitionRefV1';
+import { deleteAutomationTx } from './automationCrudService';
 import { parseAutomationRunExecutionRecipeV1 } from '@happier-dev/protocol/automations/automationRunExecutionRecipeV1';
 import { type AutomationAccountCurrentnessWitnessV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
 import { type ExecutionRunWaitResult } from '@happier-dev/protocol/execution/runs/responseSchemas';
@@ -383,6 +385,7 @@ async function settleSucceededAutomationRun(params: {
         await acquireWorkflowPublicationLocksInTx(tx, {
             accountId: params.accountId,
             runIds: [params.runId],
+            includeScheduledComposerCompletion: true,
             includeWatchers: "if_schedule_cause",
             includeFollowDestinations: false,
             includeManagedWakes: false,
@@ -423,7 +426,7 @@ async function settleSucceededAutomationRun(params: {
             },
             select: {
                 ...automationRunItemSelect,
-                automation: { select: { maxConcurrentRuns: true } },
+                automation: { select: { maxConcurrentRuns: true, workflowDefinitionId: true } },
             },
         });
         const preflight = preflightRow ? projectAutomationOriginRun(preflightRow) : null;
@@ -588,7 +591,7 @@ async function settleSucceededAutomationRun(params: {
             revision: preflight.revision + 1,
             updatedAt: now,
         };
-        return await applyAutomationRunTerminalEffectsTx({
+        const settled = await applyAutomationRunTerminalEffectsTx({
             tx,
             state: "succeeded",
             prepareWorkflowReplyHandoff: true,
@@ -603,6 +606,11 @@ async function settleSucceededAutomationRun(params: {
             prefetchedRun: run,
             ...(automationMaxConcurrentRuns !== undefined ? { automationMaxConcurrentRuns } : {}),
         });
+        if (settled && preflight.causeTriggerKind === 'schedule'
+            && isAutomationComposerPurposeV1(preflightRow?.automation?.workflowDefinitionId)) {
+            await deleteAutomationTx(tx, { accountId: params.accountId, automationId: preflight.automationId });
+        }
+        return settled;
     }, { transactionClass: "automation-run-succeed" });
 }
 

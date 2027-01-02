@@ -1,3 +1,4 @@
+import { automationComposerPurposeForTargetV1 } from '@happier-dev/protocol/workflows/workflowDefinitionRefV1';
 import { decodeScheduleTriggerPolicyEnvelopeV1, resolveScheduleTriggerPauseV1 } from '@/app/workflows/workflowPreflightAndDedupe';
 import { projectAutomationCheckChartRef } from "./automationCheckChartRef";
 import { readAutomationRunPresetPlacement } from './automationRunPresetPlacement';
@@ -348,7 +349,8 @@ function listPrivateDisplayCarrier(
         assertPrivateTriggerDefinitionEnvelopes(item, accountCurrentness);
         return { includeObservationDisplayCarrier: true };
     }
-    if (parsedTemplate.kind === "execution" && parsedTemplate.recipe.target.kind === 'contributedAction') {
+    if (parsedTemplate.kind === "execution" && (parsedTemplate.recipe.target.kind === 'contributedAction'
+        || automationComposerPurposeForTargetV1(parsedTemplate.recipe.target.kind) !== undefined)) {
         if (item.targetType !== null || parsedTemplate.recipe.templateVersion !== item.templateVersion) {
             throw new AutomationStoredContentReadError("contentInvalid");
         }
@@ -528,7 +530,7 @@ function storedResultDetail(raw: string | null, mode: "plain" | "e2ee") {
     return { resultEnvelope: raw, legacySummaryCiphertext: null };
 }
 
-function storedFailureDetail(raw: string | null, mode: "plain" | "e2ee"): string | null {
+export function storedFailureDetail(raw: string | null, mode: "plain" | "e2ee"): string | null {
     if (raw === null) return null;
     const envelope = parseAutomationRunFailureDetailStoredEnvelopeV1(raw);
     if (envelope === null) return null;

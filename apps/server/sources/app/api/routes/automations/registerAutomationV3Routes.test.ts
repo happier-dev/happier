@@ -286,7 +286,8 @@ const {
     verifyPublisherDefault: vi.fn(),
 }));
 
-vi.mock("@/app/automations/automationCrudService", () => ({
+vi.mock("@/app/automations/automationCrudService", async importOriginal => ({
+    ...await importOriginal<typeof import("@/app/automations/automationCrudService")>(),
     createAutomation,
     createAutomationTrigger,
     clearAutomationRunHistory,

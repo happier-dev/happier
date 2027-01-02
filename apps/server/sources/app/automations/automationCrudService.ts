@@ -1,3 +1,10 @@
+import {
+    AUTOMATION_SETTINGS_CHANGE_ENTITY_ID,
+    isAutomationDefinitionChangeV1,
+    isMachineAutomationAssignmentResidencyChangeEntityIdV1,
+} from '@happier-dev/protocol/changes';
+import { automationRunCancellationSelect, cancelAutomationRunRowTx } from './automationRunCancellation';
+import { projectAutomationOriginRun } from './automationRunCauseCodec';
 import { automationTriggerSuccessorPrefix } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { readPrivateDeploymentBrokerOrigin } from '@/app/deployments/privateBroker/submitPrivateBrokerOperation';
 import { MANAGED_RENTAL_OWNER_WAKE_REQUIRED } from '@happier-dev/protocol/machines/managed/managedRefusalCodeV1';
@@ -18,11 +25,11 @@ import type { AutomationSubjectV1 } from '@happier-dev/protocol/automations/auto
 import type { AutomationActionTrigger } from '@happier-dev/protocol/automations/automationActionTriggerV1';
 import { supportsStandaloneWorkflowSpendingLimitV1, type WorkflowAttachedTriggerPageV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { readRepositoryWorkflowTriggerKindRefusalV1, readTriggerTargetV1, usesExistingRepositoryWorkflowCheckoutV1 } from '@happier-dev/protocol/workflows/triggers/triggerTargetV1';
-import { isRepositoryWorkflowBindingV1, PRIVATE_REPOSITORY_WORKFLOW_BINDING_V1, WORKFLOW_REPOSITORY_CHECKOUT_REQUIRED_V1 } from '@happier-dev/protocol/workflows/workflowDefinitionRefV1';
+import { AUTOMATION_COMPOSER_PURPOSES_V1, COMPOSER_MESSAGE_PURPOSE_V1, automationComposerPurposeForTargetV1, isAutomationComposerPurposeV1, type AutomationComposerPurposeV1, isRepositoryWorkflowBindingV1, PRIVATE_REPOSITORY_WORKFLOW_BINDING_V1, WORKFLOW_REPOSITORY_CHECKOUT_REQUIRED_V1 } from '@happier-dev/protocol/workflows/workflowDefinitionRefV1';
 import { listAutomationAttachedTriggers } from './automationAttachedTriggerQuery';
 import { legacyAutomationSessionSelectionWhere, legacyAutomationSessionSelectionSelect,
     readLegacyAutomationSessionSelection, migrateLegacyAutomationSessionSelectionsTx } from './automationSessionLifecycleMigration';
-import { AutomationCloudGrowthLearningTargetSchema, AutomationLegacySessionLifecycleSelectionsV1Schema, type AutomationDefinitionListRequest,
+import { AUTOMATION_PRIVATE_DISPLAY_PLACEHOLDER_V1, type AutomationRunNowBodyV1, AutomationCloudGrowthLearningTargetSchema, AutomationLegacySessionLifecycleSelectionsV1Schema, type AutomationDefinitionListRequest,
     DEPLOYMENT_VERSION_EFFECT_CLOUD_JOB_KIND, type AutomationCloudGrowthTarget, type AutomationDefinitionPatchRequest, type AutomationDefinitionDetailsResponse } from '@happier-dev/protocol/automations/automationApiV3';
 import { automationActionIndexSelect } from './automationActionIndex';
 import { randomUUID } from "node:crypto";
@@ -44,7 +51,7 @@ import { WorkflowCheckReadingV1Schema, WorkflowPublicCheckReadingV1Schema } from
 import { hostedAlertObservationEvent, hostedAlertReadingEvent } from "@/app/dataViews/hostedDataViewAlertRunEvents";
 import { readHostedDataViewIdsForArtifact } from "@/app/dataViews/hostedDataViewRemovalService";
 import { isPrismaErrorCode } from "@/storage/prisma";
-import { storageSql } from "@/storage/storageSql";
+import { storageSql, storedDateTimestamp } from "@/storage/storageSql";
 import { lockAutomationForMutationInTx } from "./lockAutomationForMutation";
 import { markAccountChanged, type AccountChangePublication } from "@/app/changes/markAccountChanged";
 import { publishDeletedWorkflowRunsFollowWakesInTx, readWorkflowRunsFollowAudienceInTx } from "@/app/session/follow/changes";
@@ -88,7 +95,7 @@ import { readAutomationEventSubjectKindsV1 } from '@happier-dev/protocol/automat
 import { projectAutomationSubjectStructuralV1 } from '@happier-dev/protocol/automations/automationSubjectV1';
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { AutomationOccurrenceEvidenceEqualityTagV1Schema, AutomationOccurrenceEvidenceV1ReadSchema, deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
-import { AutomationStoredRunOccurrenceEvidenceV1Schema, readHomeViewCheckRunEvidenceV1, readPublicHomeMonitorOccurrenceEvidenceV1, automationRunExecutionTargetTypeV1, parseAutomationStoredDefinitionExecutionRecipeV1, serializeAutomationStoredDefinitionExecutionRecipeV1, parseAutomationRunExecutionRecipeV1, validateAutomationStoredDefinitionExecutionRecipeOuterV1, type AutomationStoredActionDefinitionRecipeV1, type AutomationStoredDefinitionExecutionRecipeV1 } from '@happier-dev/protocol/automations/automationRunExecutionRecipeV1';
+import { AutomationStoredRunOccurrenceEvidenceV1Schema, readHomeViewCheckRunEvidenceV1, readPublicHomeMonitorOccurrenceEvidenceV1, automationRunExecutionTargetTypeV1, parseAutomationStoredDefinitionExecutionRecipeV1, serializeAutomationStoredDefinitionExecutionRecipeV1, parseAutomationRunExecutionRecipeV1, validateAutomationStoredDefinitionExecutionRecipeOuterV1, type AutomationStoredDefinitionExecutionRecipeV1 } from '@happier-dev/protocol/automations/automationRunExecutionRecipeV1';
 import { AutomationTemplatePayloadV1Schema } from '@happier-dev/protocol/automations/automationTemplatePayloadV1';
 import { AutomationObservationOnlyDefinitionV1Schema, AutomationStoredWorkflowDefinitionV2ReadSchema, parseAutomationObservationOnlyDefinitionV1, parseAutomationStoredWorkflowDefinitionRecipeV2, serializeAutomationStoredWorkflowDefinitionRecipeV2, type AutomationManagedTargetV1, type AutomationObservationOnlyDefinitionV1, type AutomationStoredWorkflowDefinitionRecipeV2 } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
 import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributions/jsonSchemaValues';
@@ -112,7 +119,7 @@ import { assertAutomationAssignmentLiveness, replaceAutomationAssignmentsTx } fr
 import { admitAutomationDeploymentEnvironmentInTx, assertEnvironmentTriggerPlacementChangeInTx, isSavedEnvironmentHealthStatusEvent, admitAutomationDeploymentMutationInTx, admitAutomationTriggerMutationInTx, lockAutomationDeploymentEnvironmentInTx, resolveEnvironmentAutomationPlacement } from './automationDeploymentEnvironment';
 import type { DeploymentAuthentication } from '@/app/deployments/deploymentAdmission';
 import { isMachineAdmissionDenialAfterAccess, resolveMachineAdmissionInTx } from '@/app/machines/machineAccess';
-import { ensureAutomationScheduleCursorsTx, readBrokerSignedIntervalStart, readScheduleComputerHolds, resolveSchedulePauseThrough, resolveScheduledRunDueAt, startSignedIntervalInTx, updateAutomationSchedulePauseTx } from "./automationRunQueueService";
+import { admitDueAutomationScheduleTriggersTx, scheduledComposerOccurrenceKey, ensureAutomationScheduleCursorsTx, readBrokerSignedIntervalStart, readScheduleComputerHolds, resolveSchedulePauseThrough, resolveScheduledRunDueAt, startSignedIntervalInTx, updateAutomationSchedulePauseTx } from "./automationRunQueueService";
 import { emitAutomationScheduleWake } from "./automationScheduleWake";
 import { isCanonicalScheduleKind } from "./automationSchedulingService";
 import { isPullRequestWatchDeadlineId, projectAutomationPullRequestWatches, writeAutomationPullRequestWatchDeadlineTx } from "./automationPullRequestWatch";
@@ -156,6 +163,7 @@ import {
     automationListItemSelect,
     automationRunCauseSelect,
     automationRunDetailSelect,
+    automationRunItemSelect,
     automationRunV3ListItemSelect,
     automationRunUpdateSelect,
     automationTriggerSelect,
@@ -328,7 +336,7 @@ async function normalizeCurrentAutomationDefinitionWriteTx(params: Readonly<{
     accountId: string;
     existing?: AutomationListItem;
     authentication?: DeploymentAuthentication;
-    executionRecipe?: AutomationStoredWorkflowDefinitionRecipeV2 | AutomationStoredActionDefinitionRecipeV1;
+    executionRecipe?: AutomationStoredWorkflowDefinitionRecipeV2 | AutomationStoredDefinitionExecutionRecipeV1;
     observationOnly?: AutomationObservationOnlyDefinitionV1;
     cloudDataView?: Readonly<{ dataViewId: string; revision: number }>;
     expectedTemplateVersion: number;
@@ -384,10 +392,10 @@ async function normalizeCurrentAutomationDefinitionWriteTx(params: Readonly<{
 
     if (params.executionRecipe?.v === 1) {
         const serialized = serializeAutomationStoredDefinitionExecutionRecipeV1(params.executionRecipe);
-        if (serialized.kind !== "available" || serialized.recipe.target.kind !== "contributedAction"
+        if (serialized.kind !== "available" || (serialized.recipe.target.kind !== "contributedAction" && !automationComposerPurposeForTargetV1(serialized.recipe.target.kind))
             || serialized.recipe.templateVersion !== params.expectedTemplateVersion
             || validateAutomationStoredDefinitionExecutionRecipeOuterV1({ recipe: serialized.recipe, accountCurrentness }).kind !== "available") {
-            throw new AutomationValidationError("Automation Action recipe is invalid for this Account");
+            throw new AutomationValidationError("Automation execution recipe is invalid for this Account");
         }
         const previous = params.existing && parseAutomationStoredDefinitionExecutionRecipeV1(params.existing.templateCiphertext);
         const changed = !previous || previous.kind !== "available"
@@ -1336,6 +1344,7 @@ async function automationMatchesCurrentCreateInput(
     tx: Tx,
     existing: AutomationListItem,
     requested: AutomationCurrentUpsertInput,
+    retiredComposer = false,
 ): Promise<boolean> {
     const serialized = requested.observationOnly !== undefined
         ? { kind: "available" as const, serialized: createCanonicalJsonSigningInput(requested.observationOnly) }
@@ -1343,8 +1352,19 @@ async function automationMatchesCurrentCreateInput(
             ? serializeAutomationStoredDefinitionExecutionRecipeV1(requested.executionRecipe)
             : serializeAutomationStoredWorkflowDefinitionRecipeV2(requested.executionRecipe);
     if (serialized.kind !== "available") return false;
+    if (retiredComposer) {
+        const [stored] = existing.triggers;
+        const [asked] = requested.triggers;
+        return existing.workflowDefinitionId === requested.workflowDefinitionId
+            && existing.scopeSessionId === (requested.scopeSessionId ?? null)
+            && existing.templateCiphertext === serialized.serialized
+            && existing.triggers.length === 1 && requested.triggers.length === 1
+            && stored?.id === asked?.triggerId && stored?.kind === 'schedule' && stored.scheduleKind === 'once'
+            && asked?.trigger.kind === 'schedule' && asked.trigger.schedule.kind === 'once'
+            && stored.scheduledAt?.getTime() === asked.trigger.schedule.scheduledAt;
+    }
     if (
-        !automationCreateHeaderMatches(existing, requested)
+        !automationCreateHeaderMatches(existing, { ...requested, ...composerDefinitionDisplay(requested.workflowDefinitionId) })
         || existing.templateCiphertext !== serialized.serialized
         || existing.cloudDataViewId !== (requested.cloudDataView?.dataViewId ?? null)
         || existing.cloudDataViewRevision !== (requested.cloudDataView?.revision ?? null)
@@ -1393,13 +1413,35 @@ async function tryRejoinAutomationCreateTx(params: Readonly<{
     if (fence.status !== "ready") {
         throw new AutomationStoredContentReadError("contentInvalid");
     }
-    const existing = await loadAutomationTx(params.tx, {
-        accountId: params.accountId,
-        automationId: params.input.automationId,
+    const row = await params.tx.automation.findFirst({
+        where: visibleAutomationWhere({
+            accountId: params.accountId,
+            automationId: params.input.automationId,
+            includeDeleted: isAutomationComposerPurposeV1(params.input.workflowDefinitionId),
+        }),
+        select: { ...automationListItemSelect, deletedAt: true },
     });
-    if (!existing) return null;
-    if (!await automationMatchesCurrentCreateInput(params.tx, existing, params.input)) {
+    if (!row) return null;
+    const { deletedAt, ...definition } = row;
+    const existing = projectAutomationPullRequestWatches(definition as AutomationListItem);
+    if (!await automationMatchesCurrentCreateInput(params.tx, existing, params.input, deletedAt !== null)) {
         throw new AutomationDefinitionCreateConflictError();
+    }
+    if (deletedAt !== null) {
+        const assignments = params.input.assignments ?? [];
+        const [assignment] = assignments;
+        if (assignments.length !== 1 || !assignment || assignment.enabled === false) {
+            throw new AutomationDefinitionCreateConflictError();
+        }
+        const completedRun = await params.tx.automationRun.findFirst({
+            where: {
+                accountId: params.accountId, automationId: existing.id, state: "succeeded",
+                claimedByMachineId: assignment.machineId,
+            },
+            select: { id: true },
+        });
+        if (!completedRun) throw new AutomationDefinitionCreateConflictError();
+        return existing;
     }
     await assertPlainHostedDataViewDeliveryInTx(params.tx, {
         accountId: params.accountId, accountMode: fence.account.currentness.encryptionMode,
@@ -1609,6 +1651,15 @@ export class AutomationTemplateMutationConflictError
     constructor() {
         super("Automation template changed during update; retry");
         this.name = "AutomationTemplateMutationConflictError";
+    }
+}
+
+export class ScheduledMessageClaimedError extends AutomationValidationError {
+    readonly code = 'scheduled_message_claimed';
+
+    constructor() {
+        super('The computer already claimed the scheduled item');
+        this.name = 'ScheduledMessageClaimedError';
     }
 }
 
@@ -3123,6 +3174,13 @@ function classifyAutomationMigrationTemplate(params: Readonly<{
     expectedTemplateVersion: number;
     toMode: "plain" | "e2ee";
 }>): AutomationMigrationTemplateClassification {
+    const purpose = isAutomationComposerPurposeV1(params.row.workflowDefinitionId) ? params.row.workflowDefinitionId : undefined;
+    if (purpose) {
+        const composer = parseAutomationStoredDefinitionExecutionRecipeV1(params.templateCiphertext);
+        if (composer.kind !== 'available' || automationComposerPurposeForTargetV1(composer.recipe.target.kind) !== purpose) {
+            throw new AutomationValidationError('Scheduled composer migration must preserve its purpose');
+        }
+    }
     const observationOnly = parseAutomationObservationOnlyDefinitionV1(params.templateCiphertext);
     if (observationOnly) {
         if (params.row.targetType !== null || observationOnly.templateVersion !== params.expectedTemplateVersion + 1) {
@@ -4625,6 +4683,14 @@ function assertAutomationTriggerKindsForDefinition(
     definition: Pick<AutomationListItem, "templateCiphertext" | "cloudDataViewId" | "workflowDefinitionId">,
     triggers: readonly (AutomationTriggerDefinitionInput | AutomationTriggerDefinition | AutomationTriggerItem | undefined)[],
 ): void {
+    if (isAutomationComposerPurposeV1(definition.workflowDefinitionId)) {
+        const [trigger] = triggers;
+        if (triggers.length !== 1 || trigger?.kind !== 'schedule'
+            || ('schedule' in trigger ? trigger.schedule.kind : trigger.scheduleKind) !== 'once') {
+            throw new AutomationValidationError('A scheduled composer item requires one once trigger');
+        }
+        return;
+    }
     for (const trigger of triggers) {
         const eventRef = trigger?.kind === "pluginEvent"
             ? "eventRef" in trigger ? trigger.eventRef
@@ -5188,7 +5254,7 @@ export async function listAutomationDefinitionsPage(params: Readonly<{
             ...(environmentHomeChecks ? [environmentHomeChecks] : [])],
         ...(exactHealthSources ? { id: { in: exactHealthSources.map(source => source.triggerId) } } : {}),
     } : undefined;
-    const andClauses: Prisma.AutomationWhereInput[] = [];
+    const andClauses: Prisma.AutomationWhereInput[] = [...listedAutomationVisibility.AND];
     if (previewEnrollment) {
         andClauses.push({ OR: [
             { deploymentPreviewRole: 'preview_admission' },
@@ -5261,6 +5327,104 @@ const retainedPreviewEnrollmentCandidates: Prisma.AutomationWhereInput = {
     deploymentEnvironmentId: null, workflowDefinitionId: null, scopeSessionId: null, targetType: null,
     triggers: { some: { kind: 'pluginEvent', observationTransport: { in: ['checkpointedPull', 'durablePush'] }, deletedAt: null } },
 };
+
+/** The purpose selection pages by saved time, including spent once triggers. */
+export async function listScheduledComposerItems(params: Readonly<{
+    accountId: string;
+    purpose: AutomationComposerPurposeV1;
+    scopeSessionId?: string;
+    cursor?: string;
+    limit: number;
+}>) {
+    const cursor = decodeAutomationDefinitionListCursor(params.cursor);
+    return inReadSnapshot(async tx => {
+        const rows = await tx.automationTrigger.findMany({
+            where: {
+                deletedAt: null, kind: 'schedule', scheduleKind: 'once', scheduledAt: { not: null },
+                automation: { accountId: params.accountId, ...publicAutomationVisibility, deletedAt: null,
+                    workflowDefinitionId: params.purpose, scopeSessionId: params.scopeSessionId ?? null },
+                ...(cursor ? { OR: [
+                    { scheduledAt: { gt: cursor.updatedAt } },
+                    { scheduledAt: cursor.updatedAt, id: { gt: cursor.id } },
+                ] } : {}),
+            },
+            select: { id: true, scheduledAt: true, automationId: true },
+            orderBy: [{ scheduledAt: 'asc' }, { id: 'asc' }],
+            take: params.limit + 1,
+        });
+        const page = rows.slice(0, params.limit);
+        const last = page.at(-1);
+        const definitions = page.length === 0 ? [] : await tx.automation.findMany({
+            where: { id: { in: page.map(row => row.automationId) } },
+            select: automationDefinitionListItemSelect,
+        });
+        const { sql, identifier } = storageSql();
+        // One indexed top-one lookup per displayed trigger, in a single page read.
+        const lastRuns = page.length === 0 ? [] : await tx.$queryRaw<{
+            id: string;
+            triggerId: string;
+            state: string;
+            errorCode: string | null;
+            errorMessage: string | null;
+            producedSessionId: string | null;
+            createdAt: Date | bigint | number | string;
+        }[]>(sql.sql`
+            SELECT r.${identifier('id')}, t.${identifier('id')} AS ${identifier('triggerId')},
+                r.${identifier('state')}, r.${identifier('errorCode')}, r.${identifier('errorMessage')},
+                r.${identifier('createdAt')}, s.${identifier('id')} AS ${identifier('producedSessionId')}
+            FROM ${identifier('AutomationTrigger')} t
+            JOIN ${identifier('AutomationRun')} r ON r.${identifier('id')} = (
+                SELECT candidate.${identifier('id')}
+                FROM ${identifier('AutomationRun')} candidate
+                WHERE candidate.${identifier('triggerId')} = t.${identifier('id')}
+                  AND candidate.${identifier('causeTriggerRevision')} = t.${identifier('revision')}
+                  AND candidate.${identifier('automationId')} = t.${identifier('automationId')}
+                  AND candidate.${identifier('accountId')} = ${params.accountId}
+                  AND candidate.${identifier('causeKind')} = 'trigger'
+                  AND candidate.${identifier('causeTriggerKind')} = 'schedule'
+                ORDER BY candidate.${identifier('createdAt')} DESC, candidate.${identifier('id')} DESC
+                LIMIT 1
+            )
+            LEFT JOIN ${identifier('Session')} s ON s.${identifier('id')} = r.${identifier('producedSessionId')}
+                AND s.${identifier('accountId')} = ${params.accountId}
+            WHERE t.${identifier('id')} IN (${sql.join(page.map(row => row.id))})
+        `);
+        const definitionById = new Map(definitions.map(definition => [definition.id, definition as AutomationListItem]));
+        const lastRunByTriggerId = new Map(lastRuns.map(({ createdAt, ...run }) =>
+            [run.triggerId, { ...run, createdAt: storedDateTimestamp(createdAt) }]));
+        return {
+            items: page.flatMap(row => {
+                const definition = definitionById.get(row.automationId);
+                return definition ? [{ definition, lastRun: lastRunByTriggerId.get(row.id) ?? null }] : [];
+            }),
+            nextCursor: rows.length > params.limit && last?.scheduledAt
+                ? encodeAutomationDefinitionListCursor({ updatedAt: last.scheduledAt, id: last.id }) : null,
+        };
+    });
+}
+
+/** Retention can remove the definition before the worker rereads its exact assignment. */
+export async function hasDeletedAutomationForWorker(accountId: string, automationId: string): Promise<boolean> {
+    return inReadSnapshot(async tx => {
+        const automation = await tx.automation.findFirst({
+            where: { id: automationId, accountId },
+            select: { deletedAt: true },
+        });
+        if (automation) return automation.deletedAt !== null;
+
+        const changeKey = { kind: 'automation', entityId: automationId };
+        if (
+            !isAutomationDefinitionChangeV1(changeKey)
+            || automationId === AUTOMATION_SETTINGS_CHANGE_ENTITY_ID
+            || isMachineAutomationAssignmentResidencyChangeEntityIdV1(automationId)
+        ) return false;
+        const change = await tx.accountChange.findUnique({
+            where: { accountId_kind_entityId: { accountId, ...changeKey } },
+            select: { entityId: true },
+        });
+        return change !== null;
+    });
+}
 
 export async function hasPendingAutomationBackfill(accountId: string): Promise<boolean> {
     const [unindexedManagedTarget, legacySessionSelection, retainedPreview] = await Promise.all([
@@ -5352,6 +5516,12 @@ async function assertWorkflowPresetSetupTx(tx: Tx, params: Readonly<{
     }
 }
 
+function composerDefinitionDisplay(binding: string | null | undefined) {
+    return isAutomationComposerPurposeV1(binding)
+        ? { name: AUTOMATION_PRIVATE_DISPLAY_PLACEHOLDER_V1, description: null }
+        : undefined;
+}
+
 /** Validates the scope and assignment of the one existing trigger-set owner. */
 async function assertWorkflowTriggerContextTx(tx: Tx, params: Readonly<{
     accountId: string;
@@ -5369,6 +5539,23 @@ async function assertWorkflowTriggerContextTx(tx: Tx, params: Readonly<{
     consentOnly?: boolean;
     cloudTarget?: boolean;
 }>): Promise<void> {
+    const execution = parseAutomationStoredDefinitionExecutionRecipeV1(params.templateCiphertext);
+    const purpose = execution.kind === 'available' ? automationComposerPurposeForTargetV1(execution.recipe.target.kind) : undefined;
+    if (purpose !== undefined || isAutomationComposerPurposeV1(params.workflowDefinitionId)) {
+        const scopeSessionId = params.scopeSessionId;
+        if (purpose === undefined || purpose !== params.workflowDefinitionId || params.targetType !== null
+            || params.cloudTarget || params.consentOnly || params.assignments.length !== 1
+            || (purpose === COMPOSER_MESSAGE_PURPOSE_V1) !== (scopeSessionId !== null)) {
+            throw new AutomationValidationError('Scheduled composer item has invalid context');
+        }
+        if (scopeSessionId !== null && !await tx.session.findFirst({
+            where: { id: scopeSessionId, accountId: params.accountId }, select: { id: true },
+        })) {
+            throw new AutomationValidationError('Scheduled message Session is unavailable');
+        }
+        assertAutomationAssignmentLiveness({ ...params, observationOnly: false, hasPresetTarget: false });
+        return;
+    }
     const recipe = parseAutomationStoredWorkflowDefinitionRecipeV2(params.templateCiphertext);
     if (isRepositoryWorkflowBindingV1(params.workflowDefinitionId)) {
         const encrypted = params.accountFence.account.currentness.encryptionMode === 'e2ee';
@@ -5681,6 +5868,16 @@ export async function createAutomationInTx(tx: Tx, params: Readonly<{
     if (!definition) {
         throw new Error("Automation definition normalization failed");
     }
+    if (isAutomationComposerPurposeV1(params.input.workflowDefinitionId)) {
+        assertAutomationTriggerKindsForDefinition({
+            cloudDataViewId: null, templateCiphertext: definition.templateCiphertext,
+            workflowDefinitionId: params.input.workflowDefinitionId,
+        }, triggerInputs.map(item => item.trigger));
+        if (!params.input.enabled || !triggerInputs[0]?.trigger.enabled || params.input.assignments?.[0]?.enabled === false
+            || currentUpsert?.restrictedArmingGrant || params.input.maxConcurrentRuns != null) {
+            throw new AutomationValidationError('A scheduled composer item requires an enabled schedule and assignment');
+        }
+    }
     const consentOnly = isAutomationConsentDefinition(triggerInputs.map(item => item.trigger));
     const cloudGrowth = isAutomationCurrentUpsertInput(params.input) ? params.input.cloudGrowth : undefined;
     const cloudDataView = isAutomationCurrentUpsertInput(params.input) ? params.input.cloudDataView : undefined;
@@ -5802,6 +5999,7 @@ export async function createAutomationInTx(tx: Tx, params: Readonly<{
             accountId: params.accountId,
             name: params.input.name,
             description: params.input.description ?? null,
+            ...composerDefinitionDisplay(params.input.workflowDefinitionId),
             enabled: params.input.enabled,
             ...(growthTarget ? { ...growthTarget, cloudGrowthTarget: growthTarget.cloudGrowthTarget ?? undefined }
                 : cloudDataView ? { cloudJobKind: 'data_view_run' } : {}),
@@ -6114,6 +6312,37 @@ async function attachRetainedPreviewEnrollmentTx(tx: Tx, input: Readonly<{
     return updated;
 }
 
+function scheduledComposerActiveRunsWhere(accountId: string, automationId: string): Prisma.AutomationRunWhereInput {
+    return { accountId, automationId, state: { notIn: [...AUTOMATION_RUN_TERMINAL_STATES] },
+        automation: { workflowDefinitionId: { in: [...AUTOMATION_COMPOSER_PURPOSES_V1] } } };
+}
+
+async function cancelWaitingScheduledComposerRunsTx(
+    tx: Tx,
+    input: Readonly<{ automation: AutomationListItem; accountEncryptionMode: 'plain' | 'e2ee'; refuseIfClaimed: boolean }>,
+): Promise<boolean> {
+    const { automation, accountEncryptionMode, refuseIfClaimed } = input;
+    if (!isAutomationComposerPurposeV1(automation.workflowDefinitionId)) return false;
+    const runs = await tx.automationRun.findMany({
+        where: scheduledComposerActiveRunsWhere(automation.accountId, automation.id),
+        select: { ...automationRunCancellationSelect, attempt: true },
+    });
+    if (refuseIfClaimed && runs.some(run => run.state !== 'queued' || run.attempt > 0)) {
+        throw new ScheduledMessageClaimedError();
+    }
+    let cancelled = false;
+    for (const run of runs) {
+        if (run.state !== 'queued') continue;
+        await cancelAutomationRunRowTx({
+            tx, accountId: automation.accountId, previousRun: { ...run, automationId: automation.id },
+            accountEncryptionMode, presentUserCancellation: true,
+            progressedError: () => new ScheduledMessageClaimedError(),
+        });
+        cancelled = true;
+    }
+    return cancelled;
+}
+
 export async function updateAutomation(params: AutomationCrudPoolPreflight & {
     accountId: string;
     authentication?: DeploymentAuthentication;
@@ -6139,7 +6368,10 @@ export async function updateAutomation(params: AutomationCrudPoolPreflight & {
             deploymentEnvironment: params.retainedPreviewEnrollment });
         const lockIntent = params.input.enabled !== false ? "exclusive" as const : "content" as const;
         await acquireWorkflowPublicationLocksInTx(tx, { accountId: params.accountId, automationIds: [params.automationId],
-            runWhere: queuedArmedWorkflowRunsWhere(params.accountId, params.automationId),
+            runWhere: [
+                queuedArmedWorkflowRunsWhere(params.accountId, params.automationId),
+                scheduledComposerActiveRunsWhere(params.accountId, params.automationId),
+            ],
             sourceTriggerWhere: { automationId: params.automationId },
             automationDefinitionWrite: { id: params.automationId, accountId: params.accountId,
                 workflowDefinitionId: params.input.workflowDefinitionId, scopeSessionId: params.input.scopeSessionId,
@@ -6364,6 +6596,12 @@ export async function updateAutomation(params: AutomationCrudPoolPreflight & {
             ? existing.workflowDefinitionId : params.input.workflowDefinitionId;
         const effectiveScopeSessionId = params.input.scopeSessionId === undefined
             ? existing.scopeSessionId : params.input.scopeSessionId;
+        const composerItem = isAutomationComposerPurposeV1(existing.workflowDefinitionId);
+        if (composerItem && (effectiveScopeSessionId !== existing.scopeSessionId
+            || effectiveWorkflowDefinitionId !== existing.workflowDefinitionId
+            || params.input.restrictedArmingGrant || params.input.maxConcurrentRuns != null)) {
+            throw new AutomationValidationError('Scheduled composer item context cannot change');
+        }
         if (existing.triggers.some((trigger) => (trigger.kind === "prComment" || trigger.kind === "ciFailed")
             && trigger.sourceSessionId !== effectiveScopeSessionId)) {
             throw new AutomationValidationError("Pull-request trigger session scope cannot be changed independently");
@@ -6385,6 +6623,22 @@ export async function updateAutomation(params: AutomationCrudPoolPreflight & {
             && effectiveTargetType !== existing.targetType;
         const templateSemanticsWritten = (currentDefinition?.changed
             ?? (inputSuppliesTemplate && effectiveTemplateCiphertext !== existing.templateCiphertext)) || targetTypeChanged;
+        if (composerItem && templateSemanticsWritten) {
+            const replaced = await cancelWaitingScheduledComposerRunsTx(tx, {
+                automation: existing, accountEncryptionMode: accountFence.account.currentness.encryptionMode, refuseIfClaimed: true,
+            });
+            if (replaced) {
+                const trigger = existing.triggers[0];
+                if (!trigger?.scheduledAt || trigger.scheduleKind !== 'once') {
+                    throw new AutomationValidationError('Scheduled composer item has no saved time');
+                }
+                const rearmed = await tx.automationTrigger.updateMany({
+                    where: { id: trigger.id, automationId: existing.id, revision: trigger.revision, deletedAt: null },
+                    data: { revision: { increment: 1 }, nextRunAt: trigger.scheduledAt, remainingOccurrences: 1 },
+                });
+                if (rearmed.count !== 1) throw new AutomationTriggerMutationConflictError();
+            }
+        }
         const restrictedArmingGrant = params.input.restrictedArmingGrant;
         const effectiveAssignments = params.input.assignments ?? existing.assignments;
         const revisionUpdate = templateSemanticsWritten
@@ -6426,10 +6680,10 @@ export async function updateAutomation(params: AutomationCrudPoolPreflight & {
             ...dispatchUpdate,
             ...(effectiveWorkflowDefinitionId !== existing.workflowDefinitionId ? { workflowDefinitionId: effectiveWorkflowDefinitionId } : {}),
             ...(effectiveScopeSessionId !== existing.scopeSessionId ? { scopeSessionId: effectiveScopeSessionId } : {}),
-            ...(typeof params.input.name === "string" && params.input.name !== existing.name
+            ...(!composerItem && typeof params.input.name === "string" && params.input.name !== existing.name
                 ? { name: params.input.name }
                 : {}),
-            ...(params.input.description !== undefined && (params.input.description ?? null) !== existing.description
+            ...(!composerItem && params.input.description !== undefined && (params.input.description ?? null) !== existing.description
                 ? { description: params.input.description ?? null }
                 : {}),
             ...(effectiveEnabled !== existing.enabled
@@ -6689,7 +6943,10 @@ export async function reconcileAutomationDefinition(params: AutomationCrudPoolPr
         const clearsSpendingPause = params.input.triggers.some(item => item.kind === 'existing' && item.clearSpendingLimitPause);
         const lockIntent = params.input.enabled !== false || clearsSpendingPause ? "exclusive" : "content";
         await acquireWorkflowPublicationLocksInTx(tx, { accountId: params.accountId, automationIds: [params.automationId],
-            runWhere: queuedArmedWorkflowRunsWhere(params.accountId, params.automationId),
+            runWhere: [
+                queuedArmedWorkflowRunsWhere(params.accountId, params.automationId),
+                scheduledComposerActiveRunsWhere(params.accountId, params.automationId),
+            ],
             sourceTriggerWhere: { automationId: params.automationId },
             ...requestedLifecycleSourceScope(params.input.triggers.map(item => item.trigger), params.input.scopeSessionId),
             automationDefinitionWrite: { id: params.automationId, accountId: params.accountId,
@@ -6711,6 +6968,14 @@ export async function reconcileAutomationDefinition(params: AutomationCrudPoolPr
             throw new AutomationTemplateMutationConflictError();
         }
 
+        const composerItem = isAutomationComposerPurposeV1(existing.workflowDefinitionId);
+        if (composerItem && (params.input.triggers.length !== 1 || params.input.triggers[0]?.kind !== 'existing'
+            || params.input.removedTriggers.length !== 0 || params.input.restrictedArmingGrant
+            || params.input.cloudGrowth || params.input.cloudDataView || params.input.maxConcurrentRuns != null
+            || (params.input.workflowDefinitionId !== undefined && params.input.workflowDefinitionId !== existing.workflowDefinitionId)
+            || (params.input.scopeSessionId !== undefined && params.input.scopeSessionId !== existing.scopeSessionId))) {
+            throw new AutomationValidationError('Scheduled composer item context cannot change');
+        }
         const existingTriggersById = new Map(existing.triggers.map(trigger => [trigger.id, trigger]));
         const retained = new Map(params.input.triggers.flatMap((item) =>
             item.kind === "existing" ? [[item.triggerId, item] as const] : [],
@@ -6993,6 +7258,13 @@ export async function reconcileAutomationDefinition(params: AutomationCrudPoolPr
             || params.input.enabled !== existing.enabled
             || effectiveAutomation.workflowDefinitionId !== existing.workflowDefinitionId
             || effectiveAutomation.scopeSessionId !== existing.scopeSessionId;
+        const composerTrigger = composerItem ? existing.triggers[0] : undefined;
+        const replacesWaitingComposer = composerTrigger !== undefined
+            && (currentDefinition?.changed === true || changedTriggerIds.has(composerTrigger.id))
+            && await cancelWaitingScheduledComposerRunsTx(tx, {
+                automation: existing, accountEncryptionMode: accountFence.account.currentness.encryptionMode, refuseIfClaimed: true,
+            });
+        if (replacesWaitingComposer && composerTrigger) changedTriggerIds.add(composerTrigger.id);
         const triggersChanged = changedTriggerIds.size > 0 || params.input.removedTriggers.length > 0;
         const deferPlacement = Boolean(existing.deploymentEnvironmentId && triggersChanged && !cleanupOnly);
         const writeAssignments = () => replaceAutomationAssignmentsTx({ tx, accountId: params.accountId,
@@ -7063,6 +7335,7 @@ export async function reconcileAutomationDefinition(params: AutomationCrudPoolPr
             data: {
                 name: params.input.name,
                 description: params.input.description,
+                ...composerDefinitionDisplay(existing.workflowDefinitionId),
                 enabled: params.input.enabled,
                 updatedAt: now,
                 ...dispatchUpdate,
@@ -7155,7 +7428,8 @@ export async function reconcileAutomationDefinition(params: AutomationCrudPoolPr
                 if (normalized.isEvent) eventProjectionChanged ||= params.input.enabled && item.trigger.enabled;
                 continue;
             }
-            if (item.enabled === undefined && item.trigger === undefined) continue;
+            const rearmComposer = replacesWaitingComposer && item.triggerId === composerTrigger?.id;
+            if (item.enabled === undefined && item.trigger === undefined && !rearmComposer) continue;
             const trigger = existingTriggersById.get(item.triggerId)!;
             const nextEnabled = item.enabled ?? trigger.enabled;
             const { intervalStartsAt } = item;
@@ -7296,6 +7570,12 @@ export async function reconcileAutomationDefinition(params: AutomationCrudPoolPr
                     );
                 }
             }
+            if (rearmComposer) {
+                const replacement = item.trigger?.kind === 'schedule' && item.trigger.schedule.kind === 'once'
+                    ? new Date(item.trigger.schedule.scheduledAt) : trigger.scheduledAt;
+                data.remainingOccurrences = 1;
+                data.nextRunAt = nextEnabled ? replacement : null;
+            }
             clearSharedChartConsentOnRepoint(data, trigger.chartArtifactId);
             const updated = await tx.automationTrigger.updateMany({
                 where: {
@@ -7399,6 +7679,9 @@ export async function createAutomationTrigger(params: AutomationCrudPoolPrefligh
         if (!preflight.accountFence || !preflight.automation) return null;
         const automation = preflight.automation;
 
+        if (isAutomationComposerPurposeV1(automation.workflowDefinitionId)) {
+            throw new AutomationValidationError('A scheduled composer item already has a trigger');
+        }
         if (hasSavedCloudExecutionTarget(automation)) {
             throw new AutomationValidationError('Cloud schedules require an atomic trigger reconciliation');
         }
@@ -7542,7 +7825,10 @@ export async function updateAutomationTrigger(params: AutomationTriggerUpdate & 
         const lockIntent = onlyDisablesPreflight ? "content" as const : "exclusive" as const;
         await acquireWorkflowPublicationLocksInTx(tx, { accountId: automationAccountId,
             automationIds: [params.automationId],
-            runWhere: queuedArmedWorkflowRunsWhere(automationAccountId, params.automationId),
+            runWhere: [
+                queuedArmedWorkflowRunsWhere(automationAccountId, params.automationId),
+                scheduledComposerActiveRunsWhere(automationAccountId, params.automationId),
+            ],
             ...requestedLifecycleSourceScope([params.trigger]),
             sourceTriggerWhere: { automationId: params.automationId } }, { intent: lockIntent });
         const accountFence = await acquireAccountEncryptionTransitionFenceInTx(
@@ -7727,6 +8013,15 @@ export async function updateAutomationTrigger(params: AutomationTriggerUpdate & 
             }
         }
 
+        if (isAutomationComposerPurposeV1(automation.workflowDefinitionId) && params.trigger !== undefined) {
+            const replaced = await cancelWaitingScheduledComposerRunsTx(tx, {
+                automation, accountEncryptionMode: accountFence.account.currentness.encryptionMode, refuseIfClaimed: true,
+            });
+            if (replaced && params.trigger.kind === 'schedule' && params.trigger.schedule.kind === 'once') {
+                data.remainingOccurrences = 1;
+                data.nextRunAt = resolvedNextEnabled ? new Date(params.trigger.schedule.scheduledAt) : null;
+            }
+        }
         clearSharedChartConsentOnRepoint(data, existing.chartArtifactId);
         const updatedTrigger = await tx.automationTrigger.updateMany({
             where: {
@@ -7819,6 +8114,9 @@ export async function deleteAutomationTrigger(params: AutomationTriggerDelete & 
             lockForMutation: true,
         });
         if (!automation) return null;
+        if (isAutomationComposerPurposeV1(automation.workflowDefinitionId)) {
+            throw new AutomationValidationError('Cancel the scheduled composer item to remove its trigger');
+        }
         if (hasSavedCloudExecutionTarget(automation)) {
             throw new AutomationValidationError('Cloud schedules require an atomic trigger reconciliation');
         }
@@ -7890,7 +8188,7 @@ export async function deleteAutomation(params: {
 }): Promise<Readonly<{ removedRevision: number }> | false> {
     return await inTx(async (tx) => {
         await admitAutomationDeploymentMutationInTx(tx, { ...params, removal: true });
-        return deleteAutomationTx(tx, params);
+        return deleteAutomationTx(tx, { ...params, refuseClaimedComposerItem: true });
     }, {
         // Publication locks and canonical cancellation CAS protect deletion.
         isolationLevel: "ReadCommitted",
@@ -7903,6 +8201,7 @@ export async function deleteAutomationTx(tx: Tx, params: {
     accountId: string;
     automationId: string;
     hostedDataViewIds?: string[];
+    refuseClaimedComposerItem?: true;
     onDeletedWebhookConsumer?: (consumer: DeletedManagedWebhookConsumer) => void;
 }): Promise<Readonly<{ removedRevision: number }> | false> {
         await acquireWorkflowPublicationLocksInTx(tx, { accountId: params.accountId, automationIds: [params.automationId], includeSourceWatchers: true,
@@ -7939,6 +8238,10 @@ export async function deleteAutomationTx(tx: Tx, params: {
         const templateCiphertext = existing.cloudJobKind !== 'data_view_run' ? existing.templateCiphertext
             : params.hostedDataViewIds ? scrubHostedDataViewReview(existing.templateCiphertext)
             : retireSavedBrokerCheckInput(existing.templateCiphertext);
+        await cancelWaitingScheduledComposerRunsTx(tx, {
+            automation: existing, accountEncryptionMode: accountFence.account.currentness.encryptionMode,
+            refuseIfClaimed: params.refuseClaimedComposerItem === true,
+        });
         await withdrawQueuedArmedWorkflowStartsInTx(tx, { accountId: params.accountId, automationId: existing.id, now: deletedAt });
         const softDeleted = await tx.automation.updateMany({
             where: {
@@ -8143,6 +8446,7 @@ export async function runAutomationNow(params: {
     authentication?: DeploymentAuthentication;
     automationId: string;
     idempotencyKey?: string;
+    scheduledOccurrence?: AutomationRunNowBodyV1['scheduledOccurrence'];
     /** An authorized immediate look at one saved check trigger. */
     checkTriggerId?: string;
     workflowDefinition?: import('@happier-dev/protocol/automations/automationApiV3').AutomationRunNowBodyV1['workflowDefinition'];
@@ -8166,7 +8470,7 @@ export async function runAutomationNow(params: {
     if (params.workflowDefinition && !explicitKey) {
         throw new AutomationRunTargetUnavailableError('invalid_input');
     }
-    const presetPoolSelections = !checkNow && params.io ? await resolveAutomationPresetPoolSelections({
+    const presetPoolSelections = !params.scheduledOccurrence && !checkNow && params.io ? await resolveAutomationPresetPoolSelections({
         accountId: params.accountId, io: params.io, startOrigin: 'press',
         requests: [{ automationId: params.automationId,
             requestKey: idempotencyKey ?? randomUUID() }],
@@ -8187,6 +8491,70 @@ export async function runAutomationNow(params: {
         }
 
         const now = new Date();
+        if (params.scheduledOccurrence) {
+            const { triggerId, triggerRevision, scheduledFor, retryOfRunId } = params.scheduledOccurrence;
+            const definition = await tx.automation.findFirst({
+                where: { id: params.automationId, accountId: params.accountId,
+                    workflowDefinitionId: { in: [...AUTOMATION_COMPOSER_PURPOSES_V1] } },
+                select: { deletedAt: true },
+            });
+            if (!definition) return null;
+            const occurrenceKey = scheduledComposerOccurrenceKey({
+                automationId: params.automationId, triggerId, triggerRevision, scheduledFor, retryOfRunId,
+            });
+            const prior = await tx.automationRun.findFirst({
+                where: { accountId: params.accountId, automationId: params.automationId, occurrenceKey,
+                    causeTriggerRevision: triggerRevision },
+                select: automationRunItemSelect,
+            });
+            if (prior) {
+                const run = projectAutomationOriginRun(prior);
+                if (!run) return null;
+                const currentTrigger = await tx.automationTrigger.findFirst({
+                    where: { id: triggerId, automationId: params.automationId, deletedAt: null },
+                    select: { id: true },
+                });
+                return { ...run, triggerRetired: currentTrigger === null };
+            }
+            if (definition.deletedAt !== null) return null;
+            if (retryOfRunId !== undefined) {
+                const trigger = await tx.automationTrigger.findFirst({
+                    where: { id: triggerId, automationId: params.automationId, revision: triggerRevision,
+                        kind: 'schedule', scheduleKind: 'once', scheduledAt: new Date(scheduledFor),
+                        enabled: true, deletedAt: null, nextRunAt: null },
+                    select: { timezone: true },
+                });
+                const last = trigger && await tx.automationRun.findFirst({
+                    where: { accountId: params.accountId, automationId: params.automationId, triggerId,
+                        causeKind: 'trigger', causeTriggerKind: 'schedule', causeTriggerRevision: triggerRevision },
+                    orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+                    select: { id: true, state: true },
+                });
+                if (!last || last.id !== retryOfRunId || (last.state !== 'failed' && last.state !== 'missed')) {
+                    throw new AutomationRunTargetUnavailableError('currentness_conflict');
+                }
+                const retried = await admitAutomationRunTx({
+                    tx, accountId: params.accountId, automationId: params.automationId, accountFence, now,
+                    earlySchedulePress: true,
+                    ...(trigger?.timezone ? { scheduleTimezone: trigger.timezone } : {}),
+                    cause: { kind: 'trigger', triggerId, triggerRevision, triggerKind: 'schedule', occurrenceKey,
+                        occurredAt: now.getTime(), evidence: { scheduledFor: now.getTime() } },
+                });
+                if (retried.kind === 'ineligible') throw new AutomationRunTargetUnavailableError(
+                    retried.reason === 'featureDisabled' ? 'feature_disabled' : 'target_unavailable',
+                );
+                return { ...retried.run, triggerRetired: false };
+            }
+
+            const expectedNextRunAt = new Date(scheduledFor);
+            const [result] = await admitDueAutomationScheduleTriggersTx({
+                tx, accountId: params.accountId, accountFence, now, pressedComposerAutomationId: params.automationId,
+                candidates: [{ triggerId, expectedRevision: triggerRevision, expectedNextRunAt }],
+            });
+            if (result?.kind === 'ineligible') throw new AutomationRunTargetUnavailableError('feature_disabled');
+            if (!result) throw new AutomationRunTargetUnavailableError('currentness_conflict');
+            return { ...result.run, triggerRetired: false };
+        }
         const admitted = await admitAutomationRunTx({
             tx,
             automationId: params.automationId,
@@ -8219,6 +8587,7 @@ export async function runAutomationNow(params: {
                 throw new AutomationRunTargetUnavailableError("check_now_paused");
             }
             if (admitted.reason === "triggerDisabled") throw new AutomationDisabledError();
+            if (admitted.reason === "scheduled_occurrence_required") throw new AutomationRunTargetUnavailableError(admitted.reason);
             if (admitted.reason === "featureDisabled") throw new AutomationRunTargetUnavailableError("feature_disabled");
             if (admitted.reason === "target_unavailable" || admitted.reason === "check_now_unsupported"
                 || admitted.reason === "machine_offline" || admitted.reason === "seo_crawl_definition_changed"
@@ -8241,7 +8610,15 @@ const publicAutomationVisibility = {
     ...outsideDeploymentVersionCloseWhere,
 } satisfies Prisma.AutomationWhereInput;
 
+const outsideComposerPurposeWhere = {
+    OR: [
+        { workflowDefinitionId: null },
+        { workflowDefinitionId: { notIn: [...AUTOMATION_COMPOSER_PURPOSES_V1] } },
+    ],
+} satisfies Prisma.AutomationWhereInput;
+
 const listedAutomationVisibility = {
+    AND: [outsideComposerPurposeWhere],
     ...publicAutomationVisibility,
     deletedAt: null,
     triggers: { none: { consentForAutomationId: { not: null } } },
@@ -8268,7 +8645,7 @@ export async function listAutomationRuns(params: AutomationRunListParams): Promi
     );
     if (params.automationId !== undefined) {
         const automationExists = await db.automation.findFirst({
-            where: { id: params.automationId, accountId: params.accountId, ...publicAutomationVisibility },
+            where: { id: params.automationId, accountId: params.accountId, ...publicAutomationVisibility, AND: [outsideComposerPurposeWhere] },
             select: { id: true },
         });
         if (!automationExists) return null;
@@ -8281,8 +8658,8 @@ export async function listAutomationRuns(params: AutomationRunListParams): Promi
             originKind: "automation",
             causeKind: { not: null },
             AND: [outsideDeploymentVersionCloseWhere],
-            ...(params.automationId === undefined && params.attention === undefined
-                ? { automation: { is: listedAutomationVisibility } } : {}),
+            automation: { is: params.automationId === undefined && params.attention === undefined
+                ? listedAutomationVisibility : outsideComposerPurposeWhere },
             // Exclude the anchor by identity rather than skipping the first match:
             // its attention state may have changed since the previous page.
             ...(params.cursor ? { id: { not: params.cursor } } : {}),

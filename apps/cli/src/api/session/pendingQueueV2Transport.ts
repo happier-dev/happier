@@ -1193,9 +1193,11 @@ export async function readPendingQueueV2MessageByLocalIdFromServer(params: {
     }
     let found: PendingQueueStoredMessage | null = null;
     for (const row of (data as { pending: unknown[] }).pending) {
-        if (!row || typeof row !== 'object' || Array.isArray(row)) continue;
+        if (!row || typeof row !== 'object' || Array.isArray(row)) throw new Error('Malformed pending queue row');
         const record = row as Record<string, unknown>;
-        if (readPendingLocalId(record.localId) !== localId) continue;
+        const rowLocalId = readPendingLocalId(record.localId);
+        if (rowLocalId === null) throw new Error('Invalid stored pending local id');
+        if (rowLocalId !== localId) continue;
         if (found !== null) throw new Error('Duplicate pending local id');
         const content = SessionMessageContentSchema.safeParse(record.content);
         if (!content.success) throw new Error('Malformed pending message content');
@@ -1481,6 +1483,7 @@ export async function enqueuePendingQueueV2MessageViaHttp(params: {
     token: string;
     sessionId: string;
     body: PendingQueueWriteBody;
+    requireExactLocalId?: true;
     executionAuthority?: ActionRequiredAuthority;
     timeoutMs?: number;
     signal?: AbortSignal;
@@ -1514,6 +1517,7 @@ async function postPendingQueueMessageViaHttp(params: {
     token: string;
     path: string;
     body: PendingQueueWriteBody | SessionExecutionRunPendingEnqueueRequestV1;
+    requireExactLocalId?: true;
     executionAuthority?: ActionRequiredAuthority;
     timeoutMs?: number;
     signal?: AbortSignal;
@@ -1559,8 +1563,13 @@ async function postPendingQueueMessageViaHttp(params: {
     );
     const terminal = data !== null && typeof data === 'object' && 'terminal' in data && data.terminal === true;
     const suppressed = data !== null && typeof data === 'object' && 'suppressed' in data && data.suppressed === true;
+    const pending = data && typeof data === 'object' && 'pending' in data ? data.pending : null;
+    const pendingLocalId = pending && typeof pending === 'object' && 'localId' in pending
+        ? readPendingLocalId(pending.localId) : null;
+    const wrongIdentity = params.requireExactLocalId && !suppressed
+        && (terminal ? acceptedLocalId : pendingLocalId) !== params.body.localId;
     return {
-        didWrite: data && typeof data === 'object' && typeof (data as { didWrite?: unknown }).didWrite === 'boolean'
+        didWrite: !wrongIdentity && data && typeof data === 'object' && typeof (data as { didWrite?: unknown }).didWrite === 'boolean'
             ? (data as { didWrite: boolean }).didWrite
             : null,
         terminal,

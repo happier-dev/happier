@@ -1,3 +1,10 @@
+import {
+  DraftAttachmentReleaseRequestV1Schema,
+  OrdinaryAttachmentClaimRequestV1Schema,
+  UnpublishedScheduledAttachmentReleaseRequestV1Schema,
+  type OrdinaryAttachmentClaimResponseV1,
+} from '@happier-dev/protocol/runtime/input/composerContentV1';
+import { readFilesystemEffectRequesterAccountId } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemEffectAdmission';
 import { COMPOSER_MEDIA_CONTENT_CAPABILITY_V1, ComposerContentHandleV1Schema, ComposerContentClaimantV1Schema, ComposerContentClaimRequestV1Schema, type ComposerContentClaimResponseV1 } from '@happier-dev/protocol/runtime/input/composerContentV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 
@@ -58,7 +65,21 @@ export function registerComposerMediaStageLifecycleRpcHandlers(
 
   rpcHandlerManager.registerHandler(
     RPC_METHODS.DAEMON_TRANSFER_COMPOSER_MEDIA_CLAIM,
-    async (raw: unknown): Promise<ComposerContentClaimResponseV1> => {
+    async (raw: unknown, context): Promise<ComposerContentClaimResponseV1 | OrdinaryAttachmentClaimResponseV1> => {
+      const ordinary = OrdinaryAttachmentClaimRequestV1Schema.safeParse(raw);
+      if (ordinary.success) {
+        const accountId = readFilesystemEffectRequesterAccountId(context);
+        if (!accountId) return { success: false, error: 'Attachment Account is unavailable' };
+        const { handle, source, destination } = ordinary.data;
+        try {
+          const claimed = await deps.store.claimAttachment({ handle, claimant: { ...destination, accountId },
+            ...(source ? { sourceClaimant: { ...source, accountId } } : {}) });
+          return claimed.status === 'claimed' ? { success: true, handle: claimed.handle }
+            : { success: false, error: 'Composer attachment stage is unavailable' };
+        } catch {
+          return { success: false, error: 'Composer attachment stage is unavailable' };
+        }
+      }
       const parsed = ComposerContentClaimRequestV1Schema.safeParse(raw);
       if (!parsed.success) return { success: false, error: 'Invalid Composer media claim request' };
       const request = parsed.data;
@@ -104,7 +125,37 @@ export function registerComposerMediaStageLifecycleRpcHandlers(
 
   rpcHandlerManager.registerHandler(
     RPC_METHODS.DAEMON_TRANSFER_COMPOSER_MEDIA_RELEASE,
-    async (raw: unknown): Promise<ComposerMediaStageReleaseResponse> => {
+    async (raw: unknown, context): Promise<ComposerMediaStageReleaseResponse> => {
+      const unpublished = UnpublishedScheduledAttachmentReleaseRequestV1Schema.safeParse(raw);
+      if (unpublished.success) {
+        const accountId = readFilesystemEffectRequesterAccountId(context);
+        if (!accountId) return { success: false, error: 'Attachment Account is unavailable' };
+        const { automationId } = unpublished.data;
+        const claimant = { accountId, automationId };
+        try {
+          const claims = await deps.store.listScheduledAttachmentClaims(accountId);
+          const released = await Promise.all((claims.get(automationId) ?? []).map(handle =>
+            deps.store.releaseScheduledAttachment({ handle, claimant, confirmation: { status: 'removed', ...claimant } })));
+          return released.every(result => result.status === 'released' || result.reason === 'notFound')
+            ? { success: true } : { success: false, error: 'Composer attachment stage is unavailable' };
+        } catch {
+          return { success: false, error: 'Composer attachment stage is unavailable' };
+        }
+      }
+      const ordinary = DraftAttachmentReleaseRequestV1Schema.safeParse(raw);
+      if (ordinary.success) {
+        const accountId = readFilesystemEffectRequesterAccountId(context);
+        if (!accountId) return { success: false, error: 'Attachment Account is unavailable' };
+        try {
+          const released = await deps.store.releaseDraftAttachment({
+            handle: ordinary.data.handle, claimant: { draftId: ordinary.data.draftId, accountId },
+          });
+          return released.status === 'released' || released.reason === 'notFound'
+            ? { success: true } : { success: false, error: 'Composer attachment stage is unavailable' };
+        } catch {
+          return { success: false, error: 'Composer attachment stage is unavailable' };
+        }
+      }
       const request = readReleaseRequest(raw);
       if (!request) return { success: false, error: 'Invalid Composer media release request' };
 

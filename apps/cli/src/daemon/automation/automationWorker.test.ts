@@ -374,6 +374,35 @@ describe('automationWorker', () => {
     } finally { worker.stop(); }
   });
 
+  it('sends nothing for a scheduled message cancelled while the computer was offline', async () => {
+    mockPost.mockClear();
+    const now = Date.now();
+    process.env.HAPPIER_SERVER_URL = 'https://api.example.test';
+    process.env.HAPPIER_WEBAPP_URL = 'https://app.example.test';
+    process.env.HAPPIER_HOME_DIR = join(os.tmpdir(), `happier-composer-cancel-before-claim-${now}-${Math.random()}`);
+    reloadCapacityConfiguration();
+    mockGet.mockResolvedValue({ data: { assignments: [], settings: DEFAULT_WORKER_SETTINGS } });
+    mockPost.mockResolvedValue({ data: { run: null, automation: null, accountCurrentness: null } });
+    const admissionDrain = createDaemonAdmissionDrain();
+    const releaseDrain = admissionDrain.beginTemporaryDrain();
+    const worker = startCapacityAutomationWorker({
+      token: 'token', credentials: { token: 'token', encryption: null }, machineId: 'machine-1', admissionDrain,
+    });
+    try {
+      await worker.catchUp();
+      // This wake reached the computer late. The Home has since cancelled the queued occurrence.
+      worker.handleServerUpdate({ id: 'queued-before-cancel', seq: 1, createdAt: now, body: {
+        t: 'automation-run-updated', runId: 'composer-run', automationId: 'composer-automation',
+        state: 'queued', scheduledAt: now, startedAt: null, finishedAt: null, updatedAt: now,
+        machineId: null, targetMachineId: 'machine-1',
+      } } satisfies Update);
+      releaseDrain();
+      await waitForCondition(() => mockPost.mock.calls.some(([url]) => String(url).endsWith('/runs/claim')));
+      await worker.stop();
+      expect(mockPost.mock.calls.every(([url]) => String(url).endsWith('/runs/claim'))).toBe(true);
+    } finally { await worker.stop(); }
+  });
+
   it.each(['queued', 'succeeded'] as const)('reports missing requester custody without claiming or reading Workflow content with the custodian bearer (%s)', async state => {
     mockPost.mockClear();
     const now = Date.now();

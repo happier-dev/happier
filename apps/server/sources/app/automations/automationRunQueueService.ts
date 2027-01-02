@@ -1,5 +1,7 @@
+import { AUTOMATION_COMPOSER_PURPOSES_V1, isAutomationComposerPurposeV1 } from '@happier-dev/protocol/workflows/workflowDefinitionRefV1';
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
-import { deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
+import { deriveAutomationManualOccurrenceKeyV1, deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
+import { computeCanonicalDomainSeparatedDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
 import { AccountArmedWorkflowGrantV1Schema, AutomationCloudGscTargetSchema, DEPLOYMENT_VERSION_EFFECT_CLOUD_JOB_KIND, type AutomationDefinitionDetail } from '@happier-dev/protocol/automations/automationApiV3';
 import { MACHINE_RESTRICTED_TRIGGER_REASON_V1 } from '@happier-dev/protocol/automations/automationTriggerDispositionV1';
 import type { Prisma } from '@prisma/client';
@@ -345,6 +347,27 @@ type ScheduleRunAdmissionResult =
  * Admits one exact due cursor through the canonical batch schedule-trigger
  * admission owner.
  */
+/**
+ * A replacement can keep the intended time after cancelling the old frozen
+ * message. The saved trigger revision distinguishes those two occurrences.
+ */
+export function scheduledComposerOccurrenceKey(input: Readonly<{
+    automationId: string; triggerId: string; triggerRevision: number; scheduledFor: number; retryOfRunId?: string;
+}>) {
+    const savedKey = deriveAutomationOccurrenceKeyV1({
+        triggerId: input.triggerId,
+        evidence: { v: 1, kind: 'schedule', scheduledFor: input.scheduledFor },
+    });
+    return deriveAutomationManualOccurrenceKeyV1({
+        automationId: input.automationId,
+        idempotencyKey: input.retryOfRunId === undefined
+            ? `scheduled-composer:${savedKey}:${input.triggerRevision}`
+            : computeCanonicalDomainSeparatedDigest('happier:scheduled-composer-retry:v1', [
+                savedKey, String(input.triggerRevision), input.retryOfRunId,
+            ]),
+    });
+}
+
 export async function admitDueAutomationScheduleTriggerTx(params: Readonly<{
     tx: Tx;
     triggerId: string;
@@ -376,6 +399,7 @@ export async function admitDueAutomationScheduleTriggersTx(params: Readonly<{
     accountFence?: ReadyAccountEncryptionTransitionFence;
     candidates: readonly DueAutomationScheduleTriggerCandidate[];
     now: Date;
+    pressedComposerAutomationId?: string;
     presetPoolSelections?: ReadonlyMap<string, AutomationPresetPoolSelection>;
     shouldStop?: () => boolean;
 }>): Promise<readonly ScheduleRunAdmissionResult[]> {
@@ -397,13 +421,17 @@ export async function admitDueAutomationScheduleTriggersTx(params: Readonly<{
                     ...(params.accountId !== undefined ? { accountId: params.accountId } : {}),
                     enabled: true,
                     deletedAt: null,
+                    ...(params.pressedComposerAutomationId === undefined ? {} : {
+                        id: params.pressedComposerAutomationId,
+                        workflowDefinitionId: { in: [...AUTOMATION_COMPOSER_PURPOSES_V1] },
+                    }),
                 },
             },
             select: {
                 id: true, automationId: true, revision: true, scheduleKind: true,
                 scheduleExpr: true, everyMs: true, timezone: true, nextRunAt: true,
                 schedulePolicyEnvelope: true, chartArtifactId: true,
-                automation: { select: { accountId: true, scopeSessionId: true, cloudJobKind: true } },
+                automation: { select: { accountId: true, scopeSessionId: true, cloudJobKind: true, workflowDefinitionId: true } },
             },
         }));
     }
@@ -448,10 +476,9 @@ export async function admitDueAutomationScheduleTriggersTx(params: Readonly<{
         if (pausedThrough !== undefined && trigger.nextRunAt.getTime() <= pausedThrough) return [];
         const triggerId = AutomationTriggerIdSchema.parse(trigger.id);
         const scheduledFor = trigger.nextRunAt.getTime();
-        const occurrenceKey = deriveAutomationOccurrenceKeyV1({
-            triggerId,
-            evidence: { v: 1, kind: "schedule", scheduledFor },
-        });
+        const occurrenceKey = isAutomationComposerPurposeV1(trigger.automation.workflowDefinitionId)
+            ? scheduledComposerOccurrenceKey({ automationId: trigger.automationId, triggerId, triggerRevision: trigger.revision, scheduledFor })
+            : deriveAutomationOccurrenceKeyV1({ triggerId, evidence: { v: 1, kind: "schedule", scheduledFor } });
         const oneOpen = hasOneOpenScheduleOccurrence(trigger.automation.scopeSessionId);
         return [{
             trigger,
@@ -516,6 +543,8 @@ export async function admitDueAutomationScheduleTriggersTx(params: Readonly<{
             const admissions: AutomationRunAdmissionRequest[] = eligible.map((item) => ({
                 automationId: item.trigger.automationId,
                 now: params.now,
+                ...(params.pressedComposerAutomationId !== undefined && params.now.getTime() < item.scheduledFor
+                    ? { earlySchedulePress: true } : {}),
                 queuedRunDisposition: item.queuedRunDisposition,
                 scheduleTimezone: resolveAutomationScheduleOccurrenceTimezone(item.scheduleKind, item.trigger.timezone),
                 schedule: {

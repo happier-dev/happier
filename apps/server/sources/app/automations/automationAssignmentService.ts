@@ -16,6 +16,9 @@ import { AutomationValidationError } from "./automationValidation";
 import { automationAssignmentMatches, automationAssignmentsMatch, normalizeAutomationAssignments } from '@happier-dev/protocol/automations/automationApiV3';
 import { classifyMachineAvailabilityState } from "@/app/machines/machineStateGuards";
 import { parseAutomationStoredWorkflowDefinitionRecipeV2 } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
+import { parseAutomationStoredDefinitionExecutionRecipeV1 } from '@happier-dev/protocol/automations/automationRunExecutionRecipeV1';
+import { MACHINE_RESTRICTED_TRIGGER_REASON_V1 } from '@happier-dev/protocol/automations/automationTriggerDispositionV1';
+import { automationComposerPurposeForTargetV1 } from '@happier-dev/protocol/workflows/workflowDefinitionRefV1';
 import { MAX_AUTOMATION_STORED_ENVELOPE_UTF8_BYTES } from '@happier-dev/protocol/automations/automationStoredContentEnvelopeV1';
 import { AUTOMATION_ASSIGNMENT_REQUIRED } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { admitAutomationDeploymentAssignmentsInTx } from './automationDeploymentEnvironment';
@@ -123,6 +126,8 @@ async function assertMachineAssignmentsCanBeWritten(params: {
     if (params.machineIds.length === 0) return async () => {};
 
     const recipe = parseAutomationStoredWorkflowDefinitionRecipeV2(params.templateCiphertext);
+    const definitionV1 = recipe.kind === 'available' ? null : parseAutomationStoredDefinitionExecutionRecipeV1(params.templateCiphertext);
+    const composerPurpose = definitionV1?.kind === 'available' ? automationComposerPurposeForTargetV1(definitionV1.recipe.target.kind) : undefined;
     const readMachines = (tx: Tx) => tx.machine.findMany({
         where: { ...(recipe.kind !== 'available' ? { accountId: params.accountId } : {}),
             id: { in: params.machineIds }, ...persistentMachineWhere },
@@ -167,7 +172,12 @@ async function assertMachineAssignmentsCanBeWritten(params: {
             const machine = machinesById.get(machineId) ?? null;
             const availability = classifyMachineAvailabilityState(machine);
             if (availability === "available") {
-                if (recipe.kind !== 'available') continue;
+                if (recipe.kind !== 'available') {
+                    if (composerPurpose && machine?.accessClass === 'restricted') {
+                        throw new AutomationValidationError(MACHINE_RESTRICTED_TRIGGER_REASON_V1);
+                    }
+                    continue;
+                }
                 if (admissions?.get(machineId)?.kind === 'admitted') continue;
                 unknown.push(machineId);
                 continue;

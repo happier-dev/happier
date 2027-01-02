@@ -2,6 +2,7 @@ import { waitForObservation } from '@/api/client/accountEncryptionCurrentnessObs
 import type { SessionLaunchActivity } from '../spawn/spawnRequestCoalescer';
 import type { ApiClient } from '@/api/api';
 import type { DaemonState } from '@/api/types';
+import os from 'node:os';
 import { randomUUID } from 'node:crypto';
 import { MACHINE_OWNER_SHARE_REQUIRED } from '@happier-dev/protocol/machines/machineAccessV1';
 import type { DaemonAdmissionDrain } from '../lifecycle/admissionDrain';
@@ -1161,6 +1162,7 @@ export function createDaemonMachineBootstrapRuntime(
         return worker;
       }
       const { startAutomationWorker } = await import('../automation/automationWorker');
+      const { createActiveDaemonComposerMediaStageStore } = await import('@/transfers/staging/composerMediaStageStore');
       const requesterWorkAttributionV1 = automationApiMachine && automationAccountId && automationInstallationId
         ? Object.freeze({ serverId: automationHomeId, accountId: automationAccountId,
           machineId: runtimeMachineId, installationId: automationInstallationId }) : undefined;
@@ -1305,6 +1307,18 @@ export function createDaemonMachineBootstrapRuntime(
         credentials: params.credentials,
         machineId: runtimeMachineId,
         requesterHomeServerIdentityId: homeIdentity ?? undefined,
+        scheduledAttachments: {
+          stages: createActiveDaemonComposerMediaStageStore({ machineId: runtimeMachineId }),
+          resolveHostedSessionWorkingDirectory: async (sessionId, credentials, signal) => {
+            const { readOwnSessionMachineWorkspace } = await import('@/session/machineControlLocality');
+            const workspace = await readOwnSessionMachineWorkspace({
+              credentials, sessionId, signal, machineId: runtimeMachineId, useRetainedFolder: true,
+              serverHttpBaseUrl: readMachineSkillHomeUrl(),
+              currentMachineHost: os.hostname(), currentMachineHomeDir: os.homedir(),
+            });
+            return workspace && !workspace.requiresManagedTarget && !workspace.ownSessionRunsAsMember ? workspace.rootPath : null;
+          },
+        },
         ...(requesterWorkAttributionV1 ? { requesterWorkAttributionV1 } : {}),
         ...(coordinateWorkflowRun ? { coordinateWorkflowRun } : {}),
         ...(automationApiMachine && homeIdentity ? { finishOwnCreationSetup: async (requestId, signal) =>

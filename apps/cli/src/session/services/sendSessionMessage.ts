@@ -325,6 +325,10 @@ export type WaitForSessionInputResultParams = Readonly<{
 );
 
 type SendSessionMessageParams = Readonly<{
+  /** A bound host caller supplies a full Session ID and requires its exact Pending receipt. */
+  exactSessionId?: true;
+  /** Retain the authored composer choices without adding interactive CLI defaults. */
+  preserveComposerMeta?: true;
   onUnconfirmedAdmissionError?: (error: unknown) => void;
   /** Verified host-only root proof; never read from authored message metadata. */
   callerInputAuthorization?: import('@happier-dev/protocol').ExternalActionExecutionAuthorizationV1;
@@ -1935,6 +1939,7 @@ export async function sendSessionMessage(
       reason: 'session-control',
       credentials: params.credentials,
       idOrPrefix: params.idOrPrefix,
+      ...(params.exactSessionId ? { exact: true } : {}),
       ...(params.expectedSessionAddress ? { expectedSessionAddress: params.expectedSessionAddress } : {}),
       ...(params.exactSessionMaterial ? { exactSessionMaterial: params.exactSessionMaterial } : {}),
       ...(params.resolveAuthorizationHeaders
@@ -2286,7 +2291,7 @@ export async function sendSessionMessage(
   }
   // CLI admission adds immutable authority without changing the ordinary
   // human-send contract: absent overrides still inherit the target defaults.
-  const shouldProjectTargetDefaults = !usesScopedSessionKey
+  const shouldProjectTargetDefaults = !params.preserveComposerMeta && !usesScopedSessionKey
     && (protectedAdmission === null || protectedAdmission.request.producer === 'cli')
     && executionRunRecipient === undefined;
   const hasExplicitPermissionMode = typeof params.permissionModeOverride === 'string'
@@ -2365,7 +2370,7 @@ export async function sendSessionMessage(
   } as const;
   const inputRecord = protectedAdmission
     ? buildProtectedSessionInputTextRecordV1({ text: params.message, admission: protectedAdmission, meta: baseMeta })
-    : { role: 'user', content: { type: 'text', text: params.message }, meta: { ...baseMeta, sentFrom: 'cli' } } as const;
+    : { role: 'user', content: { type: 'text', text: params.message }, meta: params.preserveComposerMeta ? baseMeta : { ...baseMeta, sentFrom: 'cli' } } as const;
   const record = {
     ...inputRecord,
     meta: withParticipantRecipientV1(modelResolution.selection
@@ -2865,6 +2870,7 @@ export async function sendSessionMessage(
       const pendingWake = resumeWhenAvailable === undefined ? {} : { resumeWhenAvailable };
       enqueueResult = await enqueuePendingQueueV2MessageViaHttp({
         executionAuthority: params.executionAuthority,
+        ...(params.exactSessionId ? { requireExactLocalId: true } : {}),
         token: params.credentials.token,
         sessionId,
         timeoutMs: params.timeoutMs,
@@ -2955,8 +2961,8 @@ export async function sendSessionMessage(
         ok: false,
         code: 'admission_rejected',
         message: `Pending enqueue was rejected before admission (HTTP ${status})`,
-        admissionResult: admissionRejectionCode === 'session_input_archived'
-          || admissionRejectionCode === 'session_input_target_unavailable' && status === 404
+        admissionResult: (admissionRejectionCode === 'session_input_archived' && !params.exactSessionId)
+          || (admissionRejectionCode === 'session_input_target_unavailable' && status === 404)
           ? rejectMissingOrArchivedSessionInputV1()
           : admissionRejectionCode === 'session_input_target_unavailable'
             ? rejectUnavailableSessionInputV1('session.message.pending_http_admission', {

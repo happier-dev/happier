@@ -130,6 +130,7 @@ function toWorkerClaimResponse(response: AutomationV3WorkerClaimResponse): Autom
           workflowResumeRequestedRevision: response.run.workflowResumeRequestedRevision,
         }),
         recipeKind: response.run.recipeKind,
+      ...(response.run.composerBirthRecoveryOnly ? { composerBirthRecoveryOnly: true } : {}),
       executionInputEnvelope: response.run.executionInputEnvelope,
       ...(response.run.workflowAdmission === undefined ? {} : { workflowAdmission: response.run.workflowAdmission }),
       ...(response.run.machineAdmission ? { machineAdmission: response.run.machineAdmission } : {}),
@@ -230,9 +231,11 @@ export function createAutomationClaimClient(params: {
     },
     async fetchAssignment(machineId: string, automationId: string, signal: AbortSignal) {
       const response = await readAssignments(readBaseUrl(), { machineId, automationId }, signal);
-      return automationV3WorkerExactAssignmentsResponseAnswer.parse(response.data).assignments.find(
-        row => row.automationId === automationId && row.machineId === machineId,
-      );
+      const parsed = automationV3WorkerExactAssignmentsResponseAnswer.parse(response.data);
+      return {
+        assignment: parsed.assignments.find(row => row.automationId === automationId && row.machineId === machineId),
+        deleted: parsed.deleted === true,
+      };
     },
     async tellSharedChartCheckRecipients(input: Readonly<{
       machineId: string; runId: string; attempt: number; kind: SharedChartCheckOccurrenceKindV1;

@@ -1,3 +1,5 @@
+import { classifyMachinePresenceAtInstant } from '@/app/presence/machinePresenceAtInstant';
+import { COMPOSER_SESSION_START_PURPOSE_V1 } from '@happier-dev/protocol/workflows/workflowDefinitionRefV1';
 import { readAutomationCalendarInputTime } from '@happier-dev/protocol/automations/automationSchedule';
 import {
     AUTOMATION_CHECK_NOW_SUBJECT_KIND,
@@ -32,7 +34,7 @@ import type { WorkflowRunSummaryV1 } from "@happier-dev/protocol/workflows/workf
 import type { WorkflowRunRecipientCensusResponseV1 } from "@happier-dev/protocol/workflows/workflowRunKeyV1";
 import { AutomationV3WorkerClaimReceiptRunSchema, AutomationV3WorkerClaimedAutomationSchema, AutomationV3WorkerClaimedRunSchema, type AutomationV3WorkerClaimResponse, type AutomationV3WorkerClaimedAutomation, type AutomationV3WorkerClaimReceiptRun, type AutomationV3WorkerClaimedRun } from '@happier-dev/protocol/automations/automationApiV3';
 import { AutomationStoredWorkflowDefinitionV2ReadSchema } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
-import { isRepositoryWorkflowBindingV1, WORKFLOW_REPOSITORY_CHECKOUT_REQUIRED_V1 } from '@happier-dev/protocol/workflows/workflowDefinitionRefV1';
+import { automationComposerPurposeForTargetV1, isRepositoryWorkflowBindingV1, WORKFLOW_REPOSITORY_CHECKOUT_REQUIRED_V1 } from '@happier-dev/protocol/workflows/workflowDefinitionRefV1';
 import { resolveScheduledRepositoryWorkflowCheckoutV1 } from '@happier-dev/protocol/workflows/triggers/triggerTargetV1';
 import { validateWorkflowStoredEnvelopeOuterForModeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 import { parseAutomationRunExecutionRecipeV1, serializeAutomationRunExecutionRecipeV1, validateAutomationRunExecutionRecipeOuterV1 } from '@happier-dev/protocol/automations/automationRunExecutionRecipeV1';
@@ -67,6 +69,7 @@ import {
 } from "./automationAccountCurrentness";
 import { isUnstartedRetainedAutomationRun, readRetainedAutomationRunHoldInTx, readRetainedAutomationRunInput } from './automationRetainedRunReadiness';
 import { prepareUnstartedPredecessorInputTx } from "./automationRunAdmissionService";
+import { scheduledComposerOccurrenceKey } from "./automationRunQueueService";
 import { allowsHostedAutomationReportPreset, allowsScheduledAutomationRunScopeMove, hasAdmittedReportOnlyPlacement, readAdmittedSelectedSessionId, readAdmittedSchedulePeriodMs, readAdmittedChartCheckArtifactId, readAdmittedTriggerDefinition, readAutomationRunPresetPlacement, replaceExplicitAutomationRunTargetWithHostedPreset,
     sameAdmittedHostedAutomationPreset } from './automationRunPresetPlacement';
 import { readSharedChartCheckRecipients } from './sharedChartCheckConsent';
@@ -146,18 +149,24 @@ type AutomationClaimResult = Readonly<{
 
 type AutomationClaimRun = Prisma.AutomationRunGetPayload<{
     select: typeof automationRunWithAutomationSelect;
-}> & Readonly<{ triggerRetired?: boolean; admittedSelectedSessionId?: string; triggerDefinitionEnvelope?: string | null; recipeKind?: "legacy" | "workflow-v2" | "action-v1"; causeWorkDepth?: number;
+}> & Readonly<{ triggerRetired?: boolean; admittedSelectedSessionId?: string; triggerDefinitionEnvelope?: string | null; recipeKind?: AutomationV3WorkerClaimedRun['recipeKind']; causeWorkDepth?: number;
     lastSucceededRun?: Readonly<{ runId: string; checkpointEnvelope: string }>;
     machineAdmission?: AutomationV3WorkerClaimedRun['machineAdmission'];
     sharedChartCheckArtifactId?: string;
     requiresSealedReportOnly?: true;
+    composerBirthRecoveryOnly?: true;
     subjectKind: string | null;
     subjectKey: string | null }>;
 
-function recipeKindForClaimRun(run: Pick<AutomationClaimRun, "workflowCustodyState" | "executionInputEnvelope">): "legacy" | "workflow-v2" | "action-v1" {
+function recipeKindForClaimRun(
+    run: Pick<AutomationClaimRun, "workflowCustodyState" | "executionInputEnvelope">,
+    parsedRecipe?: ReturnType<typeof parseAutomationRunExecutionRecipeV1>,
+): AutomationV3WorkerClaimedRun['recipeKind'] {
     if (run.workflowCustodyState !== null) return "workflow-v2";
-    const recipe = parseAutomationRunExecutionRecipeV1(run.executionInputEnvelope);
-    return recipe.kind === "available" && recipe.recipe.target.kind === "contributedAction" ? "action-v1" : "legacy";
+    const recipe = parsedRecipe ?? parseAutomationRunExecutionRecipeV1(run.executionInputEnvelope);
+    if (recipe.kind !== "available") return "legacy";
+    if (automationComposerPurposeForTargetV1(recipe.recipe.target.kind)) return "composer-v1";
+    return recipe.recipe.target.kind === "contributedAction" ? "action-v1" : "legacy";
 }
 
 function projectMetricCheckSubject(run: Pick<AutomationClaimRun, "subjectKind" | "subjectKey">): WorkflowRunMetricCheckSubjectV1 | undefined {
@@ -278,6 +287,7 @@ function projectAutomationV3ClaimReceiptResult(
             workflowResumeRequestedRevision: result.run.workflowResumeRequestedRevision,
         }),
         recipeKind: result.run.recipeKind ?? recipeKindForClaimRun(result.run),
+        ...(result.run.composerBirthRecoveryOnly ? { composerBirthRecoveryOnly: true } : {}),
         ...(result.run.machineAdmission ? { machineAdmission: result.run.machineAdmission } : {}),
         executionInputEnvelope: result.run.executionInputEnvelope,
         ...(workflowAdmission === undefined ? {} : { workflowAdmission }),
@@ -1832,16 +1842,40 @@ export async function claimAutomationRun(params: {
             // owner. Retained ciphertext is never opened here, nor is consent
             // inferred from the Automation's now-mutable definition.
             const parsedCandidateRecipe = parseAutomationRunExecutionRecipeV1(candidate.executionInputEnvelope);
-            const candidateRecipeKind: "legacy" | "workflow-v2" | "action-v1" = candidate.workflowCustodyState !== null
-                ? "workflow-v2"
-                : parsedCandidateRecipe.kind === "available" && parsedCandidateRecipe.recipe.target.kind === "contributedAction"
-                    ? "action-v1"
-                    : "legacy";
-            const actionRecipe = candidateRecipeKind === "action-v1";
-            const predecessorInput = !actionRecipe && candidate.workflowCustodyState === null
+            const candidateRecipeKind = recipeKindForClaimRun(candidate, parsedCandidateRecipe);
+            let composerBirthRecoveryOnly: true | undefined;
+            if (candidateRecipeKind === 'composer-v1' && parsedCandidateRecipe.kind === 'available'
+                && automationComposerPurposeForTargetV1(parsedCandidateRecipe.recipe.target.kind) === COMPOSER_SESSION_START_PURPOSE_V1
+                && candidate.causeScheduledFor !== null && candidate.automationId !== null
+                && candidate.triggerId !== null && candidate.causeTriggerRevision !== null) {
+                const scheduledFor = candidate.causeScheduledFor.getTime();
+                const dueAt = candidate.dueAt.getTime();
+                // Early presses have their own due instant. Retries also have a distinct occurrence key.
+                const savedOccurrence = dueAt === scheduledFor && candidate.occurrenceKey === scheduledComposerOccurrenceKey({
+                    automationId: candidate.automationId, triggerId: candidate.triggerId,
+                    triggerRevision: candidate.causeTriggerRevision, scheduledFor,
+                });
+                if (savedOccurrence && candidate.attempt > 0) {
+                    composerBirthRecoveryOnly = true;
+                } else if (savedOccurrence && candidateState === 'queued') {
+                    const presence = await tx.machine.findUnique({
+                        where: { id: params.machineId }, select: { active: true, presenceTransitions: true },
+                    });
+                    const presenceAtDue = presence && classifyMachinePresenceAtInstant(presence, dueAt);
+                    if (presenceAtDue !== 'present') {
+                        await failAutomationRunWithoutContentInTx({
+                            tx, accountId: params.accountId, runId: candidate.id, previousState: 'queued',
+                            where: { revision: candidate.revision, attempt: 0 }, now, state: 'missed', settleWorkflowCustody: false,
+                            errorCode: presenceAtDue === 'unavailable' ? 'machine_presence_at_due_unavailable' : 'machine_offline',
+                        });
+                        continue;
+                    }
+                }
+            }
+            const predecessorInput = candidateRecipeKind === "legacy"
                 && (params.scope === "workflow" || params.scope === "execution")
                 ? firstFreeze?.predecessorInput ?? readRetainedAutomationRunInput(candidate, preclaimCurrentness.mode) : null;
-            if (!actionRecipe && candidate.workflowCustodyState === null
+            if (candidateRecipeKind === "legacy"
                 && (params.scope === "workflow" || params.scope === "execution") && !predecessorInput) {
                 if (candidateState === "queued" && candidate.automationId !== null
                     && isRetainedAutomationRunInputEncryptedInPlainAccount(candidate.executionInputEnvelope, preclaimCurrentness.mode)) {
@@ -2088,7 +2122,7 @@ export async function claimAutomationRun(params: {
             // The computer compares another person's start with its owner's share record.
             const ownerShareFacts = params.claimRequest && machineCustodianAccountId !== params.accountId
                 ? await readActiveMachineAdmissionInTx(tx, { actorAccountId: params.accountId, machineId: params.machineId }) : null;
-            const machineAdmission = recipeKind !== "action-v1" && params.claimRequest
+            const machineAdmission = (recipeKind === "workflow-v2" || recipeKind === "legacy") && params.claimRequest
                 && role.success && machineInstallationId && machineCustodianAccountId && admissionMode ? {
                     actorAccountId: params.accountId, custodianAccountId: machineCustodianAccountId,
                     machineId: params.machineId, installationId: machineInstallationId,
@@ -2156,6 +2190,7 @@ export async function claimAutomationRun(params: {
             }
             const settled = await settleClaimRequest({
                 run: { ...projectedRun, recipeKind, ...(machineAdmission ? { machineAdmission } : {}),
+                    ...(composerBirthRecoveryOnly ? { composerBirthRecoveryOnly } : {}),
                     // The CAS consumed this request. Keep it only in this exact
                     // claim/receipt, never in the re-read mutable Run row.
                     workflowResumeRequestedRevision: candidate.workflowResumeRequestedRevision,

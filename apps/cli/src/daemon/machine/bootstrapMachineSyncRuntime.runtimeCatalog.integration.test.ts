@@ -1591,10 +1591,17 @@ describe('bootstrapMachineSyncRuntime', () => {
             },
         });
         await vi.waitFor(() => expect(releaseWithBroker).toHaveBeenCalledOnce());
+        const deletionUpdate = {
+            body: { t: 'automation-delete', automationId: 'automation-1', deletedAt: 3 },
+        } as const;
+        receiveUpdate(deletionUpdate);
+        expect(automationWorker.handleServerUpdate).toHaveBeenLastCalledWith(deletionUpdate);
+
         isShuttingDown = true;
         receiveUpdate(lifecycleUpdate);
+        receiveUpdate(deletionUpdate);
         expect(runtimeLeaseMocks.tryAcquireAuthoritativePluginRuntimeRegistryLease).toHaveBeenCalledTimes(2);
-        expect(automationWorker.handleServerUpdate).toHaveBeenCalledTimes(2);
+        expect(automationWorker.handleServerUpdate).toHaveBeenCalledTimes(3);
     });
 
     it('does not start machine-bound workers without a machine client', async () => {

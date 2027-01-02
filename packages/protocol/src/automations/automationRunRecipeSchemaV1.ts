@@ -1,6 +1,8 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
+import { ComposerStagedAttachmentsV1Schema } from '../runtime/input/composerContentV1.js';
 import { AutomationSubjectContextV1Schema } from './automationSubjectV1.js';
 import { z } from '../zodRuntimePolicy.js';
+import { ScheduledComposerSendMetaV1Schema } from '../sessions/messages/sessionMessageMeta.js';
 import { createStoredReadSchema, defineStoredReadProjection } from '../json/storedReadSchema.js';
 import { asProtocolZod } from "../plugins/actions/internalProtocolZodAdapter.js";
 import { PluginContributionIdentityV1Schema, type PluginContributionIdentityV1 } from '../plugins/contributionIdentity.js';
@@ -47,6 +49,7 @@ import {
   type MentionRefV1,
 } from '../runtime/input/mentionRefV1.js';
 import { SessionIdSchema } from '../sessions/idsV1.js';
+import { SessionUserMessageSendMetaSchema } from '../sessions/userMessageRpc.js';
 import { PluginMachineMaterializationMachineIdV1Schema } from '../plugins/availability/materializationRefV1.js';
 // Imported from the draft owner rather than the session-start module: the
 // latter reaches Account-scoped crypto, which the browser-realm Action catalog
@@ -56,6 +59,7 @@ import {
   type SessionServerStartSpawnDraftV1,
 } from '../sessions/creation/sessionSpawnNewInputV2.js';
 import {
+  SessionSpawnNewMachineActionInputV2Schema,
   SessionSpawnNewInputV2Schema,
   type SessionSpawnNewInputV2,
 } from '../sessions/creation/sessionSpawnNewInputV2.js';
@@ -74,6 +78,31 @@ function addUtf8LimitIssue(params: Readonly<{
     params.context.addIssue({ code: "custom", message: params.message });
   }
 }
+
+const AutomationComposerMessageMetaV1Schema = lazyZodSchema(() => z.pipe(
+  SessionUserMessageSendMetaSchema,
+  z.looseObject({ scheduledSend: z.optional(ScheduledComposerSendMetaV1Schema) }),
+));
+// This is the ordinary Send metadata bag. Its unlisted fields are Message data.
+defineStoredReadProjection(AutomationComposerMessageMetaV1Schema, () => AutomationComposerMessageMetaV1Schema);
+
+export const AutomationComposerPayloadV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
+  z.strictObject({
+    kind: z.literal('message'),
+    sessionId: asProtocolZod(SessionIdSchema),
+    text: z.string(),
+    meta: AutomationComposerMessageMetaV1Schema,
+    stagedAttachments: z.optional(ComposerStagedAttachmentsV1Schema),
+  }),
+  z.strictObject({
+    kind: z.literal('sessionStart'),
+    destination: z.literal('newSession'),
+    input: SessionSpawnNewMachineActionInputV2Schema,
+    scheduledSend: z.optional(ScheduledComposerSendMetaV1Schema),
+    stagedAttachments: z.optional(ComposerStagedAttachmentsV1Schema),
+  }),
+]));
+export type AutomationComposerPayloadV1 = z.infer<typeof AutomationComposerPayloadV1Schema>;
 
 /**
  * The private, separately rendered prompt program retained by an Automation
@@ -100,6 +129,7 @@ export const AutomationRunTemplateV1Schema = lazyZodSchema(() => z.strictObject(
    * provider context — that is still reconstructed at dispatch (D-3/INV-9).
    */
   mentions: z.optional(z.array(MentionRefV1Schema).check(z.maxLength(MENTION_BOUNDS.maxPerMessage))),
+  composer: z.optional(AutomationComposerPayloadV1Schema),
   /** Private Action operands; Event payloads come from the frozen occurrence. */
   actionInput: z.optional(z.discriminatedUnion('kind', [
     z.strictObject({ kind: z.literal('literal'), value: PluginJsonValueV2Schema }),
@@ -350,6 +380,8 @@ export const AutomationContributedActionTargetV1Schema = lazyZodSchema(() => z.s
 
 export const AutomationRunExecutionTargetV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
   AutomationContributedActionTargetV1Schema,
+  z.strictObject({ kind: z.literal('composerMessage') }),
+  z.strictObject({ kind: z.literal('composerSessionStart') }),
   z.strictObject({
     kind: z.literal('existingSession'),
     sessionId: asProtocolZod(SessionIdSchema),
@@ -385,6 +417,8 @@ export function automationRunExecutionTargetTypeV1(
   target: AutomationRunExecutionTargetV1,
 ): 'new_session' | 'existing_session' | null {
   switch (target.kind) {
+    case 'composerMessage':
+    case 'composerSessionStart':
     case 'contributedAction': return null;
     case 'newSession': return 'new_session';
     case 'existingSession': return 'existing_session';
@@ -414,6 +448,15 @@ export function validateAutomationRunTemplateForExecutionTargetV1(params: Readon
   const template = AutomationRunTemplateV1Schema.safeParse(params.template);
   const target = AutomationRunExecutionTargetV1Schema.safeParse(params.target);
   if (!template.success || !target.success) return { kind: 'contentInvalid' };
+  const composer = template.data.composer;
+  if (target.data.kind === 'composerMessage' || target.data.kind === 'composerSessionStart') {
+    const expectedKind = target.data.kind === 'composerMessage' ? 'message' : 'sessionStart';
+    return composer?.kind === expectedKind && template.data.prompt === ''
+      && template.data.actionInput === undefined && !template.data.mentions?.length
+      ? { kind: 'available', template: template.data, target: target.data }
+      : { kind: 'contentInvalid' };
+  }
+  if (composer !== undefined) return { kind: 'contentInvalid' };
   if (target.data.kind === 'contributedAction'
     ? template.data.actionInput === undefined || template.data.prompt !== ''
     : template.data.actionInput !== undefined) return { kind: 'contentInvalid' };
@@ -993,6 +1036,11 @@ export function materializeAutomationRunExecutionRecipeV1(params: Readonly<{
   }
   const parsedEvidence = triggerEvidence?.data ?? null;
   if (!matchesCauseEvidence(cause.data, parsedEvidence)) return { kind: 'contentInvalid' };
+
+  if (outer.recipe.target.kind === 'composerMessage' || outer.recipe.target.kind === 'composerSessionStart') {
+    // Composer materialization also requires the bound Automation scope.
+    return { kind: 'contentInvalid' };
+  }
 
   if (outer.recipe.target.kind === 'contributedAction') {
     const program = admittedTemplate.template.actionInput;

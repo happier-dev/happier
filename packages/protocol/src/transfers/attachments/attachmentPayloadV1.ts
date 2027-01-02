@@ -19,6 +19,29 @@ export type AttachmentFolderV1<TFile> = Readonly<{
 }>;
 export type AttachmentPayloadV1<TFile> = AttachmentFileV1<TFile> | AttachmentFolderV1<TFile>;
 
+export function checkAttachmentFolderPathsV1(
+  folder: Readonly<{ entries: readonly Readonly<{ relativePath: string }>[]; directories: readonly string[] }>,
+  report: (message: string) => void,
+): void {
+  const files = new Set<string>(), directories = new Set<string>();
+  for (const entry of folder.entries) {
+    if (files.has(entry.relativePath)) report('Attachment file paths must be unique');
+    files.add(entry.relativePath);
+  }
+  for (const path of folder.directories) {
+    if (directories.has(path) || files.has(path)) report('Attachment directory paths must be unique and distinct from files');
+    directories.add(path);
+  }
+  for (const path of [...files, ...directories]) {
+    const segments = path.split('/');
+    segments.pop();
+    while (segments.length > 0) {
+      if (files.has(segments.join('/'))) report('An attachment file cannot contain another entry');
+      segments.pop();
+    }
+  }
+}
+
 export const StoredAttachmentPayloadV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('file'), id: z.string().check(z.uuid()), name: AttachmentNameV1Schema, file: BinaryBlobReferenceV1Schema })
     .check(z.refine(attachment => attachment.id === attachment.file.blobId, 'File attachments retain the selected draft identity')),
@@ -26,23 +49,7 @@ export const StoredAttachmentPayloadV1Schema = lazyZodSchema(() => z.discriminat
     entries: z.array(z.strictObject({ relativePath: AttachmentRelativePathV1Schema, file: BinaryBlobReferenceV1Schema })),
     directories: z.array(AttachmentRelativePathV1Schema),
   }).check(z.superRefine((folder, context) => {
-    const files = new Set<string>(), directories = new Set<string>();
-    for (const entry of folder.entries) {
-      if (files.has(entry.relativePath)) context.addIssue({ code: 'custom', message: 'Attachment file paths must be unique' });
-      files.add(entry.relativePath);
-    }
-    for (const path of folder.directories) {
-      if (directories.has(path) || files.has(path)) context.addIssue({ code: 'custom', message: 'Attachment directory paths must be unique and distinct from files' });
-      directories.add(path);
-    }
-    for (const path of [...files, ...directories]) {
-      const segments = path.split('/');
-      segments.pop();
-      while (segments.length > 0) {
-        if (files.has(segments.join('/'))) context.addIssue({ code: 'custom', message: 'An attachment file cannot contain another entry' });
-        segments.pop();
-      }
-    }
+    checkAttachmentFolderPathsV1(folder, message => context.addIssue({ code: 'custom', message }));
   })),
 ]));
 export type StoredAttachmentPayloadV1 = z.infer<typeof StoredAttachmentPayloadV1Schema>;

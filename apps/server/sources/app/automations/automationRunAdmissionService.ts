@@ -8,6 +8,7 @@ import { prismaRuntime } from "@/storage/prisma";
 import type { WorkflowRunCustodyState } from "@/storage/enums.generated";
 import { isDeepStrictEqual } from 'node:util';
 import { randomUUID } from "node:crypto";
+import { performance } from "node:perf_hooks";
 import { projectMachineDriveReachDenial, readEffectiveMachineDriveReachInTx, readRestrictedDriveTargetsInTx, type MachineDriveCaller } from '../machines/machineDriveReach';
 import { AutomationRunAdmissionCauseSchema, type AutomationRunAdmissionCause, type AutomationRunCause } from '@happier-dev/protocol/automations/run-cause';
 import { AccountArmedWorkflowGrantV1Schema, AutomationCloudDeploymentVersionEffectTargetSchema, AutomationCloudGscTargetSchema, DEPLOYMENT_VERSION_EFFECT_CLOUD_JOB_KIND, AutomationRunExecutionInputV1Schema, toAutomationRunExecutionInputV1Origin, type AutomationRunNowBodyV1 } from '@happier-dev/protocol/automations/automationApiV3';
@@ -24,7 +25,7 @@ import { AutomationStoredWorkflowDefinitionV2ReadSchema, parseAutomationObservat
 import { automationReplyHandoffIdForRunV1 } from '@happier-dev/protocol/automations/automationReplyHandoffIdentityV1';
 import { type AutomationConversationScopedTriggerRefV1 } from '@happier-dev/protocol/automations/result-delivery';
 import type { MachineAccessRoleV1 } from '@happier-dev/protocol/machines/machineAccessV1';
-import { parseWorkflowDefinitionRefV1 } from '@happier-dev/protocol/workflows/workflowDefinitionRefV1';
+import { COMPOSER_MESSAGE_PURPOSE_V1, COMPOSER_SESSION_START_PURPOSE_V1, isAutomationComposerPurposeV1, parseWorkflowDefinitionRefV1 } from '@happier-dev/protocol/workflows/workflowDefinitionRefV1';
 
 import { afterTx, type Tx } from "@/storage/inTx";
 import { getDbProviderFromEnv } from "@/storage/prisma";
@@ -142,6 +143,7 @@ export type AutomationRunAdmissionIneligibleReason =
     | "machine_offline"
     | "account_scoped_write_policy_changed"
     | "observationOnly"
+    | "scheduled_occurrence_required"
     | "seo_crawl_definition_changed"
     | "currentness_conflict"
     | "concurrentRunLimitReached"
@@ -199,6 +201,7 @@ type RunOccurrenceEvidenceInput = string | Readonly<{
 }>;
 
 export type AutomationRunAdmissionRequest = Readonly<{
+    earlySchedulePress?: true;
     automationId: string;
     /** Invocation placement, frozen on this Run rather than the consent definition. */
     runTargetMachineId?: string;
@@ -768,6 +771,10 @@ function prepareAutomationRunAdmission(params: Readonly<{
     const automation = params.automationsById.get(params.request.automationId);
     if (!automation) return { kind: "ineligible", reason: "automationNotFound" };
     if (!automation.enabled) return { kind: "ineligible", reason: "automationDisabled" };
+    if (isAutomationComposerPurposeV1(automation.workflowDefinitionId)
+        && (cause.kind !== "trigger" || cause.triggerKind !== "schedule")) {
+        return { kind: "ineligible", reason: "scheduled_occurrence_required" };
+    }
     const checkTriggerId = params.request.checkTriggerId;
     const checkNow = checkTriggerId !== undefined;
     if (checkNow) {
@@ -886,7 +893,8 @@ function prepareAutomationRunAdmission(params: Readonly<{
     } else if (!cloud && parseAutomationObservationOnlyDefinitionV1(automation.templateCiphertext) !== null) {
         return { kind: "ineligible", reason: "observationOnly" };
     }
-    const botPaused = cause.kind !== "manual" && automation.scopeSessionId !== null
+    const botPaused = automation.workflowDefinitionId !== COMPOSER_MESSAGE_PURPOSE_V1
+        && cause.kind !== "manual" && automation.scopeSessionId !== null
         && params.pausedBotSessionIds.has(automation.scopeSessionId);
     const keptConversationRecipient = cause.kind === 'conversation' && cause.triggerId === undefined
         ? readAutomationKeptConversationRecipient(automation.armedWorkflowGrant) : null;
@@ -926,9 +934,12 @@ function prepareAutomationRunAdmission(params: Readonly<{
     if (checkNow && checkNowAssignments.length === 0) {
         return { kind: "ineligible", reason: "machine_offline" };
     }
-    const once = cause.kind === "trigger" && cause.triggerKind === "schedule"
+    const waitsForComputer = automation.workflowDefinitionId === COMPOSER_MESSAGE_PURPOSE_V1;
+    const once = !waitsForComputer && !params.request.earlySchedulePress && cause.kind === "trigger" && cause.triggerKind === "schedule"
         && params.triggersById.get(cause.triggerId)?.scheduleKind === "once";
-    const presenceAtDue = once && cause.kind === "trigger" && cause.triggerKind === "schedule"
+    const dueBeforeHomeStart = once && automation.workflowDefinitionId === COMPOSER_SESSION_START_PURPOSE_V1
+        && cause.kind === "trigger" && cause.triggerKind === "schedule" && cause.evidence.scheduledFor < performance.timeOrigin;
+    const presenceAtDue = !dueBeforeHomeStart && once && cause.kind === "trigger" && cause.triggerKind === "schedule"
         ? checkNowAssignments.map(assignment => ({
             assignment,
             presence: params.oneTimeWakeBindings.get(assignment.machineId)?.wakeOnAcceptedMessage
@@ -942,10 +953,12 @@ function prepareAutomationRunAdmission(params: Readonly<{
     const scheduledPreset = placement?.kind === 'admitted' ? placement.scheduledPreset : undefined;
     const refusesScheduledPreset = scheduledPreset !== undefined && (cause.kind === 'manual' || !cause.triggerId);
     const admittedPreset = placement?.kind === 'admitted' && !refusesScheduledPreset ? placement.target : undefined;
-    const missedReason = !cloud && once && onTimeAssignments.length === 0 && admittedPreset === undefined
-        ? presenceAtDue?.some(item => item.presence === "unavailable")
-            ? "machine_presence_at_due_unavailable" : "machine_offline"
-        : null;
+    const missedReason = dueBeforeHomeStart
+        ? "machine_presence_at_due_unavailable"
+        : !cloud && once && onTimeAssignments.length === 0 && admittedPreset === undefined
+            ? presenceAtDue?.some(item => item.presence === "unavailable")
+                ? "machine_presence_at_due_unavailable" : "machine_offline"
+            : null;
     const target = params.runTargetAdmissions?.[0];
     if (params.placement === 'source_session'
         && (target?.kind !== 'admitted' || target.custodianAccountId !== automation.accountId)) {
@@ -1148,7 +1161,7 @@ async function insertPreparedAutomationRunTx(params: Readonly<{
             return { kind: 'rejoined', run };
         }
     }
-    const dueAt = scheduledFor === undefined ? request.now : new Date(scheduledFor);
+    const dueAt = scheduledFor === undefined || request.earlySchedulePress ? request.now : new Date(scheduledFor);
     const causeFields = encodeAutomationRunCause(cause, request.scheduleTimezone);
     const cloudLearning = !terminal ? params.admission.cloudLearning : undefined;
     const scheduledRunId = !terminal && scheduledPreset ? pinnedRunId ?? randomUUID() : null;

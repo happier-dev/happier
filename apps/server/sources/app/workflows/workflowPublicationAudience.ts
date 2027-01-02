@@ -1,3 +1,4 @@
+import { isAutomationComposerPurposeV1 } from '@happier-dev/protocol/workflows/workflowDefinitionRefV1';
 import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
 import { selectsLifecycleEvent, readAutomationSessionLifecycleCandidatesInTx, readNewbornAutomationSessionLifecycleCandidatesInTx, type SessionLifecycleCandidateRow } from '@/app/automations/automationSessionLifecycleSubjects';
 import { AUTOMATION_RUN_TERMINAL_STATES } from "@/app/automations/automationTypes";
@@ -67,6 +68,8 @@ export interface WorkflowPublicationScope {
     watcherMachineIds?: readonly string[];
     /** Include computers that watch a source of these Automations now (default: definition writers). */
     includeSourceWatchers?: boolean;
+    /** Succeeding a scheduled composer Run also deletes its saved item. */
+    includeScheduledComposerCompletion?: true;
     /** This write can admit Runs, which wakes the owner of the computer that takes or starts them. */
     admitsRuns?: boolean;
     machineTargets?: readonly Readonly<{ accountId: string; machineId: string }>[];
@@ -108,8 +111,11 @@ async function readAutomationPublicationAudienceInTx(tx: Tx, automationIds: read
     definitionWrites: readonly Pick<AutomationDefinitionCreateRequest, 'workflowDefinitionId'>[] = [],
     options?: Readonly<{ includeMachineTargets?: boolean }>): Promise<WorkflowPublicationAudience & {
         machineTargets: { accountId: string; machineId: string }[];
+        composerAutomationIds: string[];
     }> {
-    if (automationIds.length === 0 && definitionWrites.length === 0) return { accountIds: [], sessionIds: [], machineTargets: [] };
+    if (automationIds.length === 0 && definitionWrites.length === 0) {
+        return { accountIds: [], sessionIds: [], machineTargets: [], composerAutomationIds: [] };
+    }
     const includeMachineTargets = options?.includeMachineTargets ?? true;
     const automations: { id: string; accountId: string; workflowDefinitionId: string | null;
         scopeSessionId: string | null; assignments?: { machineId: string;
@@ -144,13 +150,15 @@ async function readAutomationPublicationAudienceInTx(tx: Tx, automationIds: read
     }
     // Use the Action-index publisher's Artifact audience owner, not the narrower
     // selected-Team schedule audience. Replacements clear the old readers too.
-    const workflowIds = [...new Set([...automations.flatMap(row => row.workflowDefinitionId ? [row.workflowDefinitionId] : []),
-        ...definitionWrites.flatMap(row => row.workflowDefinitionId ? [row.workflowDefinitionId] : [])])];
+    const workflowIds = [...new Set([...automations, ...definitionWrites].flatMap(({ workflowDefinitionId }) =>
+        workflowDefinitionId && !isAutomationComposerPurposeV1(workflowDefinitionId) ? [workflowDefinitionId] : []))];
     const artifactAccounts = workflowIds.length === 0
         ? []
         : [...(await resolveArtifactAudiencesInTx(tx, workflowIds)).values()].flat();
     return { accountIds: [...new Set([...automations.map(automation => automation.accountId), ...machineAccountIds, ...artifactAccounts])].sort(),
-        sessionIds, machineTargets };
+        sessionIds, machineTargets,
+        composerAutomationIds: automations.filter(automation => isAutomationComposerPurposeV1(automation.workflowDefinitionId))
+            .map(automation => automation.id) };
 }
 
 /** Session fact writers collect lifecycle admission's review/wake audience before locking their source. */
@@ -339,6 +347,22 @@ export async function getWorkflowPublicationAudienceInTx(tx: Tx, scope: Workflow
     const automationAudience = await readAutomationPublicationAudienceInTx(tx, [...automationIds], definitionWrites, {
         includeMachineTargets: shouldIncludeManagedWakes,
     });
+    if (scope.includeScheduledComposerCompletion && automationAudience.composerAutomationIds.length > 0) {
+        const composerIds = automationAudience.composerAutomationIds;
+        // Discover the deletion audience before taking any Account, Session, or Run locks.
+        return await getWorkflowPublicationAudienceInTx(tx, {
+            ...scope,
+            includeScheduledComposerCompletion: undefined,
+            automationIds: [...automationIds],
+            includeSourceWatchers: true,
+            includeWatchers: true,
+            includeFollowDestinations: true,
+            includeManagedWakes: true,
+            includeLegacyPendingInputSessions: true,
+            includeWorkflowRunRecipients: true,
+            runWhere: composerIds.map(automationId => ({ accountId: scope.accountId, automationId })),
+        }, initialSessionDefinitions);
+    }
     const computerAccounts = scope.admitsRuns || hasLifecycleAdmissionCandidates
         ? await readAutomationComputerChoiceAccountIdsInTx(tx, { automationIds: [...automationIds],
             recipes: definitionWrites.flatMap(({ executionRecipe }) => executionRecipe ? [executionRecipe] : []) })

@@ -1,3 +1,4 @@
+import type { ComposerAttachmentStageUploadRequestV1 } from '@happier-dev/protocol/runtime/input/composerContentV1';
 import type { TransferPathAllowanceRegistry } from './createTransferPathAllowanceRegistry';
 import { ensureAttachmentIgnoreRule } from './ensureAttachmentIgnoreRule';
 import {
@@ -14,6 +15,7 @@ import {
 } from './resolveWorkspaceFileUploadTarget';
 import {
   resolveComposerMediaStageUploadTarget,
+  resolveComposerAttachmentStageUploadTarget,
   type ComposerMediaStageUploadInitRequest,
   type ComposerMediaStageUploadTarget,
   type ComposerMediaStageUploadTargetDeps,
@@ -35,7 +37,8 @@ type WorkspaceLikeTransferUploadTarget = Extract<
 >['target'];
 
 type ResolvedTransferUploadTarget = WorkspaceLikeTransferUploadTarget
-  | ComposerMediaStageUploadTarget;
+  | ComposerMediaStageUploadTarget
+  | Extract<ReturnType<typeof resolveComposerAttachmentStageUploadTarget>, { success: true }>['target'];
 
 export type SessionFileUploadInitRequest = Readonly<{
   t?: 'session_file_upload_v1';
@@ -53,7 +56,8 @@ export type { ComposerMediaStageUploadInitRequest } from './resolveComposerMedia
 export type TransferUploadInitRequest =
   | SessionFileUploadInitRequest
   | SessionAttachmentUploadInitRequest
-  | ComposerMediaStageUploadInitRequest;
+  | ComposerMediaStageUploadInitRequest
+  | ComposerAttachmentStageUploadRequestV1;
 
 export type TransferUploadInitAttachmentDeps = Readonly<{
   pathAllowanceRegistry?: TransferPathAllowanceRegistry;
@@ -84,9 +88,21 @@ async function resolveTransferUploadInitTarget(
     sessionRpcTransferMaxBytes?: number | null;
     attachmentUpload?: TransferUploadInitAttachmentDeps;
     composerMediaStage?: ComposerMediaStageUploadTargetDeps;
+    requesterAccountId?: string;
+    createAttachmentFileOnly?: true;
     finalizeFileOperations?: WorkspaceFinalizeFileOperationsFactory;
   }>,
 ): Promise<ResolveTransferUploadInitTargetResult> {
+  if (params.request.t === 'composer_attachment_stage_upload_v1') {
+    if (!params.composerMediaStage) return { success: false, error: 'Composer attachment staging is unavailable' };
+    const resolved = resolveComposerAttachmentStageUploadTarget({
+      request: params.request, deps: params.composerMediaStage, accountId: params.requesterAccountId,
+      sessionRpcTransferMaxBytes: params.sessionRpcTransferMaxBytes,
+    });
+    if (!resolved.success) return resolved;
+    return { ...resolved, diagnosticContext: { transferKind: 'composer_attachment_stage' } };
+  }
+
   if (params.request.t === 'composer_media_stage_upload_v1') {
     if (!params.composerMediaStage) {
       return { success: false, error: 'Composer media staging is unavailable' };
@@ -137,11 +153,14 @@ async function resolveTransferUploadInitTarget(
       return { success: false, error: 'Missing fileName' };
     }
 
+    const workspacePolicy = { kind: 'restrictedRoots' as const, roots: [attachmentWorkingDirectory] };
+    const attachmentAccessPolicy = params.createAttachmentFileOnly && params.accessPolicy?.kind !== 'restrictedRoots'
+      ? workspacePolicy : params.accessPolicy;
     const resolvedTarget = resolveSessionMediaTarget({
       config,
       workingDirectory: attachmentWorkingDirectory,
       category: 'messages',
-      accessPolicy: params.accessPolicy ?? { kind: 'restrictedRoots', roots: [attachmentWorkingDirectory] },
+      accessPolicy: attachmentAccessPolicy ?? workspacePolicy,
     });
     if (!resolvedTarget.success) {
       return resolvedTarget;
@@ -162,10 +181,11 @@ async function resolveTransferUploadInitTarget(
 
     const target = resolveWorkspaceFileUploadTarget({
       workingDirectory: attachmentWorkingDirectory,
-      accessPolicy: params.accessPolicy,
+      accessPolicy: attachmentAccessPolicy,
       path,
       sizeBytes: request.sizeBytes,
       overwrite: false,
+      ...(params.createAttachmentFileOnly ? { expectedHash: null } : {}),
       additionalAllowedWriteDirs: resolvedTarget.target.additionalAllowedWriteDirs,
       sessionRpcTransferMaxBytes: params.sessionRpcTransferMaxBytes ?? null,
       finalizeFileOperations: params.finalizeFileOperations,
@@ -184,7 +204,7 @@ async function resolveTransferUploadInitTarget(
           return { success: false, error: 'Invalid attachment directory path' };
         }
         const child = resolveWorkspaceFileUploadTarget({ workingDirectory: attachmentWorkingDirectory,
-          accessPolicy: params.accessPolicy, path: join(path, normalized), sizeBytes: 0, overwrite: false,
+          accessPolicy: attachmentAccessPolicy, path: join(path, normalized), sizeBytes: 0, overwrite: false,
           additionalAllowedWriteDirs: resolvedTarget.target.additionalAllowedWriteDirs });
         if (!child.success) return child;
         directoryPaths.push(child.target.destPath);

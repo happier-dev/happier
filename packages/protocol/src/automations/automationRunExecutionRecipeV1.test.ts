@@ -1,3 +1,6 @@
+import { SessionMessageMetaSchema } from '../sessions/messages/sessionMessageMeta.js';
+import { createStoredReadSchema } from '../json/storedReadSchema.js';
+import { admitAccountWritePolicy, createAccountScopedCryptoMaterialSnapshotV1, type ReadAccountScopedPredecessorHistory } from '../crypto/accountScopedCipher.js';
 import { describe, expect, it } from 'vitest';
 
 import { deriveAutomationOccurrenceKeyV1 } from './automationOccurrenceV1.js';
@@ -21,6 +24,9 @@ import {
   parseAutomationStoredDefinitionExecutionRecipeV1,
   serializeAutomationRunExecutionRecipeV1,
   serializeAutomationStoredDefinitionExecutionRecipeV1,
+  AutomationComposerPayloadV1Schema,
+  openAutomationComposerTemplateV1,
+  sealAutomationComposerTemplateV1,
   validateAutomationRunExecutionRecipeOuterV1,
   validateAutomationStoredDefinitionExecutionRecipeOuterV1,
 } from './automationRunExecutionRecipeV1.js';
@@ -690,5 +696,120 @@ describe('Automation Run template composer references', () => {
       },
       runId: 'run-1',
     })).toEqual({ kind: 'contentInvalid' });
+  });
+});
+
+describe('scheduled composer templates', () => {
+  const message = {
+    kind: 'message', sessionId: 'session-a', text: 'Keep {{these words}} verbatim',
+    meta: { sentFrom: 'web', source: 'ui', displayText: 'Keep these words' },
+  } as const;
+  const start = {
+    kind: 'sessionStart', destination: 'newSession',
+    input: { directory: { kind: 'path', path: '/workspace' }, initialInput: { text: 'Start here' } },
+  } as const;
+  const plain = { kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } } as const;
+  const encrypted = {
+    kind: 'available',
+    witness: { mode: 'e2ee', version: 1, contentKeyFingerprint: 'current' },
+    writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+    material: createAccountScopedCryptoMaterialSnapshotV1({
+      accountEncryptionMode: 'e2ee', material: { type: 'legacy', secret: new Uint8Array(32).fill(7) },
+    }),
+  } as const;
+  const randomBytes = (length: number) => new Uint8Array(length).fill(5);
+  const messageTarget = { kind: 'composerMessage' } as const;
+  const startTarget = { kind: 'composerSessionStart' } as const;
+
+  it('accepts a content-free outer target and keeps the ordinary message data inside the template', () => {
+    const template = { t: 'plain', v: { v: 1, prompt: '', composer: message } };
+    const recipe = { v: 1, templateVersion: 1, template, triggerEvidence: null, target: messageTarget, assignmentMachineIds: [] };
+    expect(serializeAutomationRunExecutionRecipeV1(recipe).kind).toBe('available');
+    expect(serializeAutomationRunExecutionRecipeV1({ ...recipe, target: { ...messageTarget, text: message.text } }).kind).toBe('contentInvalid');
+    expect(serializeAutomationRunExecutionRecipeV1({ ...recipe, target: startTarget }).kind).toBe('contentInvalid');
+  });
+
+  it('opens the chosen New Session timezone from its sealed content', async () => {
+    const scheduledSend = { scheduledAt: Date.UTC(2027, 0, 5, 8), timezone: 'Asia/Tokyo' };
+    const composer = AutomationComposerPayloadV1Schema.parse({ ...start, scheduledSend });
+    const template = sealAutomationComposerTemplateV1({ composer, encryption: encrypted, randomBytes });
+    expect(template.t).toBe('encrypted');
+    expect(JSON.stringify(template)).not.toContain(scheduledSend.timezone);
+    expect(await openAutomationComposerTemplateV1({ template, target: startTarget, scopeSessionId: null, encryption: encrypted }))
+      .toEqual({ kind: 'available', composer: { ...start, scheduledSend } });
+    expect(AutomationComposerPayloadV1Schema.safeParse({ ...start, scheduledSend: { ...scheduledSend, timezone: 'invalid' } }).success)
+      .toBe(false);
+  });
+
+  it('distinguishes an unavailable earlier-key read from content that no available key can open', async () => {
+    const writePolicy = admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 });
+    const withRoot = (byte: number) => ({
+      ...encrypted, writePolicy,
+      material: createAccountScopedCryptoMaterialSnapshotV1({
+        accountEncryptionMode: 'e2ee', material: { type: 'contentRoot', contentRoot: new Uint8Array(32).fill(byte) },
+      }),
+    });
+    const template = sealAutomationComposerTemplateV1({ composer: start, encryption: withRoot(6), randomBytes });
+    const current = withRoot(8);
+    const open = (readPredecessorHistory: ReadAccountScopedPredecessorHistory) =>
+      openAutomationComposerTemplateV1({
+        template, target: startTarget, scopeSessionId: null, encryption: { ...current, readPredecessorHistory },
+      });
+    const outage = new Error('Home unavailable');
+    await expect(open(async () => { throw outage; })).rejects.toBe(outage);
+    await expect(open(async () => ({
+      legacyContentKey: new Uint8Array(32), predecessorContentRoots: [new Uint8Array(32).fill(9)],
+    }))).resolves.toEqual({ kind: 'contentInvalid' });
+  });
+
+  it.each([plain, encrypted])('opens only the sealed destination and target', async (encryption) => {
+    const template = sealAutomationComposerTemplateV1({ composer: message, encryption, randomBytes });
+    expect(template.t).toBe(encryption.witness.mode === 'e2ee' ? 'encrypted' : 'plain');
+    if (template.t === 'encrypted') expect(JSON.stringify(template)).not.toContain(message.text);
+    const open = (scopeSessionId: string | null, target: unknown) =>
+      openAutomationComposerTemplateV1({ template, target, scopeSessionId, encryption });
+    expect(await open('session-a', messageTarget)).toEqual({ kind: 'available', composer: message });
+    expect(await open('session-b', messageTarget)).toEqual({ kind: 'contentInvalid' });
+    expect(await open(null, startTarget)).toEqual({ kind: 'contentInvalid' });
+
+    const newSession = sealAutomationComposerTemplateV1({ composer: start, encryption, randomBytes });
+    expect(await openAutomationComposerTemplateV1({ template: newSession, target: startTarget, scopeSessionId: null, encryption }))
+      .toEqual({ kind: 'available', composer: start });
+    expect(await openAutomationComposerTemplateV1({ template: newSession, target: startTarget, scopeSessionId: 'session-b', encryption }))
+      .toEqual({ kind: 'contentInvalid' });
+    expect(await openAutomationComposerTemplateV1({ template: newSession, target: messageTarget, scopeSessionId: 'session-b', encryption }))
+      .toEqual({ kind: 'contentInvalid' });
+  });
+});
+
+describe('scheduled composer send metadata', () => {
+  it('retains the scheduled time when projecting stored metadata for the App', () => {
+    const scheduledSend = { scheduledAt: Date.UTC(2027, 0, 5, 8), timezone: 'Europe/Amsterdam' };
+    const read = createStoredReadSchema(SessionMessageMetaSchema);
+    expect(read.parse({ displayText: 'Scheduled message', scheduledSend }).scheduledSend).toEqual(scheduledSend);
+    const invalid = read.parse({ displayText: 'Scheduled message', scheduledSend: { ...scheduledSend, timezone: 'invalid' } });
+    expect(invalid.displayText).toBe('Scheduled message');
+    expect(invalid.scheduledSend).toBeUndefined();
+  });
+
+  it('keeps the original send metadata and accepts one strict scheduled time', () => {
+    const make = (scheduledSend: unknown) => ({
+      kind: 'message', sessionId: 'session-a', text: 'Send later',
+      meta: { sentFrom: 'web', displayText: 'Send later', scheduledSend },
+    });
+    const parsed = AutomationComposerPayloadV1Schema.safeParse(make({
+      scheduledAt: Date.UTC(2027, 0, 5, 8), timezone: 'Europe/Amsterdam',
+    }));
+    expect(parsed.success && parsed.data).toEqual(make({
+      scheduledAt: Date.UTC(2027, 0, 5, 8), timezone: 'Europe/Amsterdam',
+    }));
+    expect(AutomationComposerPayloadV1Schema.safeParse(make(undefined)).success).toBe(true);
+    for (const invalid of [
+      { scheduledAt: -1, timezone: 'Europe/Amsterdam' },
+      { scheduledAt: 1, timezone: 'Unknown/Zone' },
+      { scheduledAt: 1, timezone: 'Europe/Amsterdam', sentAt: 2 },
+    ]) {
+      expect(AutomationComposerPayloadV1Schema.safeParse(make(invalid)).success).toBe(false);
+    }
   });
 });

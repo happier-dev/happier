@@ -461,7 +461,11 @@ export const SessionSpawnNewActionVoiceInputV2Schema: typeof SessionSpawnNewMach
 
 type FirstMessageTitleInput = Pick<SessionSpawnNewActionAuthoringInputV2, 'title' | 'initialInput'>;
 
-function applyFirstMessageTitle<T extends FirstMessageTitleInput>(input: T): Omit<T, keyof FirstMessageTitleInput> & FirstMessageTitleInput {
+/** Apply the author's title and opening message without resolving omitted Start choices. */
+export function applyFirstMessageTitle<T extends FirstMessageTitleInput>(
+  input: T,
+  stagedAttachmentCount = 0,
+): Omit<T, keyof FirstMessageTitleInput> & FirstMessageTitleInput {
   const initialInput = input.initialInput;
   if (!initialInput?.text) return input;
   const directive = readFirstMessageTitle(initialInput.text);
@@ -470,7 +474,7 @@ function applyFirstMessageTitle<T extends FirstMessageTitleInput>(input: T): Omi
   const reviewText = review ? readFirstMessageTitle(review.displayText)?.body ?? review.displayText : '';
   const text = directive.body || reviewText;
   const attachmentCount = (initialInput.attachments?.length ?? 0)
-    + countSessionStructuredInputAttachmentsV1(initialInput.structuredInput);
+    + countSessionStructuredInputAttachmentsV1(initialInput.structuredInput) + stagedAttachmentCount;
   const hasContent = hasSessionInputContentV1({ text, attachmentCount });
   return {
     ...input,

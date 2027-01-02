@@ -4,6 +4,7 @@ import { createStoredReadSchema } from '../json/storedReadSchema.js';
 import { AutomationStoredContentEnvelopeV1Schema } from './automationStoredContentEnvelopeV1.js';
 import {
   openAccountScopedBlobCiphertext,
+  openAccountScopedBlobCiphertextWithHistory,
   sealAccountScopedBlobCiphertext,
 } from '../crypto/accountScopedCipher.js';
 import {
@@ -14,6 +15,8 @@ import {
 import {
   AutomationRunTemplateV1ReadSchema,
   AutomationRunTemplateV1Schema,
+  validateAutomationRunTemplateForExecutionTargetV1,
+  type AutomationComposerPayloadV1,
   type AutomationRunTemplateV1,
 } from './automationRunRecipeSchemaV1.js';
 
@@ -77,4 +80,68 @@ export function sealAutomationStoredActionDefinitionTemplateV1(params: Readonly<
       randomBytes: params.randomBytes,
     }),
   });
+}
+
+export function sealAutomationComposerTemplateV1(params: Readonly<{
+  composer: AutomationComposerPayloadV1;
+  encryption: AdmittedAutomationAccountEncryptionV1;
+  randomBytes: (length: number) => Uint8Array;
+}>): z.infer<typeof AutomationStoredContentEnvelopeV1Schema> {
+  return sealAutomationStoredActionDefinitionTemplateV1({
+    template: { v: 1, prompt: '', composer: params.composer },
+    encryption: params.encryption,
+    randomBytes: params.randomBytes,
+  });
+}
+
+export type AutomationComposerTemplateOpenResultV1 =
+  | Readonly<{ kind: 'available'; composer: AutomationComposerPayloadV1 }>
+  | Readonly<{ kind: 'contentInvalid' | 'modeMismatch' }>;
+
+export async function openAutomationComposerTemplateV1(params: Readonly<{
+  template: unknown;
+  target: unknown;
+  scopeSessionId: string | null;
+  encryption: AvailableAutomationAccountEncryptionV1;
+}>): Promise<AutomationComposerTemplateOpenResultV1> {
+  const envelope = createStoredReadSchema(AutomationStoredContentEnvelopeV1Schema).safeParse(params.template);
+  if (!envelope.success) return { kind: 'contentInvalid' };
+  let raw: unknown;
+  if (isAvailableE2eeAutomationAccountEncryptionV1(params.encryption)) {
+    if (envelope.data.t !== 'encrypted') return { kind: 'modeMismatch' };
+    const { material, readPredecessorHistory } = params.encryption;
+    let historyReadFailure: Readonly<{ error: unknown }> | undefined;
+    try {
+      const opened = await openAccountScopedBlobCiphertextWithHistory({
+        kind: 'automation_template_payload',
+        material: material.material,
+        ciphertext: envelope.data.c,
+        source: 'trusted_stored_field',
+        readPredecessorHistory: readPredecessorHistory && (async () => {
+          try {
+            return await readPredecessorHistory();
+          } catch (error) {
+            historyReadFailure = { error };
+            throw error;
+          }
+        }),
+      });
+      if (!opened) return { kind: 'contentInvalid' };
+      raw = opened.value;
+    } catch {
+      if (historyReadFailure) throw historyReadFailure.error;
+      return { kind: 'contentInvalid' };
+    }
+  } else {
+    if (envelope.data.t !== 'plain') return { kind: 'modeMismatch' };
+    raw = envelope.data.v;
+  }
+  const template = AutomationRunTemplateV1ReadSchema.safeParse(raw);
+  if (!template.success) return { kind: 'contentInvalid' };
+  const admitted = validateAutomationRunTemplateForExecutionTargetV1({ template: template.data, target: params.target });
+  if (admitted.kind !== 'available' || !admitted.template.composer) return { kind: 'contentInvalid' };
+
+  const composer = admitted.template.composer;
+  const sealedScope = composer.kind === 'message' ? composer.sessionId : null;
+  return sealedScope === params.scopeSessionId ? { kind: 'available', composer } : { kind: 'contentInvalid' };
 }

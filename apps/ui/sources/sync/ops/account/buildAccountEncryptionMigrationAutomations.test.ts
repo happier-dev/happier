@@ -9,13 +9,17 @@ import { sealWorkflowAcceptedSnapshotStoredEnvelopeV1, serializeWorkflowStoredCo
 import { describe, expect, it, vi } from 'vitest';
 import { createE2eeAccountScopedStorageFixture, PLAIN_ACCOUNT_SCOPED_STORAGE_FIXTURE } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
-import { admitAccountWritePolicy, deriveAccountMachineKeyFromRecoverySecret, openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext,
+import { admitAccountWritePolicy, createAccountScopedCryptoMaterialSnapshotV1, deriveAccountMachineKeyFromRecoverySecret, openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext,
     deriveAutomationTriggerEvidenceEqualityKeyV1, type AccountScopedCryptoMaterial } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { AutomationOccurrenceEvidenceV1Schema, AutomationPluginEventOccurrenceEvidenceV1Schema, deriveAutomationOccurrenceKeyV1, deriveAutomationOccurrenceEvidenceEqualityTagV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { AutomationStoredContentEnvelopeV1Schema } from '@happier-dev/protocol/automations/automationStoredContentEnvelopeV1';
 import { openAutomationTemplateStoredForMigrationV1, openAutomationTemplateStoredV1 } from '@happier-dev/protocol/automations/automationTemplateStoredV1';
-import { parseAutomationRunExecutionRecipeV1, parseAutomationStoredDefinitionExecutionRecipeV1, serializeAutomationRunExecutionRecipeV1, serializeAutomationStoredDefinitionExecutionRecipeV1 } from '@happier-dev/protocol/automations/automationRunExecutionRecipeV1';
+import {
+    openAutomationComposerTemplateV1, parseAutomationRunExecutionRecipeV1, parseAutomationStoredDefinitionExecutionRecipeV1,
+    sealAutomationComposerTemplateV1, serializeAutomationRunExecutionRecipeV1, serializeAutomationStoredDefinitionExecutionRecipeV1,
+    type AutomationComposerPayloadV1,
+} from '@happier-dev/protocol/automations/automationRunExecutionRecipeV1';
 import { parseAutomationStoredWorkflowDefinitionRecipeV2, serializeAutomationStoredWorkflowDefinitionRecipeV2 } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
 import type { AccountEncryptionMigrateAutomationsInventoryResponse } from '@happier-dev/protocol/account/encryptionMigrate';
 import {
@@ -52,6 +56,87 @@ describe('Account transition Automation recovery', () => {
     const rotated = { token: 'account', rotatedContent: {
         contentRoot: encodeBase64(deriveAccountContentRootV2(recoverySecret)), recoveryLocator,
     } };
+    it('preserves scheduled composer definitions and a waiting Run across both Account encryption transitions', async () => {
+        const accountId = 'account-a';
+        const writePolicy = admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 2 });
+        const material = resolveAccountScopedCryptoMaterialFromCredentials(rotated, true, true);
+        const plain = { kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } } as const;
+        const encrypted = {
+            kind: 'available', witness: { mode: 'e2ee', version: 2, contentKeyFingerprint: 'current' }, writePolicy,
+            material: createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee', material }),
+        } as const;
+        const scheduledSend = { scheduledAt: Date.UTC(2027, 0, 5, 8), timezone: 'Asia/Tokyo' };
+        const items = [
+            { id: 'message-with-files', composer: {
+                kind: 'message', sessionId: 'session-files', text: 'Keep {{these words}}',
+                meta: { scheduledSend }, stagedAttachments: [{
+                    v: 1, id: '85f50eab-635c-4468-ab10-85df82721d00', kind: 'file',
+                    executionTarget: { serverId: 'home', machineId: 'machine-a' },
+                    name: 'notes.txt', sizeBytes: 16, sha256: 'a'.repeat(64),
+                }],
+            } },
+            { id: 'waiting-message', composer: {
+                kind: 'message', sessionId: 'session-waiting', text: 'Waiting for the computer',
+                meta: { scheduledSend: { ...scheduledSend, timezone: 'Europe/Amsterdam' } },
+            } },
+            { id: 'session-start', composer: {
+                kind: 'sessionStart', destination: 'newSession', scheduledSend,
+                input: { directory: { kind: 'path', path: '/chosen-project' }, initialInput: { text: 'Start here' } },
+            } },
+        ] satisfies { id: string; composer: AutomationComposerPayloadV1 }[];
+        const entries = items.map(({ id, composer }) => ({
+            id, composer, scopeSessionId: composer.kind === 'message' ? composer.sessionId : null,
+            recipe: { v: 1, templateVersion: 4, triggerEvidence: null,
+                target: { kind: composer.kind === 'message' ? 'composerMessage' : 'composerSessionStart' },
+                template: sealAutomationComposerTemplateV1({ composer, encryption: plain, randomBytes: n => new Uint8Array(n) }),
+            },
+        }));
+        const waiting = entries[1]!;
+        const input = serializeAutomationRunExecutionRecipeV1({ ...waiting.recipe, assignmentMachineIds: ['machine-a'] });
+        if (input.kind !== 'available') throw new Error('Expected waiting Run recipe');
+        const triggerId = AutomationTriggerIdSchema.parse('waiting-trigger');
+        const evidence = { v: 1 as const, kind: 'schedule' as const, scheduledFor: scheduledSend.scheduledAt };
+        const run = { ...retainedRun, runId: 'waiting-run', automationId: waiting.id, triggerId,
+            occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId, evidence }),
+            triggerEvidenceEnvelope: JSON.stringify({ t: 'plain', v: evidence }), executionInputEnvelope: input.serialized };
+        const inventory = { templates: entries.map(({ id, recipe }) => {
+            const definition = serializeAutomationStoredDefinitionExecutionRecipeV1(recipe);
+            if (definition.kind !== 'available') throw new Error('Expected schedule definition');
+            return { ...row(definition.serialized), automationId: id, triggerDefinitionEnvelopes: [] };
+        }), runs: [run] };
+
+        const on = await buildAccountEncryptionMigrationAutomations({ accountId, fromMode: 'plain', toMode: 'e2ee',
+            inventory, sourceStorage: PLAIN_ACCOUNT_SCOPED_STORAGE_FIXTURE, targetCredentials: rotated, targetWritePolicy: writePolicy });
+        if (on.action !== 'migrate') throw new Error('Expected encrypted migration');
+        const encryptedRun = on.runs.find(row => row.runId === run.runId);
+        if (!encryptedRun) throw new Error('Expected encrypted Run migration');
+        const off = await buildAccountEncryptionMigrationAutomations({ accountId, fromMode: 'e2ee', toMode: 'plain',
+            inventory: {
+                templates: on.templates.map(template => ({ ...template, expectedTemplateVersion: template.expectedTemplateVersion + 1 })),
+                runs: [{
+                    ...run, executionInputEnvelope: encryptedRun.executionInputEnvelope,
+                    triggerEvidenceEnvelope: encryptedRun.triggerEvidenceEnvelope,
+                    occurrenceEvidenceEqualityTag: encryptedRun.occurrenceEvidenceEqualityTag,
+                }],
+            },
+            sourceStorage: { mode: 'e2ee', material, writePolicy }, sourceCredentials: rotated, targetCredentials: null });
+        if (off.action !== 'migrate') throw new Error('Expected plaintext migration');
+
+        for (const [result, encryption] of [[on, encrypted], [off, plain]] as const) {
+            for (const entry of entries) {
+                const definition = parseAutomationStoredDefinitionExecutionRecipeV1(
+                    result.templates.find(template => template.automationId === entry.id)?.templateCiphertext);
+                if (definition.kind !== 'available') throw new Error(`Unreadable migrated definition: ${entry.id}`);
+                await expect(openAutomationComposerTemplateV1({ ...definition.recipe, scopeSessionId: entry.scopeSessionId, encryption }))
+                    .resolves.toEqual({ kind: 'available', composer: entry.composer });
+            }
+            const migratedRun = parseAutomationRunExecutionRecipeV1(result.runs.find(run => run.runId === 'waiting-run')?.executionInputEnvelope);
+            if (migratedRun.kind !== 'available') throw new Error('Unreadable migrated Run');
+            await expect(openAutomationComposerTemplateV1({ ...migratedRun.recipe, scopeSessionId: waiting.scopeSessionId, encryption }))
+                .resolves.toEqual({ kind: 'available', composer: waiting.composer });
+        }
+    });
+
     it.each([
         { signIn: 'Recovery Key with original key', credentials: { ...typed, legacyContentKey: encodeBase64(new Uint8Array(32).fill(7), 'base64url') } },
         { signIn: 'Recovery Key alone', credentials: typed },
