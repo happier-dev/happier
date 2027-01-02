@@ -6266,7 +6266,7 @@ describe('captured Account Action response decoding', () => {
                     definition: accepted.snapshot.definition, acceptedContext: accepted.snapshot, replay: { runId: sourceRunId },
                 });
                 const definition = changedRepeat ? { ...prepared.source.definition,
-                    blocks: prepared.source.definition.blocks.map(block => block.kind === 'step'
+                    blocks: accepted.snapshot.definition.blocks.map(block => block.kind === 'step'
                         ? { ...block, document: { ...block.document, text: 'Review different work' } } : block),
                 } : prepared.source.definition;
                 lostReplyInput = { runId: input.runId, source: { ...prepared.source, definition }, inputs: prepared.inputs };
