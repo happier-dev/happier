@@ -52,7 +52,9 @@ const draftBytes = await readFile(new URL('../../../../../../../packages/plugins
 const digest = (content: Uint8Array) => createHash('sha256').update(content).digest('hex');
 const bytes = await readFile(new URL('../../../../../../../packages/plugins/document-previews/test/office/fixtures/b.pptx', import.meta.url));
 const sha256 = digest(bytes);
-const mime = 'application/vnd.openxmlformats-officedocument.presentationml.presentation';
+const mime = 'application/octet-stream';
+const fileName = 'Deck.pptx';
+const connectionLabel = 'Team Collabora';
 const destination = 'https://code.test/';
 
 test.each([
@@ -98,7 +100,7 @@ test.each([
     const artifactId = randomUUID();
     const selection = { service: { pluginId: manifest.id, localId: 'collabora' }, accountId: destination };
     const input: OfficeEditorOpenInput = { source: { kind: 'artifact', artifactId, revision: '1' },
-        edition: { revision: '1', sha256 }, parentOrigin: 'http://app.test', title: 'Deck.pptx', destination, selection };
+        edition: { revision: '1', sha256 }, parentOrigin: 'http://app.test', title: connectionLabel, destination, selection };
     const target = { kind: 'machine' as const, machineId: machine.id };
     const serverIdentityId = await getOrCreateServerIdentityId();
     const credentials = { token, encryption: enrolled?.cliEncryption ?? null };
@@ -218,7 +220,7 @@ test.each([
         return { outcome, request, context };
     }
     await runWithServerHttpBaseUrl(origin, async () => {
-        const create = (id: string) => store.create({ artifactId: id, header: { title: input.title }, binary: { bytes, mime } });
+        const create = (id: string) => store.create({ artifactId: id, header: { title: fileName }, binary: { bytes, mime } });
         expect(await create(artifactId)).toMatchObject({ revision: { bodyVersion: 1 } });
         let competingStore = store;
         if (mode === 'plain') {
@@ -230,21 +232,24 @@ test.each([
             competingStore = createAccountArtifactStore({ credentials: { token: editorToken, encryption: null },
                 serverIdentityId, getAccountEncryptionMode: async () => 'plain' });
         }
-        expect(await competingStore.update({ artifactId, header: { title: input.title }, binary: { bytes: savedBytes, mime },
+        expect(await competingStore.update({ artifactId, header: { title: fileName }, binary: { bytes: savedBytes, mime },
             expectedRevision: { bodyVersion: 1, headerVersion: 1 } })).toMatchObject({ ok: true, revision: { bodyVersion: 2 } });
         const retained = await open(input);
+        expect(await (await retained.request()).json()).toMatchObject({ BaseFileName: fileName });
         expect(Buffer.from(await (await retained.request('/contents')).arrayBuffer())).toEqual(bytes);
         expect((await retained.request('', 'LOCK')).status).toBe(200);
         const conflictingSave = await retained.request('/contents', 'PUT', draftBytes);
         expect((await retained.request('', 'UNLOCK')).status).toBe(200);
         const refused = await retained.outcome;
         expect(conflictingSave.status, JSON.stringify({ outcome: refused, transportRefusals, artifactFailures, homeResults })).toBe(409);
-        expect(refused).toMatchObject({ kind: 'refused', code: 'version_mismatch', edition: input.edition, recovery: { id: expect.any(String) } });
+        expect(refused).toMatchObject({ kind: 'refused', code: 'version_mismatch', edition: input.edition,
+            review: { title: connectionLabel, destination }, recovery: { id: expect.any(String) } });
         const revisionTwo = { revision: '2', sha256: digest(savedBytes) };
         const currentInput = { ...input, source: { kind: 'artifact' as const, artifactId, revision: '2' }, edition: revisionTwo };
         expect(await readConnectedRecovery({ source: currentInput.source, observedRevision: '2',
             observedSha256: revisionTwo.sha256, recovery: {} }, retained.context)).toMatchObject({
-            kind: 'connected_recovery', recovery: { opened: input.edition, bytesBase64: draftBytes.toString('base64') },
+            kind: 'connected_recovery', recovery: { opened: input.edition, bytesBase64: draftBytes.toString('base64'),
+                review: { title: connectionLabel, destination } },
         });
         const current = await open(currentInput);
         expect((await current.request('', 'LOCK')).status).toBe(200);

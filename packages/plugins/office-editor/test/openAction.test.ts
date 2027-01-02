@@ -1,6 +1,8 @@
 import { createHash, generateKeyPairSync } from 'node:crypto';
 import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
+import type { ActionExecutionOptions } from '@happier-dev/plugin-sdk/actions';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
+import { ProtocolArtifactGetOutputV1Schema } from '@happier-dev/plugin-sdk/protocol';
 import { strToU8, zipSync } from 'fflate';
 import { afterEach, expect, it, vi } from 'vitest';
 
@@ -60,6 +62,29 @@ function admitted(bytes = docx, provider = 'collabora', server = destination) {
     return { input, context, checkout, accept, publish, replaceFile, update, warn, listAccounts, connectedAccount };
 }
 
+function requestFileInfo({ accept, publish }: Pick<ReturnType<typeof admitted>, 'accept' | 'publish'>, ext = 'docx') {
+    const key = generateKeyPairSync('rsa', { modulusLength: 2048 });
+    const { n, e } = key.publicKey.export({ format: 'jwk' });
+    const [modulus, exponent] = [n!, e!].map(value => Buffer.from(value, 'base64url').toString('base64'));
+    const request = globalThis.fetch;
+    vi.stubGlobal('fetch', async () => new Response(discovery({
+        ext,
+        proof: `<proof-key modulus="${modulus}" exponent="${exponent}" oldmodulus="${modulus}" oldexponent="${exponent}"/>`,
+    })));
+    return new Promise<unknown>((resolve, reject) => {
+        const stopRoute = accept.getMockImplementation()!;
+        accept.mockImplementation(result => {
+            const { editorUrl, form } = officeEditorLaunch.parse(result);
+            const url = new URL(new URL(editorUrl).searchParams.get('WOPISrc')!);
+            url.searchParams.set('access_token', form.access_token);
+            const [{ port }] = publish.mock.calls[0] as unknown as [{ port: number }];
+            void request('http://127.0.0.1:' + port + url.pathname + url.search, {
+                headers: { 'x-forwarded-host': url.host, ...signWopiRequest(key.privateKey, form.access_token, url.href) },
+            }).then(response => response.json()).then(resolve, reject).finally(() => stopRoute(result));
+        });
+    });
+}
+
 afterEach(() => vi.unstubAllGlobals());
 
 it('accepts a mounted Workspace edition and strips the launch from its route-stop outcome and progress', async () => {
@@ -75,27 +100,12 @@ it('accepts a mounted Workspace edition and strips the launch from its route-sto
 
 it.each([['Alice Kiln', 'Alice Kiln', true], [undefined, 'Happier', undefined]])('signs what the person %s writes there as %s, never as their Account, and offers a download only where one arrives (%s)', async (authorName, shown, canDownload) => {
     const { input, context, accept, publish } = admitted();
-    const key = generateKeyPairSync('rsa', { modulusLength: 2048 });
-    const { n, e } = key.publicKey.export({ format: 'jwk' });
-    const [modulus, exponent] = [n!, e!].map(value => Buffer.from(value, 'base64url').toString('base64'));
-    const request = globalThis.fetch;
-    vi.stubGlobal('fetch', async () => new Response(discovery({
-        proof: `<proof-key modulus="${modulus}" exponent="${exponent}" oldmodulus="${modulus}" oldexponent="${exponent}"/>`,
-    })));
-    const asked = new Promise<unknown>((resolve, reject) => {
-        const stopRoute = accept.getMockImplementation()!;
-        accept.mockImplementation(result => {
-            const { editorUrl, form } = officeEditorLaunch.parse(result);
-            const url = new URL(new URL(editorUrl).searchParams.get('WOPISrc')!);
-            url.searchParams.set('access_token', form.access_token);
-            const [{ port }] = publish.mock.calls[0] as unknown as [{ port: number }];
-            void request('http://127.0.0.1:' + port + url.pathname + url.search, {
-                headers: { 'x-forwarded-host': url.host, ...signWopiRequest(key.privateKey, form.access_token, url.href) },
-            }).then(response => response.json()).then(resolve, reject).finally(() => stopRoute(result));
-        });
-    });
+    const asked = requestFileInfo({ accept, publish });
     await openOfficeDocument({ ...input, ...(authorName ? { authorName } : {}), ...(canDownload ? { canDownload } : {}) }, context);
-    expect(await asked).toMatchObject({ UserId: 'guest', UserFriendlyName: shown, DisableExport: !canDownload, DisablePrint: true, DisableCopy: false });
+    expect(await asked).toMatchObject({
+        BaseFileName: 'Letter.docx', UserId: 'guest', UserFriendlyName: shown,
+        DisableExport: !canDownload, DisablePrint: true, DisableCopy: false,
+    });
 });
 
 it('refuses a failed connection with the unchanged edition before publishing a route', async () => {
@@ -205,6 +215,70 @@ it('refuses HTTP for the editor server before it discovers or publishes a route'
     expect(publish).not.toHaveBeenCalled();
     expect(accept).not.toHaveBeenCalled();
     expect(replaceFile).not.toHaveBeenCalled();
+});
+
+const xlsx = zipSync({
+    '[Content_Types].xml': strToU8('<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' +
+        '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/></Types>'),
+    'xl/workbook.xml': strToU8('<workbook/>'),
+});
+const excelMime = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+const genericMime = 'application/octet-stream';
+
+function kept(bytes: Uint8Array, mime: string, headerTitle?: string) {
+    const fixture = admitted(bytes);
+    const artifactId = 'kept-result';
+    const sha256 = fixture.input.edition.sha256;
+    const artifact = ProtocolArtifactGetOutputV1Schema.parse({ artifact: {
+        artifactId, access: 'edit', header: headerTitle === undefined ? {} : { title: headerTitle },
+        body: { blobId: '00000000-0000-4000-8000-000000000001', mime, sizeBytes: bytes.length, sha256 },
+        revision: { bodyVersion: 1, headerVersion: 1 }, seq: 1, createdAt: 1, updatedAt: 1,
+    } });
+    const execute = vi.fn(async (_action: string, _input: unknown, options?: ActionExecutionOptions) => {
+        options?.artifactBinaryTransfer?.opened?.(artifactId, bytes);
+        return artifact;
+    });
+    const input: OfficeEditorOpenInput = {
+        ...fixture.input, source: { kind: 'artifact', artifactId, revision: '1' }, edition: { revision: '1', sha256 },
+    };
+    const context: PluginInvocationContext = {
+        ...fixture.context,
+        chosenMachine: { ...fixture.context.chosenMachine!, requesterOwned: true },
+        services: { ...fixture.context.services, actions: { execute } as unknown as PluginInvocationContext['services']['actions'] },
+    };
+    return { ...fixture, input, context };
+}
+
+it.each([
+    ['price-list.xlsx', genericMime, 'price-list.xlsx'],
+    ['Price list', excelMime, 'Price list.xlsx'],
+    ['Orders', 'Application/Vnd.Openxmlformats-Officedocument.Spreadsheetml.Sheet; charset=binary', 'Orders.xlsx'],
+    ['quotes/2027\\price-list.XLSX', genericMime, 'price-list.XLSX'],
+    [undefined, excelMime, 'Office document.xlsx'],
+])('opens the kept workbook named %s (%s) as %s', async (headerTitle, mime, fileName) => {
+    const fixture = kept(xlsx, mime, headerTitle);
+    const info = requestFileInfo(fixture, 'xlsx');
+    await expect(openOfficeDocument(fixture.input, fixture.context)).resolves.toMatchObject({
+        kind: 'stopped', review: { title, destination },
+    });
+    expect(await info).toMatchObject({ BaseFileName: fileName });
+});
+
+it.each([
+    ['text with an Office filename', strToU8('not an Office file'), genericMime, 'price-list.xlsx'],
+    ['a text file', strToU8('ordinary text'), 'text/plain', 'readme.txt'],
+    ['Office bytes without an Office name or MIME', xlsx, genericMime, 'price-list'],
+    ['a macro-enabled MIME', xlsx, 'application/vnd.ms-excel.sheet.macroEnabled.12', 'price-list.xlsx'],
+] as const)('refuses opening a kept file with %s before contacting the editor', async (_scenario, bytes, mime, headerTitle) => {
+    const { input, context, publish, accept } = kept(bytes, mime, headerTitle);
+    const providerFetch = vi.fn();
+    vi.stubGlobal('fetch', providerFetch);
+    await expect(openOfficeDocument(input, context)).resolves.toMatchObject({
+        kind: 'refused', code: 'office_editor_format_unsupported', review: { title, destination },
+    });
+    expect(providerFetch).not.toHaveBeenCalled();
+    expect(publish).not.toHaveBeenCalled();
+    expect(accept).not.toHaveBeenCalled();
 });
 
 it.each([false, true])('refuses Artifact access before content or discovery (requester-owned machine %s)', async requesterOwned => {

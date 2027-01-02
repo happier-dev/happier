@@ -6,6 +6,7 @@ import { readArtifactBodyEditionFactsV1, type ArtifactBodyEditionFactsV1 } from 
 import { hasResourceAccessLevelV1 } from '@happier-dev/plugin-sdk/resources';
 
 import type { DocumentHead, SaveResult } from './admittedDocument.js';
+import { OFFICE_EDITOR_FORMATS } from './connection.js';
 import { bindConnectedDraftWriter } from './connectedDrafts.js';
 import type { OfficeEditorSource } from './documentSource.js';
 import type { ConnectedOfficeRecovery } from './recoveryContract.js';
@@ -68,15 +69,22 @@ export async function admitArtifactOfficeDocument(
     const version = bodyVersion(source.revision);
     const { artifact, binary } = await readEditableArtifact(context, source.artifactId, version);
     if (binary.sha256 !== expected.sha256) throw new PluginError({ code: 'hash_mismatch' });
-    const extension = extensions.get(binary.mime);
-    const title = (review?.title ?? 'Office document').split(/[\\/]/u).at(-1) || 'Office document';
-    const fileName = !extension || title.toLowerCase().endsWith(`.${extension}`) ? title : `${title}.${extension}`;
     let bytes: Uint8Array | undefined;
     let edition: ArtifactBodyEditionFactsV1 | undefined;
     await readEditableArtifact(context, source.artifactId, version, (id, value, facts) => {
         if (id === source.artifactId) { bytes = value; edition = facts; }
     });
     if (!bytes || sha256(bytes) !== expected.sha256) throw new PluginError({ code: 'hash_mismatch' });
+
+    const headerTitle = artifact.header.title;
+    const title = (typeof headerTitle === 'string' ? headerTitle.split(/[\\/]/u).at(-1) : undefined) || 'Office document';
+    const dot = title.lastIndexOf('.');
+    const titleExtension = dot > 0 ? title.slice(dot + 1).toLowerCase() : undefined;
+    const titleFormat = OFFICE_EDITOR_FORMATS.find(format => format === titleExtension);
+    const mime = binary.mime.split(';', 1)[0]?.trim().toLowerCase() ?? '';
+    const format = titleFormat ?? extensions.get(mime);
+    if (!format || /macroenabled/iu.test(binary.mime)) throw new PluginError({ code: 'office_editor_format_unsupported' });
+    const fileName = titleFormat ? title : `${title}.${format}`;
 
     const saveDraft = await bindConnectedDraftWriter(context, source, expected, review);
     let base = artifact.revision;
