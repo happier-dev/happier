@@ -6,7 +6,9 @@ import type { WebSocket } from 'ws';
 import { connectUiPersonActionClient, readUiTargetedPluginProjection } from '@happier-tests/ui-action-client';
 import { CONVERSATION_CORE_PLUGIN_ID_V1, CONVERSATION_MANAGEMENT_ACTION_IDS_V1,
   ConversationBindingCreateResultV1Schema, ConversationBindingListResultV1Schema, ConversationBindingResolveResultV1Schema,
-  ConversationConnectionCreateResultV1Schema, ConversationConnectionListResultV1Schema } from '@happier-dev/channels-protocol/v1';
+  ConversationConnectionCreateResultV1Schema, ConversationConnectionListResultV1Schema,
+  ConversationPairingCreateResultV1Schema, ConversationPairingFinalizeResultV1Schema,
+  ConversationPairingReadResultV1Schema } from '@happier-dev/channels-protocol/v1';
 import { PluginTargetedContributionSelectionV1Schema } from '@happier-dev/protocol/plugins/ui/targetedContributions';
 import { TeamCreationResultV1Schema } from '@happier-dev/protocol/teams/projections';
 import { MachineAccessMutationResultV1Schema, MachineKeyPreparationResultV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
@@ -35,6 +37,15 @@ const discordMessageContentIntent = 1 << 15;
 const slackSockets = new Set<WebSocket>();
 const discordContentSockets = new Set<WebSocket>();
 const slackEnvelopeAcks = new Set<string>();
+const telegramBotId = 123;
+const telegramChatId = 4000;
+const telegramBaseline = 100;
+const telegramProof = 101;
+const telegramTrigger = 102;
+const telegramOffsets: number[] = [];
+const telegramUpdates = new Map<number, string>([[telegramBaseline, 'History that must not start a Workflow']]);
+let telegramConflictOnOffset: number | undefined;
+let telegramFailedPollIndex: number | undefined;
 let fixture: FinJourneyFixture | undefined;
 let boundary: Awaited<ReturnType<typeof startChannelTransportBoundary>> | undefined;
 
@@ -69,7 +80,32 @@ beforeAll(async () => {
     },
     respond(request) {
       const url = new URL(request.path, `https://${request.host}`);
-      if (request.host === 'slack.com') {
+      if (request.host === 'api.telegram.org') {
+        const method = url.pathname.split('/').at(-1);
+        const human = { id: telegramChatId, is_bot: false, first_name: 'Journey sender' };
+        const chat = { id: telegramChatId, type: 'private', first_name: human.first_name };
+        if (method === 'getMe') return { ok: true, result: {
+          id: telegramBotId, is_bot: true, username: 'journey_loopback_bot', first_name: 'Journey bot',
+        } };
+        if (method === 'getWebhookInfo') return { ok: true, result: { url: '', pending_update_count: 0 } };
+        if (method === 'getChat') return { ok: true, result: chat };
+        if (method === 'sendMessage') return { ok: true, result: { message_id: 200, chat } };
+        if (method === 'getUpdates') {
+          const { offset } = JSON.parse(request.body);
+          telegramOffsets.push(offset);
+          if (offset === telegramConflictOnOffset) {
+            telegramConflictOnOffset = undefined;
+            telegramFailedPollIndex = telegramOffsets.length - 1;
+            return { ok: false, error_code: 409, description: 'Conflict: terminated by another getUpdates request' };
+          }
+          const eligible = [...telegramUpdates].filter(([id]) => id >= offset);
+          const page = offset < 0 ? eligible.slice(-1) : eligible;
+          return { ok: true, result: page.map(([id, text]) => ({ update_id: id, message: {
+            message_id: id, date: Math.floor(Date.now() / 1000), chat, from: human, text,
+            ...(text.startsWith('/start ') ? { entities: [{ type: 'bot_command', offset: 0, length: '/start'.length }] } : {}),
+          } })) };
+        }
+      } else if (request.host === 'slack.com') {
         const method = url.pathname.split('/').at(-1);
         if (method === 'auth.test') return { ok: true, team_id: 'T1', user_id: 'U0', bot_id: 'B1', user: 'journey-bot' };
         if (method === 'bots.info') return { ok: true, bot: { id: 'B1', user_id: 'U0', app_id: 'A1', name: 'journey-bot' } };
@@ -109,6 +145,9 @@ const providers: ReadonlyArray<{ name: string; pluginId: string; serviceId: stri
     { name: 'Discord', pluginId: 'happier.channel.discord', serviceId: 'discord-bot', mode: 'bot-token',
       values: { token: 'fin-discord-test-only' }, query: 'support',
       endpointIds: ['discord:channel:1001', 'discord:channel:1002'], principal: '4000', principalId: 'discord:user:4000' },
+    { name: 'Telegram', pluginId: 'happier.channel.telegram', serviceId: 'telegram-bot', mode: 'bot-token',
+      values: { token: '123:Fin_Journey_Loopback_0000000000000000' }, query: String(telegramChatId),
+      endpointIds: [String(telegramChatId)], principal: String(telegramChatId), principalId: String(telegramChatId) },
   ];
 
 for (const provider of providers) {
@@ -165,9 +204,8 @@ async function prepareConnection(provider: typeof providers[number], prepared: A
     );
     const review = readConfidentialActionInputsApproval(ApprovalRequestSchema.parse(approval));
     if (review) {
-      // These are socket connections. The real App only requests a value when
-      // an admitted path needs one. Neither setup has a webhook registration.
-      throw new Error(`Socket setup ${localId} asked for ${review.inputs.map(({ path }) => path).join(', ')}`);
+      // These locally receiving connections do not register a webhook.
+      throw new Error(`Channel setup ${localId} asked for ${review.inputs.map(({ path }) => path).join(', ')}`);
     }
     const decision = await ui.executeConfirmed('approval.request.decide', { artifactId, decision: 'approve' }, context());
     if (!decision.ok) throw new Error(`App Channel approval for ${localId}: ${decision.errorCode}`);
@@ -217,7 +255,8 @@ async function prepareConnection(provider: typeof providers[number], prepared: A
   const providerSockets = provider.serviceId === 'slack-bot' ? slackSockets : discordContentSockets;
   const socketBaseline = new Set(providerSockets);
   const connection = ConversationConnectionCreateResultV1Schema.parse(await invoke(CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionCreate,
-    { providerSelection, providerSetupInput: { credentialRef: ref }, credentialRef: ref, selectedTransport: 'socket' }));
+    { providerSelection, providerSetupInput: { credentialRef: ref }, credentialRef: ref,
+      selectedTransport: provider.serviceId === 'telegram-bot' ? 'checkpointedPull' : 'socket' }));
   if (connection.kind !== 'created') throw new Error(`Channel connection refused: ${connection.kind}`);
   /** A provider opens its socket once a binding needs it (Discord), so callers read it after binding. */
   async function openedProviderSocket() {
@@ -258,15 +297,44 @@ async function exerciseProvider(provider: typeof providers[number], prepared: Aw
   }, context());
   if (!workflow.ok) throw new Error(workflow.errorCode);
   const saved = WorkflowTriggerWriteResultV1Schema.parse(workflow.result);
-  const binding = ConversationBindingCreateResultV1Schema.parse(await invoke(CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingCreate,
-    { connectionId: connection.connectionId, expectedConnectionRevision: currentConnection.revision,
-      endpointSelection: { query: provider.query, selected: { kind: endpoint.kind, audience: endpoint.audience, id: endpoint.id } },
-      principalSelection: { query: provider.principal, selected: [{ id: provider.principalId, kind: 'human' }] },
-      target: { kind: 'automation', automationId: saved.set.automationId, policy: { resultDelivery: 'finalResult' } },
-      inputMode: 'allAllowedMessages', enabled: true }));
-  expect(binding.kind).toBe('created');
   const slack = provider.serviceId === 'slack-bot';
-  const sourceMessageId = await emitProviderText(provider, await openedProviderSocket(), 'Run the saved Workflow');
+  const telegram = provider.serviceId === 'telegram-bot';
+  const target = { kind: 'automation', automationId: saved.set.automationId, policy: { resultDelivery: 'finalResult' } };
+  const connectionId = connection.connectionId;
+  const endpointSelection = { query: provider.query, selected: { kind: endpoint.kind, audience: endpoint.audience, id: endpoint.id } };
+  const triggerText = 'Run the saved Workflow';
+  let sourceMessageId: string;
+  if (telegram) {
+    await waitFor(() => telegramOffsets.includes(telegramBaseline + 1), { context: 'Telegram takes the initial baseline without delivering old history' });
+    const challenge = ConversationPairingCreateResultV1Schema.parse(await invoke(CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionPairingCreate,
+      { connectionId, expectedConnectionRevision: currentConnection.revision, pairingRequestId: randomUUID(), endpointSelection, target }));
+    if (challenge.kind !== 'created') throw new Error(`Telegram pairing refused: ${challenge.kind}`);
+    const exactChallenge = { connectionId, generationId: challenge.generationId, challengeId: challenge.challengeId };
+    telegramUpdates.set(telegramProof, `/start ${challenge.manualToken}`);
+    let proposalId: string | undefined;
+    await waitFor(async () => {
+      const current = ConversationPairingReadResultV1Schema.parse(await invoke(CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionPairingRead, exactChallenge));
+      proposalId = current.kind === 'ready'
+        ? current.pairing.proposals.find(proposal => proposal.principalId === String(telegramChatId))?.proposalId
+        : undefined;
+      return proposalId !== undefined;
+    }, { context: 'A native polled Telegram message proves the exact sender before the owner can finalize pairing' });
+    if (!proposalId) throw new Error('Telegram proof was not retained');
+    const paired = ConversationPairingFinalizeResultV1Schema.parse(await invoke(CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionPairingFinalize, {
+      connectionId, generationId: challenge.generationId, proposalId, finalizeIdempotencyKey: randomUUID(),
+    }));
+    expect(paired.kind).toBe('created');
+    telegramConflictOnOffset = telegramProof + 1;
+    telegramUpdates.set(telegramTrigger, triggerText);
+    sourceMessageId = String(telegramTrigger);
+  } else {
+    const binding = ConversationBindingCreateResultV1Schema.parse(await invoke(CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingCreate,
+      { connectionId, expectedConnectionRevision: currentConnection.revision, endpointSelection,
+        principalSelection: { query: provider.principal, selected: [{ id: provider.principalId, kind: 'human' }] },
+        target, inputMode: 'allAllowedMessages', enabled: true }));
+    expect(binding.kind).toBe('created');
+    sourceMessageId = await emitProviderText(provider, await openedProviderSocket(), triggerText);
+  }
   let runId: string | undefined;
   await waitFor(async () => {
     const listed = await ui.executeConfirmed('workflow.run.list', { automationId: saved.set.automationId }, context());
@@ -285,13 +353,35 @@ async function exerciseProvider(provider: typeof providers[number], prepared: Aw
   expect(typeof finalText).toBe('string');
   if (typeof finalText !== 'string') throw new Error('Channels Workflow did not retain a text result');
   expect(finalText.length).toBeGreaterThan(0);
-  await waitFor(() => transport.requests().some(request => {
-    if (request.method !== 'POST' || !(slack ? request.path === '/api/chat.postMessage' : request.path === '/api/v10/channels/1001/messages')) return false;
+  const exactReplies = () => transport.requests().filter(request => {
+    if (request.method !== 'POST') return false;
+    if (telegram) {
+      if (request.host !== 'api.telegram.org' || !request.path.endsWith('/sendMessage')) return false;
+      const body = JSON.parse(request.body);
+      return body.text === finalText && String(body.chat_id) === String(telegramChatId)
+        && String(body.reply_parameters?.message_id) === sourceMessageId;
+    }
+    if (!(slack ? request.path === '/api/chat.postMessage' : request.path === '/api/v10/channels/1001/messages')) return false;
     const body = JSON.parse(request.body);
     return slack
       ? body.text === finalText && body.channel === 'C1' && body.thread_ts === sourceMessageId
       : body.content === finalText && body.message_reference?.message_id === sourceMessageId;
-  }), { context: `${provider.pluginId} receives the actual Workflow text result in the originating conversation over HTTPS` });
+  });
+  await waitFor(() => exactReplies().length > 0,
+    { context: `${provider.pluginId} receives the actual Workflow text result in the originating conversation over HTTPS` });
+  if (telegram) {
+    const failed = telegramFailedPollIndex;
+    if (failed === undefined) throw new Error('Telegram did not encounter the scripted poll conflict');
+    const acknowledgedAt = () => telegramOffsets.indexOf(telegramTrigger + 1, failed + 1);
+    await waitFor(() => acknowledgedAt() !== -1,
+      { context: 'Telegram acknowledges the triggering update after poll recovery' });
+    expect(telegramOffsets.slice(failed, acknowledgedAt() + 1))
+      .toEqual([telegramTrigger, telegramTrigger, telegramTrigger + 1]);
+    const listed = await ui.executeConfirmed('workflow.run.list', { automationId: saved.set.automationId }, context());
+    if (!listed.ok) throw new Error(listed.errorCode);
+    expect(WorkflowRunListResultV1Schema.parse(listed.result).runs.map(run => run.id)).toEqual([runId]);
+    expect(exactReplies()).toHaveLength(1);
+  }
 }
 
 async function exerciseOwnerSession(provider: typeof providers[number], prepared: Awaited<ReturnType<typeof prepareProvider>>) {
