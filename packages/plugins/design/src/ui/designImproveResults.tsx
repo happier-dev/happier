@@ -12,6 +12,7 @@ import type { DesignStudioVisitorImprovement } from './designStudioRoutes.js';
 import { DesignStylesheet } from './DesignStylesheet.js';
 import { designFailureWords, failureText, readableDesignMessage, type PresentDesignFailure } from './designMessages.js';
 import { sameDesignRevision } from './designDisplayedRevision.js';
+import { designWorkWithEffectiveViewports } from './editor/designWorkProjection.js';
 import { type DesignPanelPreview, type DesignPanelReview, type DesignPanelRounds, type DesignPanelVariant } from './designPanelCard.js';
 import { designPanelEngines, designPanelEnginesRequest, withDesignPanelEngine } from './designWorkIntents.js';
 import { DESIGN_LIBRARY_CSS } from './editor/DesignLibrary.js';
@@ -149,12 +150,18 @@ export function designImprovementVariant(view: DesignImprovementView, round: Des
         ? round.review?.notes.slice(unpublished?.firstNote ?? round.publishedNoteCount ?? 0)
         : round.status === 'rejected' ? round.review.notes : undefined;
     const notes = [...published, ...(retainedNotes?.map((note, at) => ({ id: `retained-${at}`, ...note })) ?? [])];
-    const draftFrame = round.status === 'rejected' ? round.draft.frames[base.frameId] : undefined;
-    const judged = draftFrame && round.status === 'rejected' && resolveDesignRenderScene(round.draft,
-        { frameId: base.frameId, frameRevision: draftFrame.frameRevision, ...round.scene?.renderTarget }, round.scene?.breakpointProjection);
+    // The design, size and theme the Judge saw as a picture. Older runs kept no size and theme for a saved round.
+    const pictured = 'review' in round && (round.review?.basis === 'rendered' || round.review?.basis === 'draft-rendered');
+    const drawn = !pictured ? undefined : round.status === 'rejected' ? round.draft
+        : round.status === 'saved' && round.scene ? preview?.work : undefined;
+    const judgedScene = 'scene' in round ? round.scene : undefined;
+    const judgedWork = drawn && designWorkWithEffectiveViewports(drawn, judgedScene?.breakpointProjection);
+    const judgedFrame = judgedWork?.frames[base.frameId];
+    const judged = judgedWork && judgedFrame && resolveDesignRenderScene(judgedWork,
+        { frameId: base.frameId, frameRevision: judgedFrame.frameRevision, ...judgedScene?.renderTarget });
     const review = showReview && 'review' in round && round.review ? {
         review: { basis: round.review.basis, verdict: round.review.reason, notes,
-            ...(judged && judged.ok ? { scene: { modeId: judged.modeId, viewport: judged.viewport } } : {}) },
+            ...(judgedWork && judged?.ok ? { scene: { work: judgedWork, viewportId: judged.viewportId, modeId: judged.modeId, viewport: judged.viewport, tokens: judged.tokens } } : {}) },
     } : {};
     switch (round.status) {
         case 'running': {

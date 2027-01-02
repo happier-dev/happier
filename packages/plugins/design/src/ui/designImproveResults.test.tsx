@@ -13,7 +13,7 @@ import { createDesignPackageAssetV1, decodeDesignPackageV1, encodeDesignPackageV
 import { DesignWorkV1Schema } from '../artifacts/designWorkV1.js';
 import { DESIGN_PANEL_WORKFLOW, designPanelPublication } from '../workflows/designPanel.js';
 import type { DesignPanelVisitorTest } from '../workflows/designPanelVisitorTest.js';
-import { DESIGN_PANEL_IMPROVE_DRAFT_ID, DESIGN_PANEL_IMPROVE_JUDGE_ID, DESIGN_PANEL_IMPROVE_LOOP_ID, DESIGN_PANEL_KEEP_BEST_ID, DESIGN_PANEL_PREPARE_DRAFT_ID } from '../workflows/designPanelResults.js';
+import { DESIGN_PANEL_IMPROVE_DRAFT_ID, DESIGN_PANEL_IMPROVE_JUDGE_ID, DESIGN_PANEL_IMPROVE_LOOP_ID, DESIGN_PANEL_IMPROVE_SEED_ID, DESIGN_PANEL_KEEP_BEST_ID, DESIGN_PANEL_PREPARE_DRAFT_ID } from '../workflows/designPanelResults.js';
 import { resolveConfiguredWidgetInputs } from '../../../../../apps/cli/src/plugins/testkit/pluginHostContracts.testkit.js';
 import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 import { designDisplayedRevision } from './designDisplayedRevision.js';
@@ -139,6 +139,8 @@ async function mountImprovement(listed: readonly Readonly<{ value: string; label
     notePaused?: boolean;
     /** The person stopped the Run. */
     cancelled?: boolean;
+    /** The size and theme the Run had its pictures taken at. */
+    reviewScene?: Readonly<{ viewportId: string; modeId: string }>;
 }> = {}) {
     const home = options.home ?? await createDesignMixFixture({ targetSession: session });
     if (!options.home) onTestFinished(home.dispose);
@@ -185,10 +187,15 @@ async function mountImprovement(listed: readonly Readonly<{ value: string; label
             ...row, index: { ...row.index, lifecycle: options.capturePaused ? 'needs_attention' : 'failed' }, progress: { ...row.progress, invocationPath: { blockId: 'captureBase', scope: [] },
                 reason: { code: 'browser_media_unavailable', message: 'The starting picture could not be taken.' } },
         })) : options.laterBest ? [
+            ...(options.reviewScene ? roundRows(1, [{ blockId: DESIGN_PANEL_IMPROVE_SEED_ID, result: {
+                renderTarget: options.reviewScene, breakpointProjection } }]).map(row => ({
+                ...row, index: { ...row.index, id: 'seed', sequence: '1' },
+                progress: { ...row.progress, logicalInvocationRecordId: 'seed', invocationPath: { blockId: DESIGN_PANEL_IMPROVE_SEED_ID, scope: [] } },
+            })) : []),
             ...rejectedRound(1, headlines[0]!, asDrawn, revision, false, withPhoto(work(headlines[0]!, pinned('destination')))),
             ...roundRows(2, [{ blockId: DESIGN_PANEL_KEEP_BEST_ID, result: {
                 decision: 'done', better: true, reason: 'The plan names read faster.', basis: 'rendered',
-                notes: options.noteFailure ? [{ text: 'Keep the pricing terms together.' }] : [],
+                notes: options.noteFailure ? [{ text: 'Keep the pricing terms together.', anchor: { frameId, nodeId: 'card' } }] : [],
                 best: { revision: later, scene: work(headlines[1]!, pinned('destination')) },
             } }, ...((options.noteFailure || options.notePaused) ? [{ blockId: 'publishJudgeNote', result: undefined }] : [])]).map(row =>
                 row.progress.invocationPath.blockId !== 'publishJudgeNote' ? row : {
@@ -526,7 +533,17 @@ it('only a committed action saves a rejected round: Details shows its draft and 
     expect(starts[0]!.improve).toMatchObject({ ref, revision: home.revisions.get(ref.artifactId), frameId });
 });
 
-it.each(['Light', 'Dark'] as const)('keeps only the review that belongs to a promoted %s draft', async theme => {
+/** The review stays readable in every view; its pins are drawn only on the design as the review saw it. */
+const reviewView = (element: HTMLElement) => {
+    const review = element.querySelector('[aria-label="Design review"]');
+    return {
+        verdict: review?.textContent?.includes('The first version still reads more clearly.'),
+        reason: review?.textContent?.includes('The new headline wraps to three lines.'),
+        pins: review?.querySelectorAll('.dpc-note.pin').length,
+    };
+};
+
+it.each(['Light', 'Dark'] as const)('keeps the review of a promoted draft readable in %s and pins it only where it was judged', async theme => {
     const { displayedRound } = improvementDeviceState();
     const { home, ref, element, tabs, button, onRefine, saves } = await mountImprovement([], {
         themePreview: true, displayedRound,
@@ -543,15 +560,56 @@ it.each(['Light', 'Dark'] as const)('keeps only the review that belongs to a pro
     expect(onRefine).toHaveBeenCalledOnce();
     expect(saves).toHaveLength(1);
     expect(home.rows.get(ref.artifactId)!.frames[frameId]!.layerTree.nodes.copy).toMatchObject({ text: 'Team, the obvious choice' });
+    const readable = { verdict: true, reason: true };
+    expect(reviewView(element)).toEqual({ ...readable, pins: theme === 'Light' ? 1 : 0 });
     if (theme === 'Light') {
-        expect(review()?.textContent).toContain('The first version still reads more clearly.');
-        expect(review()?.textContent).toContain('The new headline wraps to three lines.');
-    } else {
-        expect(review()).toBeNull();
+        expect(button('Show this view')).toBeUndefined();
+        return;
     }
+    // The size and theme the review saw are one press away, and so is the way back.
+    const checked = () => element.querySelector('[role="radio"][aria-checked="true"]')?.getAttribute('aria-label');
+    await act(async () => button('Show this view')!.click());
+    expect(reviewView(element)).toEqual({ ...readable, pins: 1 });
+    expect(checked()).toBe('Light');
+    await act(async () => button('Back to your view')!.click());
+    expect(reviewView(element)).toEqual({ ...readable, pins: 0 });
+    expect(checked()).toBe('Dark');
 });
 
-it('keeps the promoted drawing at 412 pixels and removes its 390-pixel review and pins', async () => {
+it('says that a promoted draft was reviewed before its theme changed', async () => {
+    const { displayedRound } = improvementDeviceState();
+    const { home, ref, element, tabs, button, onRefine } = await mountImprovement([], {
+        themePreview: true, displayedRound,
+        readDisplayedRevision: (ref, options) => displayedRound.read(ref, ref.revision, options),
+    });
+    await act(async () => tabs()[1]!.click());
+    expect(reviewView(element).pins).toBe(1);
+    // Promotion saves the layers onto the latest Work and keeps the Work's theme.
+    const latest = home.rows.get(ref.artifactId)!;
+    latest.themeModes = latest.themeModes.map(mode => ({ ...mode, tokens: { '--sc-primary': '#E2603A' } }));
+    await act(async () => button('Refine')!.click());
+    expect(onRefine).toHaveBeenCalledOnce();
+    expect(reviewView(element)).toEqual({ verdict: true, reason: true, pins: 0 });
+    expect(element.querySelector('[aria-label="Design review"]')?.textContent).toContain('Reviewed before its theme changed');
+    await act(async () => button('Show this view')!.click());
+    expect(reviewView(element).pins).toBe(1);
+});
+
+it('pins the notes of a saved round only at the size it was judged at', async () => {
+    const { element, tabs, button } = await mountImprovement([], {
+        laterBest: true, noteFailure: true, reviewScene: { viewportId: 'bp-390', modeId: 'default' },
+    });
+    await act(async () => tabs()[2]!.click());
+    const review = () => element.querySelector('[aria-label="Design review"]');
+    await vi.waitFor(() => expect(review()?.textContent).toContain('Keep the pricing terms together.'));
+    expect(review()?.textContent).toContain('The plan names read faster.');
+    expect(review()?.textContent).toContain('Reviewed at 390 × 844');
+    expect(review()?.querySelector('.dpc-note.pin')).toBeNull();
+    await act(async () => button('Show this view')!.click());
+    expect(review()?.querySelector('.dpc-note.pin')).not.toBeNull();
+});
+
+it('keeps the promoted drawing at 412 pixels, and its 390-pixel review readable without the pins', async () => {
     const home = await createDesignMixFixture({ targetSession: session });
     onTestFinished(home.dispose);
     const { ref, revision } = pinned('destination');
@@ -573,7 +631,10 @@ it('keeps the promoted drawing at 412 pixels and removes its 390-pixel review an
     expect(card.onRefine).toHaveBeenCalledOnce();
     expect(home.rows.get(ref.artifactId)!.viewports[0]?.width).toBe(412);
     expect(home.rows.get(ref.artifactId)!.frames[frameId]!.layerTree.nodes.copy).toMatchObject({ text: 'Team, the obvious choice' });
-    expect(review()).toBeNull();
+    expect(reviewView(card.element)).toEqual({ verdict: true, reason: true, pins: 0 });
+    expect(review()?.textContent).toContain('Reviewed at 390 × 844');
+    await act(async () => card.button('Show this view')!.click());
+    expect(reviewView(card.element).pins).toBe(1);
 });
 
 it('saves a second rejected round on the revision the first save returned', async () => {

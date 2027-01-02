@@ -153,7 +153,7 @@ type DesignImproveSeedScene = z.output<typeof designImproveSeedScene>;
 type ImprovementRound = Readonly<{ round: number }> & (
     | Readonly<{ status: 'running'; startedAt: string; reason?: ImprovementFailure }>
     | Readonly<{ status: 'failed'; reason: { code: string; message?: string }; reviewFailed?: true }>
-    | Readonly<{ status: 'saved'; revision: z.infer<typeof ArtifactRevisionV1Schema>; review?: z.infer<typeof designPanelImproveReviewProjection>; publicationFailure?: NotePublicationFailure; publicationPause?: NotePublicationFailure; publishedNoteCount?: number }>
+    | Readonly<{ status: 'saved'; revision: z.infer<typeof ArtifactRevisionV1Schema>; review?: z.infer<typeof designPanelImproveReviewProjection>; publicationFailure?: NotePublicationFailure; publicationPause?: NotePublicationFailure; publishedNoteCount?: number; scene?: DesignImproveSeedScene }>
     | Readonly<{ status: 'rejected'; baseRevision: z.infer<typeof ArtifactRevisionV1Schema>; draft: z.infer<typeof DesignWorkV1Schema>;
         review: z.infer<typeof designPanelImproveReviewProjection>; saveFailure?: ImprovementFailure; scene?: DesignImproveSeedScene }>
 );
@@ -314,7 +314,7 @@ export function projectDesignImprovementFacts(revision: z.infer<typeof ArtifactR
             rounds.set(round, { round, status: 'failed', reason: saveFailure });
         } else if (review.better && !saveFailure) rounds.set(round, { round, status: 'saved', revision: bestRevision, review,
             publishedNoteCount: publishedNoteCounts.get(round) ?? 0,
-            ...(publicationFailure ? { publicationFailure } : {}), ...(publicationPause ? { publicationPause } : {}) });
+            ...(publicationFailure ? { publicationFailure } : {}), ...(publicationPause ? { publicationPause } : {}), ...(scene ? { scene } : {}) });
         else if (draft) rounds.set(round, { round, status: 'rejected', baseRevision: bestRevision, draft, review, ...(saveFailure ? { saveFailure } : {}), ...(scene ? { scene } : {}) });
     }
     return { bestRevision, saveRevision, lastStartedRound, ...(failure ? { failure } : {}), ...(pause ? { pause } : {}), rounds: [...rounds.values()].filter(row => row.status !== 'running' || !cancelled.has(row.round))

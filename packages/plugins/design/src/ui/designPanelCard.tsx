@@ -87,8 +87,8 @@ export type DesignPanelReview = Readonly<{
   /** The review's choice between rounds, in its own words. */
   verdict?: string;
   notes: readonly DesignPanelReviewNote[];
-  /** The viewport and theme the Judge used for the draft. */
-  scene?: DesignRenderSceneView;
+  /** The design as the Judge saw it: the drawing with its size and theme. */
+  scene?: DesignRenderSceneView & Readonly<{ work: DesignWorkV1; viewportId: string }>;
 }>;
 
 /** A Keep improving run: one design, its rounds as the tabs. */
@@ -725,7 +725,6 @@ export function DesignPanelCard(props: DesignPanelCardProps) {
   const previewBox = useDesignPreviewBox(!props.inDetails, props.density === 'B' && !props.mix && showPreview
     && !(props.tooLarge && !props.tooLarge.mixed));
   const previewModes = light && dark ? [[light, 'sun', 'light'], [dark, 'moon', 'dark']] as const : null;
-  const previewChoice = previewModes?.findIndex(([mode]) => mode.id === selectedMode) ?? -1;
   const { pickedHere, previousPicks } = useMemo(() => {
     const pickedHere: { layerId: string; label: string }[] = [];
     const previousPicks: DesignMixPart[] = [];
@@ -746,6 +745,8 @@ export function DesignPanelCard(props: DesignPanelCardProps) {
   // The review note whose part is shown, and whether a phone shows all the notes.
   const [shownNote, setShownNote] = useState<Readonly<{ variantId: string; noteId: string }> | null>(null);
   const [notesOpen, setNotesOpen] = useState(false);
+  // The design whose preview shows the size and theme the review judged, instead of the person's own.
+  const [reviewedViewOf, setReviewedViewOf] = useState<string | null>(null);
   const cardRef = useRef<HTMLElement>(null);
   const phase = props.mix ? 'mix' : props.selecting ? 'selecting' : 'ready';
   const shownPhase = useRef(phase);
@@ -893,13 +894,21 @@ export function DesignPanelCard(props: DesignPanelCardProps) {
     const viewport = focusWork && focus.frameId
       ? designPreviewViewport(focusWork, focus.frameId, reflowDesignPreview(previewBox.width)) : undefined;
     const shownFrame = focus.frameId && focusWork?.frames[focus.frameId];
-    const scene = focus.review?.scene;
+    const review = mix || (selecting && !historyUnavailable) ? undefined : focus.review;
+    const scene = showPreview ? review?.scene : undefined;
     const shownScene = scene && focusWork && focus.frameId && shownFrame && viewport && resolveDesignRenderScene(focusWork, {
       frameId: focus.frameId, frameRevision: shownFrame.frameRevision, viewportId: viewport.id, modeId: selectedMode ?? undefined,
     });
-    const review = mix || (selecting && !historyUnavailable)
-      || (showPreview && scene && (!shownScene || !shownScene.ok || !sameDesignRenderSceneView(scene, shownScene))) ? undefined : focus.review;
-    const notes = review ? designReviewNotes(review, focusWork, focus) : [];
+    // Pins point at parts of the drawing the review saw. In any other view its words stay and the pins don't.
+    const elsewhere = scene && !(shownScene && shownScene.ok && sameDesignRenderSceneView(scene, shownScene)) ? scene : undefined;
+    const judged = elsewhere && !selecting && reviewedViewOf === focus.id ? elsewhere : undefined;
+    const notes = review ? designReviewNotes(review, elsewhere && !judged ? undefined : judged?.work ?? focusWork, focus) : [];
+    const previewMode = judged?.modeId ?? selectedMode;
+    const previewChoice = previewModes?.findIndex(([mode]) => mode.id === previewMode) ?? -1;
+    const pickMode = (kind: 'light' | 'dark') => {
+      setReviewedViewOf(null);
+      setModeKind(kind);
+    };
     const shown = shownNote?.variantId === focus.id ? notes.find(({ note, part }) => part && note.id === shownNote.noteId)?.part : undefined;
     const keepImproving = props.onKeepImproving && !rounds?.running && ready
       ? () => props.onKeepImproving!(focus.id) : undefined;
@@ -956,6 +965,17 @@ export function DesignPanelCard(props: DesignPanelCardProps) {
                 </li>
               ) : null}
             </ol>
+          ) : null}
+          {elsewhere ? (
+            <p className="at">
+              <span>{shownScene && shownScene.ok && sameDesignRenderSceneView({ ...elsewhere, tokens: shownScene.tokens }, shownScene)
+                ? say('plugins.design.ui.reviewedBeforeThemeChanged', 'Reviewed before its theme changed')
+                : say('plugins.design.ui.reviewedAt', 'Reviewed at {scene}', { scene: [`${elsewhere.viewport.width} × ${elsewhere.viewport.height}`,
+                  elsewhere.work.themeModes.length > 1 ? elsewhere.work.themeModes.find(({ id }) => id === elsewhere.modeId)?.name : undefined].filter(Boolean).join(' · ') })}</span>
+              {selecting ? null : <button type="button" className="dpc-link" onClick={() => setReviewedViewOf(judged ? null : focus.id)}>
+                {judged ? say('plugins.design.ui.backToYourView', 'Back to your view') : say('plugins.design.ui.showReviewedView', 'Show this view')}
+              </button>}
+            </p>
           ) : null}
         </div>
       );
@@ -1041,9 +1061,9 @@ export function DesignPanelCard(props: DesignPanelCardProps) {
             keepImproving ? { icon: 'improve', text: say('plugins.design.ui.keepImproving', 'Keep improving…'), detail: say('plugins.design.ui.judgedRoundsOnAnyModel', 'Judged rounds on any model, in the background'), onPress: keepImproving } : null,
             ready && props.onFeedback ? { icon: 'comment', text: say('plugins.design.ui.feedback', 'Feedback'), onPress: () => props.onFeedback!(focus.id) } : null,
             light && dark ? {
-              icon: selectedMode === dark.id ? 'sun' : 'moon', narrow: true,
-              text: selectedMode === dark.id ? say('plugins.design.ui.show2', 'Show {name}', { name: light.name }) : say('plugins.design.ui.show2', 'Show {name}', { name: dark.name }),
-              onPress: () => setModeKind(selectedMode === dark.id ? 'light' : 'dark'),
+              icon: previewMode === dark.id ? 'sun' : 'moon', narrow: true,
+              text: previewMode === dark.id ? say('plugins.design.ui.show2', 'Show {name}', { name: light.name }) : say('plugins.design.ui.show2', 'Show {name}', { name: dark.name }),
+              onPress: () => pickMode(previewMode === dark.id ? 'light' : 'dark'),
             } : null,
             props.onStop ? { icon: 'stop', text: say('plugins.design.ui.stopDrawing', 'Stop drawing'), onPress: props.onStop } : null,
             ...restoring,
@@ -1176,17 +1196,17 @@ export function DesignPanelCard(props: DesignPanelCardProps) {
             <span className="sp" />
             {previewModes ? (
               <div className="dce-dir dpc-wide" role="radiogroup" aria-label={say('plugins.design.ui.previewMode', 'Preview mode')}
-                onKeyDown={event => moveSegmentedChoice(event, previewChoice, previewModes.length, next => setModeKind(previewModes[next]![2]))}>
+                onKeyDown={event => moveSegmentedChoice(event, previewChoice, previewModes.length, next => pickMode(previewModes[next]![2]))}>
                 {previewModes.map(([mode, icon, kind], index) => (
                   <button
                     key={kind}
                     type="button"
                     role="radio"
-                    aria-checked={selectedMode === mode.id}
+                    aria-checked={previewMode === mode.id}
                     tabIndex={index === Math.max(previewChoice, 0) ? 0 : -1}
                     aria-label={mode.name}
-                    className={selectedMode === mode.id ? 'on' : ''}
-                    onClick={() => setModeKind(kind)}
+                    className={previewMode === mode.id ? 'on' : ''}
+                    onClick={() => pickMode(kind)}
                   >
                     <DesignIcon name={icon} />
                   </button>
@@ -1258,15 +1278,15 @@ export function DesignPanelCard(props: DesignPanelCardProps) {
               <div className={arrived ? 'dpc-arrive' : undefined} onAnimationEnd={() => waited.current.delete(focus.id)}>
                 <MeasuredDesignFramePreview
                   box={previewBox}
-                  work={focusWork}
+                  work={judged?.work ?? focusWork}
                   frameId={focus.frameId}
-                  modeId={selectedMode}
+                  modeId={previewMode}
                   height={previewHeight}
                   fit={props.inDetails ? 'width' : 'contain'}
-                  viewport={viewport}
+                  viewport={judged ? designPreviewViewport(judged.work, focus.frameId, false, judged.viewportId) : viewport}
                   resolveAsset={focus.resolveAsset ?? props.resolveAsset}
                   fonts={focus.fonts}
-                  pick={pick}
+                  pick={judged ? undefined : pick}
                   ring={sheetPresentation && pressed ? { layerId: pressed.layerId, label: pressed.name }
                     : shown ? { layerId: shown.layerId, label: shown.name } : undefined}
                 />
@@ -1443,6 +1463,7 @@ export const DESIGN_PANEL_CARD_CSS = `
 .dpc-rvw .hd .m::before{content:'·';margin-right:6px}
 .dpc-rvw .keep{white-space:nowrap}
 .dpc-rvw .vd{margin:0;color:var(--dce-text);text-wrap:pretty}
+.dpc-rvw .at{display:flex;flex-wrap:wrap;align-items:baseline;gap:2px 10px;margin:0;font-variant-numeric:tabular-nums}
 .dpc-rvw .ns{list-style:none;margin:0;padding:0;display:flex;flex-direction:column}
 .dpc-note{display:flex;align-items:flex-start;gap:8px;box-sizing:border-box;width:calc(100% + 12px);margin:0 -6px;padding:2px 6px;border-radius:6px;font:inherit;color:inherit;text-align:left;text-wrap:pretty}
 .dpc-note.pin{cursor:pointer}

@@ -7,10 +7,11 @@ import { designFrameViewports, designViewports } from '../ui/editor/designWorkPr
 
 export const DEFAULT_DESIGN_RENDER_MODE = 'default';
 
-export type DesignRenderSceneView = Readonly<{ modeId: string; viewport: Readonly<{ width: number; height: number }> }>;
+export type DesignRenderSceneView = Readonly<{ modeId: string; viewport: Readonly<{ width: number; height: number }>; tokens?: DesignTokenModeV1['tokens'] }>;
 
 export function sameDesignRenderSceneView(first: DesignRenderSceneView, second: DesignRenderSceneView) {
-    return first.modeId === second.modeId && pluginJsonValuesEqual(first.viewport, second.viewport);
+    return first.modeId === second.modeId && pluginJsonValuesEqual(first.viewport, second.viewport)
+        && pluginJsonValuesEqual(first.tokens ?? {}, second.tokens ?? {});
 }
 
 export function resolveDesignFrameModeId(savedModeId?: string, overrideModeId?: string | null, fallbackModeId?: string | null) {
