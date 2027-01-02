@@ -1779,12 +1779,12 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
                 { name: '$version', id: visitorId, actorId: visitorId, versionContext: [{ ...context, outcome: 'assigned' }] },
                 ...(autoKeep ? [{ name: '$version', id: `shown-${visitorId}`, actorId: visitorId,
                     versionContext: [{ ...context, outcome: 'shown' }] }] : []),
-                ...(autoKeep && (versionId === 'b' || (missingPageEvent && index === 1)) ? [{ name: 'purchase', id: `purchase-${visitorId}`, actorId: visitorId,
-                    versionContext: [context] }] : []),
                 ...(missingPageEvent && index === 0 ? [{
                     name: PAGE_EVENT_MISSING_ANALYTICS_NAME_V1, id: `missing-${visitorId}`, actorId: visitorId,
                     properties: { ruleId: 'buy-button', event: 'purchase', path: '/' }, versionContext: [context],
                 }] : []),
+                ...(autoKeep && (versionId === 'b' || (missingPageEvent && index <= 1)) ? [{ name: 'purchase', id: `purchase-${visitorId}`, actorId: visitorId,
+                    path: '/thanks', versionContext: [context] }] : []),
             ];
         });
         loseInsertResponse = mode === 'stop with writes pending';

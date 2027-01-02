@@ -27,6 +27,23 @@ describe('visitor version comparison', () => {
             .toMatchObject({ case: 'missing-evidence', keepVersion: null });
     });
 
+    it('shows the mean of known amounts and withholds a decision on incomplete evidence', () => {
+        const goal = { ...rate, kind: 'amount', unit: 'EUR', valueProperty: 'amount' } as const;
+        const versions = input.versions.slice(0, 2).map(version => ({ ...version, share: 5000 }));
+        const rows = [row('A', 100, 0), row('B', 100, 0)].map((sample, index) => ({
+            ...sample, measures: index === 0
+                ? [{ n: 99, sum: 198, squares: 396, missing: 1 }]
+                : [{ n: 100, sum: 700, squares: 5000, missing: 0 }],
+        }));
+        const query = { ...input, versions, goal, limits: [{ measure: goal, permittedWorsening: 0 }] };
+        expect(compareVersions(query, rows.map(sample => ({ ...sample, measures: [...sample.measures, ...sample.measures] }))))
+            .toMatchObject({ case: 'missing-evidence', keepVersion: null,
+                goals: [{ versions: [{ n: 99, value: 2, range: null }, { n: 100, value: 7 }],
+                    contrasts: [{ difference: null, range: null }] }],
+                limits: [{ contrasts: [{ difference: null, range: null, judgment: 'uncertain' }] }],
+            });
+    });
+
     it('holds a decision when the display failed in both versions or latency was only partly measured', () => {
         const versions = input.versions.slice(0, 2).map(version => ({ ...version, share: 5000 }));
         const rates = [row('A', 1000, 30), row('B', 1000, 100)];

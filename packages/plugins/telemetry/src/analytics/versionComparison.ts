@@ -72,7 +72,7 @@ export function isCountMeasure(measure: VersionMeasure): measure is Extract<Vers
 }
 
 export function estimateValue({ n, sum, missing }: Omit<VisitorMoments, 'squares'>, measure?: VersionMeasure): number | null {
-    return n && (!missing || (measure && isCountMeasure(measure))) && Number.isFinite(sum) ? sum / n : null;
+    return n && (!missing || (measure && measure.kind !== 'latency')) && Number.isFinite(sum) ? sum / n : null;
 }
 
 function estimate(sample: VisitorMoments, measure: VersionMeasure | undefined, z: number, unversionedEvents?: number) {

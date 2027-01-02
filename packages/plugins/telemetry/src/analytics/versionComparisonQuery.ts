@@ -35,14 +35,16 @@ function visitorMeasures(measures: readonly VersionMeasure[], dialect: Dialect) 
         const matchStep = (step: NonNullable<VersionMeasure['step']>, index = i) =>
             `${inWindow} AND (${dialect.matches(step, index)})`;
         const countMatches = (match: string) => `SUM(CASE WHEN ${match} THEN 1 ELSE 0 END)`;
+        // A missing event report is settled for its page view. An arrival on another view cannot clear it.
+        const hasPageGap = (event: string) => {
+            const missing = matchStep({
+                event: missingEventName, propertyFilter: { key: 'event', value: event },
+            }, measures.length + i);
+            return `MAX(CASE WHEN ${missing} THEN 1 ELSE 0 END) = 1`;
+        };
         if (isCountMeasure(measure)) {
             const count = countMatches(matchStep(measure.step));
-            const missing = matchStep({
-                event: missingEventName, propertyFilter: { key: 'event', value: measure.step.event },
-            }, measures.length + i);
-            // Only a qualifying arrival in this visitor's row can resolve its missing report.
-            return `CASE WHEN ${count} = 0 AND MAX(CASE WHEN ${missing} THEN 1 ELSE 0 END) = 1
-                THEN NULL ELSE ${count} END AS value${i}`;
+            return `CASE WHEN ${hasPageGap(measure.step.event)} THEN NULL ELSE ${count} END AS value${i}`;
         }
         const { step, valueProperty } = measure;
         if (step === null || valueProperty === null) return `NULLIF(0.0, 0.0) AS value${i}`;
@@ -52,8 +54,8 @@ function visitorMeasures(measures: readonly VersionMeasure[], dialect: Dialect) 
         const value = measure.kind === 'amount' ? `COALESCE(SUM(${sample}), 0)`
             : `${{ mean: 'AVG', minimum: 'MIN', maximum: 'MAX' }[measure.summary]}(${sample})`;
         // A qualifying event missing its value is unknown. A visitor without a latency measurement is also unknown.
-        const missing = `COUNT(${sample}) < ${count}${measure.kind === 'latency' ? ` OR COUNT(${sample}) = 0` : ''}`;
-        return `CASE WHEN ${missing} THEN NULL ELSE ${value} END AS value${i}`;
+        const missingValue = `COUNT(${sample}) < ${count}${measure.kind === 'latency' ? ` OR COUNT(${sample}) = 0` : ''}`;
+        return `CASE WHEN ${hasPageGap(step.event)} OR ${missingValue} THEN NULL ELSE ${value} END AS value${i}`;
     });
     return {
         columns,

@@ -405,38 +405,93 @@ function storeContract(open: () => Promise<StoreFixture>) {
             { key: 'Safari', versions: [{ value: 0 }, { value: 1 }] },
         ] });
 
-        await store.ingest(partition, [{ ...event('same-visitor', 'buy', 'A', 0, at(0) + 2), path: '/thanks' }]);
-        expect.soft(await read()).toMatchObject({ case: 'one-winner', keepVersion: 'B',
-            goals: [{ versions: [{ n: 12, value: 2 / 12 }, { n: 12, value: 1 }] }, {}] });
-
-        const belowMinimum = await store.queryVersionComparison({ ...input, goal: { ...goal, minimumEvents: 2 } });
-        expect.soft(belowMinimum.goals[0]?.versions).toMatchObject([{ n: 12, value: 0 }, { n: 12, value: 0 }]);
-
         const refunds = { ...frequency, id: 'refunds', direction: 'lower', step: { event: 'refund' } } as const;
-        const exploratory = await store.queryVersionComparison({ ...input, furtherGoals: [refunds] });
+        await store.ingest(partition, Array.from({ length: 12 }, (_, i) => event('purchase-' + i, 'purchase', 'B', i)));
+        const completeGoalInput = { ...input, goal: { ...goal, step: { event: 'purchase' } } };
+        const exploratory = await store.queryVersionComparison({ ...completeGoalInput, furtherGoals: [refunds] });
         expect.soft(exploratory).toMatchObject({ case: 'one-winner', keepVersion: 'B',
             goals: [{}, { versions: [{ n: 11, value: 0, range: null }, { value: 0 }] }] });
 
         const limits = [{ permittedWorsening: 1, measure: refunds }];
-        const guarded = await store.queryVersionComparison({ ...input, limits });
+        const guarded = await store.queryVersionComparison({ ...completeGoalInput, limits });
         expect.soft(guarded).toMatchObject({ case: 'limit-uncertain', keepVersion: null,
             limits: [{ versions: [{ n: 11, value: 0, range: null }, { value: 0 }], contrasts: [{ judgment: 'uncertain' }] }] });
 
         await store.ingest(partition, [
-            event('refund-counted-by-visitor-with-gap', 'refund', 'A', 0, at(0) + 2),
             ...Array.from({ length: 12 }, (_, i) => [
                 { ...event('C-assigned-' + i, '$version', 'C', i, at(i)),
                     versionContext: [{ ...context('C', i), outcome: 'assigned' as const }] },
                 { ...event('C-shown-' + i, '$version', 'C', i, at(i)),
                     versionContext: [{ ...context('C', i), outcome: 'shown' as const }] },
             ]).flat(),
-            { ...report('missing-limit-in-C', 'refund'), versionContext: [context('C', 0)] },
+            event('chargeback-in-A', 'chargeback', 'A', 0, at(0) + 2),
+            { ...report('missing-limit-in-C', 'chargeback'), versionContext: [context('C', 0)] },
         ]);
-        const three = await store.queryVersionComparison({ ...input, limits,
+        const three = await store.queryVersionComparison({ ...completeGoalInput,
+            limits: [{ ...limits[0]!, measure: { ...refunds, step: { event: 'chargeback' } } }],
             versions: ['A', 'B', 'C'].map((version, i) => ({ version, share: i === 0 ? 3334 : 3333, needed: 12 })),
         });
         expect.soft(three).toMatchObject({ case: 'one-winner', keepVersion: 'B',
             limits: [{ contrasts: [{ version: 'B', judgment: 'within' }, { version: 'C', judgment: 'uncertain' }] }] });
+
+        await store.ingest(partition, [{ ...event('same-visitor', 'buy', 'A', 0, at(0) + 2), path: '/thanks' }]);
+        expect.soft(await read()).toMatchObject({ case: 'missing-evidence', keepVersion: null,
+            goals: [0, 1].map(() => ({ versions: [{ n: 11, value: 1 / 11, range: null }, { n: 12, value: 1 }],
+                contrasts: [{ difference: null, range: null }] })) });
+        const belowMinimum = await store.queryVersionComparison({ ...input, goal: { ...goal, minimumEvents: 2 } });
+        expect.soft(belowMinimum.goals[0]?.versions).toMatchObject([{ n: 11, value: 0 }, { n: 12, value: 0 }]);
+    });
+
+    it('shows known amounts across a missing visit and an arrival with no number', async () => {
+        const { store } = fixture;
+        const test = { kind: 'test' as const, testId: 'checkout', round: 1, allocationRevision: 1 };
+        const event = (visitorId: string, version: string, name: string, offset: number, properties?: AnalyticsEventV1['properties']): AnalyticsEventV1 => ({
+            id: visitorId + '-' + offset, name, at: start + offset, path: offset === 2 ? '/checkout' : '/thanks', properties,
+            versionContext: [{ ...test, version, visitorId, ...(offset === 0 ? { outcome: 'assigned' as const }
+                : offset === 1 ? { outcome: 'shown' as const } : {}) }],
+        });
+        const amounts = { id: 'euros', kind: 'amount', unit: 'EUR', direction: 'higher', valueProperty: 'value',
+            step: { event: 'buy' }, windowMs: minute } as const;
+        const latency = { ...amounts, id: 'time', kind: 'latency', summary: 'mean', unit: 'ms',
+            direction: 'lower', step: { event: 'timed' } } as const;
+        const input = {
+            ...test, partition, enrollmentStartsAt: start, enrollmentEndsAt: now, evidenceEndsAt: now, readAt: now,
+            state: 'running' as const, mode: 'concurrent' as const,
+            versions: ['A', 'B'].map(version => ({ version, share: 5000, needed: 4 })),
+            goal: amounts, furtherGoals: [], limits: [], gaps: [],
+        };
+        await store.ingest(partition, ['A', 'B'].flatMap(version => [0, 1, 2, 3].flatMap(index => [
+            event(version + index, version, '$version', 0), event(version + index, version, '$version', 1),
+        ])));
+        await store.ingest(partition, [
+            event('A0', 'A', 'buy', 3, { value: 100 }),
+            event('A2', 'A', 'buy', 3, { value: 8 }),
+            event('B0', 'B', 'buy', 3, { value: 12 }),
+            ...[0, 1, 2, 3].map(index => event('A' + index, 'A', 'timed', 4, { value: 8 })),
+            ...[0, 1, 2, 3].map(index => event('B' + index, 'B', 'timed', 4, { value: 12 })),
+        ]);
+        expect(await store.queryVersionComparison(input)).toMatchObject({
+            goals: [{ versions: [{ n: 4, value: 27 }, { n: 4, value: 3 }] }],
+        });
+        const mark = (visitor: string, name: string, offset = 2) =>
+            event(visitor, 'A', PAGE_EVENT_MISSING_ANALYTICS_NAME_V1, offset, { ruleId: 'target', event: name });
+        await store.ingest(partition, [mark('A0', 'buy'), event('A1', 'A', 'buy', 3), mark('A0', 'timed', 5)]);
+        const partial = { n: 2, value: 4, range: null };
+        expect.soft(await store.queryVersionComparison({ ...input, furtherGoals: [latency] })).toMatchObject({
+            case: 'missing-evidence', keepVersion: null,
+            goals: [
+                { versions: [partial, { n: 4, value: 3 }], contrasts: [{ difference: null, range: null }],
+                    series: [{ versions: [partial, { n: 4, value: 3 }] }] },
+                { versions: [{ n: 3, value: null, range: null }, { n: 4, value: 12 }] },
+            ],
+            cohorts: [{ versions: [{ assigned: 4, goal: 4 }, { assigned: 4, goal: 3 }] }],
+        });
+        expect.soft(await store.queryVersionBreakdown({ ...input, dimension: 'entry', limit: 10 })).toMatchObject({
+            rows: [{ key: '/thanks', versions: [{ assigned: 4, value: 4 }, { assigned: 4, value: 3 }] }],
+        });
+        await store.ingest(partition, [mark('A1', 'buy'), mark('A2', 'buy'), mark('A3', 'buy')]);
+        expect(await store.queryVersionComparison(input)).toMatchObject({ case: 'missing-evidence', keepVersion: null,
+            goals: [{ versions: [{ n: 0, value: null, range: null }, { n: 4, value: 3 }] }] });
     });
 
     it('holds a flag guard when a counted part is missing', async () => {
@@ -466,8 +521,8 @@ function storeContract(open: () => Promise<StoreFixture>) {
         await store.ingest(partition, [
             { id: 'same-visitor', at: start + 2, name: 'failed', versionContext: [context('old', 0)] },
         ]);
-        expect(await read()).toMatchObject({ limits: [{ judgment: 'within',
-            versions: [{ n: 30, value: 2 / 30 }, { n: 30, value: 1 / 30 }] }] });
+        expect(await read()).toMatchObject({ limits: [{ judgment: 'uncertain',
+            versions: [{ n: 29, value: 1 / 29 }, { n: 30, value: 1 / 30 }] }] });
     });
 
     it('reads cumulative test numbers from first assignments and event context', async () => {
