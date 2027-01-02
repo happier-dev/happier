@@ -399,11 +399,6 @@ export type PluginDevLoopActionResultById = {
         autoLinkSourceResult?: undefined | ActionDtoShape_69cbb45836d196dd | {
             ok: true;
             rows: {
-                agent: ActionDtoShape_ced0351403049665;
-                sourceDisplayLabel: string;
-                enabled: boolean;
-                canChange: boolean;
-                machineId: string;
                 qualifiedIdentity: {
                     v: 1;
                     agent: ActionDtoShape_ced0351403049665;
@@ -412,6 +407,11 @@ export type PluginDevLoopActionResultById = {
                         contractVersion: 1;
                     };
                 };
+                agent: ActionDtoShape_ced0351403049665;
+                sourceDisplayLabel: string;
+                enabled: boolean;
+                canChange: boolean;
+                machineId: string;
                 sourcePolicyId: string;
             }[];
         };

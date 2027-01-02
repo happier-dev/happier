@@ -1095,6 +1095,7 @@ export type WorkflowsActionResultById = {
                     attempt: string;
                     logicalInvocationRecordId: string;
                     frame?: ActionDtoShape_040dfd5c1ae1db7f;
+                    stepOrdinal?: string | undefined;
                     definitionRevision?: number | undefined;
                     stepProgress?: ActionDtoShape_57600fbf89097973;
                     destinationSnapshotDigest?: string | undefined;
@@ -1203,6 +1204,7 @@ export type WorkflowsActionResultById = {
                 attempt: string;
                 logicalInvocationRecordId: string;
                 frame?: ActionDtoShape_040dfd5c1ae1db7f;
+                stepOrdinal?: string | undefined;
                 definitionRevision?: number | undefined;
                 stepProgress?: ActionDtoShape_57600fbf89097973;
                 destinationSnapshotDigest?: string | undefined;
@@ -1597,6 +1599,9 @@ export type WorkflowsActionResultById = {
             testSelection?: ActionDtoShape_9e3b00e1d6a837d6;
             repeatSettings?: ActionDtoShape_7218b3e7cfbb4303;
             pullRequestPublication?: ActionDtoShape_e801b1c65c2c52bb;
+            locatorRepairSearch?: undefined | {
+                code: string;
+            };
             subject?: ActionDtoShape_6ab95c9fdd88ec7a;
             roleOverrides?: ActionDtoShape_61f0536b49aef100;
         } | {
@@ -2107,6 +2112,9 @@ export type WorkflowsActionResultById = {
             testSelection?: ActionDtoShape_9e3b00e1d6a837d6;
             repeatSettings?: ActionDtoShape_7218b3e7cfbb4303;
             pullRequestPublication?: ActionDtoShape_e801b1c65c2c52bb;
+            locatorRepairSearch?: undefined | {
+                code: string;
+            };
             subject?: ActionDtoShape_6ab95c9fdd88ec7a;
             roleOverrides?: ActionDtoShape_61f0536b49aef100;
         };
@@ -2123,6 +2131,9 @@ export type WorkflowsActionResultById = {
             terminalCancellation?: 'child_cancelled' | undefined;
             definitionRevision?: number | undefined;
             pullRequestPublication?: ActionDtoShape_e801b1c65c2c52bb;
+            locatorRepairSearch?: undefined | {
+                code: string;
+            };
             workCapacityShareV1?: number | undefined;
             runSandboxProjectFiles?: ActionDtoShape_c80dfd955273de99;
             endFingerprint?: string | undefined;
@@ -2521,6 +2532,7 @@ export type WorkflowsActionResultById = {
                 attempt: string;
                 logicalInvocationRecordId: string;
                 frame?: ActionDtoShape_040dfd5c1ae1db7f;
+                stepOrdinal?: string | undefined;
                 definitionRevision?: number | undefined;
                 stepProgress?: ActionDtoShape_57600fbf89097973;
                 destinationSnapshotDigest?: string | undefined;
@@ -2573,6 +2585,7 @@ export type WorkflowsActionResultById = {
                 attempt: string;
                 logicalInvocationRecordId: string;
                 frame?: ActionDtoShape_040dfd5c1ae1db7f;
+                stepOrdinal?: string | undefined;
                 definitionRevision?: number | undefined;
                 stepProgress?: ActionDtoShape_57600fbf89097973;
                 destinationSnapshotDigest?: string | undefined;
@@ -2636,6 +2649,7 @@ export type WorkflowsActionResultById = {
                 attempt: string;
                 logicalInvocationRecordId: string;
                 frame?: ActionDtoShape_040dfd5c1ae1db7f;
+                stepOrdinal?: string | undefined;
                 definitionRevision?: number | undefined;
                 stepProgress?: ActionDtoShape_57600fbf89097973;
                 destinationSnapshotDigest?: string | undefined;
