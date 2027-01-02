@@ -44,6 +44,8 @@ export function createDetachedRunTeamCredentialProviderBindingPreparer(
       consumer: { kind: 'execution_run', executionRunId: request.runId },
       ...(request.providerSettingsOperationContext
         ? { providerSettingsOperationContext: request.providerSettingsOperationContext } : {}),
+      ...(request.lentDirectMaterial ? { lentDirectMaterial: request.lentDirectMaterial } : {}),
+      ...(request.acceptedDirectSelection ? { acceptedDirectSelection: request.acceptedDirectSelection } : {}),
       signal: lifetime.signal,
     });
     return Object.freeze({

@@ -19,7 +19,7 @@ import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { HomeGovernanceProjectionV1Schema } from '@happier-dev/protocol/home/governance/projection';
 import { MachineAccessGrantsListResponseV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import { ProviderConnectionIdSchema, normalizeCustomProviderTemplateV1 } from '@happier-dev/protocol/providers';
-import { DaemonProviderModelProjectionResponseV1Schema } from '@happier-dev/protocol/rpc/providers';
+import { DaemonProviderConnectionsDescribeResponseV1Schema, DaemonProviderModelProjectionResponseV1Schema } from '@happier-dev/protocol/rpc/providers';
 import { ActionOperationListV1ResponseSchema, type ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
 import { bindMachineAccessActionHttpRequestV1 } from '@happier-dev/protocol/actions/machineAccessActionFamily';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
@@ -61,6 +61,12 @@ import { CrewActionOutputSchemasV1 } from '@happier-dev/protocol/sessions/crews/
 import { SessionForkRpcSuccessSchema } from '@happier-dev/protocol/sessions/fork';
 import { SessionMessageSendResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { TeamCreationResultV1Schema } from '@happier-dev/protocol/teams/projections';
+import { PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH } from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
+import { TeamCredentialResourceDiscoveryPageV1Schema, TeamCredentialResourceEntitledPageV1Schema, TeamCredentialResourceSummaryV1Schema, teamCredentialDisplayNamePrivateLabelBindingV1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
+import { sessionModelSelectionV2TeamBindingIntent } from '@happier-dev/protocol/providers/selection/v2';
+import { readOwnAccountXWingPublicKey } from '../../../../apps/cli/src/api/encryption/resourceDataKey';
+import { prepareCliPrivateLabel } from '../../../../apps/cli/src/api/privateLabels';
+import type { TeamCredentialProviderApplicationQueryV1 } from '@happier-dev/protocol/teams/credentials/providerModelCatalogV1';
 import { createCredentialedAccountArtifactStore } from '../../../../apps/cli/src/api/artifacts/accountArtifactStore';
 import { runWithServerHttpBaseUrl } from '../../../../apps/cli/src/api/client/serverHttpBaseUrl';
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
@@ -157,7 +163,7 @@ async function readRunner(homeDir: string, sessionId: string): Promise<{ pid: nu
 
 /** An encrypted guest with their own AI account, and somebody else's computer they may use fully. */
 async function shareComputer(scenario: 'auth-refused-while-stale-key' | 'echo-user-text' | 'review-json' | 'session-mcp-tool', workspaceDir?: string,
-  guestJourney?: Readonly<{ mode?: 'plain' | 'e2ee'; holdProviderReceipt?: true; ownComputer?: true; plainOwner?: true; providers?: true; approveInstallationWithRecoveryKey?: true; existingTerminal?: true; receiverQuietPolicy?: true; holdSessionStart?: true; inferenceUrl?: string; captureReviewSignIn?: true; ownerClaudeKey?: string }>) {
+  guestJourney?: Readonly<{ mode?: 'plain' | 'e2ee'; holdProviderReceipt?: true; ownComputer?: true; plainOwner?: true; providers?: true; approveInstallationWithRecoveryKey?: true; existingTerminal?: true; receiverQuietPolicy?: true; holdSessionStart?: true; inferenceUrl?: string; captureReviewSignIn?: true; ownerClaudeKey?: string; directModelLoan?: true }>) {
   onTestFinished(installPersonFirstUseAnswerBoundary());
   onTestFinished(installPersonTransientConfirmationBoundary());
   onTestFinished(installBundledPluginUiDeclarationsForTests([await readClaudeSignInDeclaration()]));
@@ -204,6 +210,12 @@ async function shareComputer(scenario: 'auth-refused-while-stale-key' | 'echo-us
       requestObservation: { captureResponseBody: ({ path }) => reviewFailurePath.test(path) },
     } : {}) }),
     serverEnv: {
+      ...(guestJourney?.directModelLoan ? {
+        HAPPIER_FEATURE_TEAMS__ENABLED: '1',
+        HAPPIER_FEATURE_TEAMS_CREDENTIAL_RESOURCES__ENABLED: '1',
+        HAPPIER_FEATURE_SOCIAL_FRIENDS__ENABLED: '1',
+        HAPPIER_FEATURE_SOCIAL_FRIENDS__ALLOW_USERNAME: '1',
+      } : {}),
       ...(guestJourney?.mode ? { HAPPIER_SERVER_LOG_FORMAT: 'json' } : {}),
       ...(plainOwner ? { HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional' } : {}),
       ...(plainGuest ? { HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE: 'plain' } : {}),
@@ -233,10 +245,12 @@ async function shareComputer(scenario: 'auth-refused-while-stale-key' | 'echo-us
   const owner = await fixture.createAccount('owner', accountMode);
   const guest = mixedModeGuest ?? (guestJourney?.ownComputer ? owner : await fixture.createAccount('guest', accountMode));
   if (!homeOwner) await fixture.claimHomeOwner(owner);
+  let sharedTeamId: string | undefined;
   if (guest !== owner) {
     const teamOwner = homeOwner ?? owner;
     const team = TeamCreationResultV1Schema.parse(await accept(teamOwner, 'teams.create', { v: 1, name: 'Shared computer',
       initialOwnerAccountId: accountIdOf(teamOwner), requestKey: randomUUID() }));
+    sharedTeamId = team.id;
     for (const member of homeOwner ? [owner, guest] : [guest]) {
       await accept(teamOwner, 'teams.members.add', { v: 1, teamId: team.id, accountId: accountIdOf(member), role: 'member', historyAccess: 'all_existing' });
     }
@@ -308,7 +322,7 @@ Server.prototype.emit = function(event, ...args) {
   const connectedServices: Awaited<ReturnType<typeof connectEncryptedClaudeAccount>> = plainGuest || mixedModeGuest
     ? { v: 2, bindingsByServiceId: {} }
     : await connectEncryptedClaudeAccount(fixture.server.baseUrl, guest);
-  return { fixture, owner, guest, agent, machine, connectedServices, testDir, releaseProviderReceipt };
+  return { fixture, owner, guest, agent, machine, connectedServices, testDir, releaseProviderReceipt, sharedTeamId };
 }
 
 function guestCalls(execute: Execute, { machine, connectedServices }: Awaited<ReturnType<typeof shareComputer>>) {
@@ -3690,6 +3704,151 @@ it.each(['e2ee', 'plain'] as const)('starts a detached Review with the guest’s
   await expect.soft(start(guest, 'Review with the guest Preset.', guestPreset), 'guest Preset').resolves.toBeDefined();
   await expect.soft(start(guest, 'Review without a Preset.'), 'guest without a Preset').resolves.toBeDefined();
   expect(await filesContaining(machine.homeDir, [ownerSecret, guestSecret])).toEqual([]);
+}, 480_000);
+
+it.each([
+  { kind: 'Review', audience: 'personal', mode: 'e2ee' },
+  { kind: 'Run', audience: 'personal', mode: 'e2ee' },
+  { kind: 'Run', audience: 'Team', mode: 'e2ee' },
+  { kind: 'Review', audience: 'personal', mode: 'plain' },
+  { kind: 'Run', audience: 'personal', mode: 'plain' },
+  { kind: 'Run', audience: 'Team', mode: 'plain' },
+] as const)('runs a detached CLI $kind with the same $audience direct model lent to the $mode guest’s Session', async ({ kind, audience, mode }) => {
+  const workspaceDir = createRunDirs({ runLabel: 'core' }).testDir('guest-direct-model-review');
+  await initGitRepo({ repoDir: workspaceDir });
+  await writeFile(join(workspaceDir, 'README.md'), 'Committed line\n');
+  execGit(workspaceDir, ['add', 'README.md']);
+  execGit(workspaceDir, ['commit', '-m', 'Create the Review baseline']);
+  await writeFile(join(workspaceDir, 'README.md'), 'Changed line\n');
+
+  const shared = await shareComputer('review-json', workspaceDir, {
+    ...(mode === 'plain' ? { mode } : { approveInstallationWithRecoveryKey: true }), providers: true, directModelLoan: true,
+  });
+  const { fixture, owner, guest, machine, agent, sharedTeamId } = shared;
+  const teamId = audience === 'Team' ? sharedTeamId : null;
+  if (teamId === undefined) throw new Error('Missing fixture Team');
+  onTestFailed(() => printReviewWorkflowDiagnostics(shared));
+  const ownerId = accountIdOf(owner);
+  const guestId = accountIdOf(guest);
+  const { baseUrl } = fixture.server;
+  const { machineId } = machine.target;
+  const ownerActions = await owner.actionsFromEnrolledCli(machine);
+  const ownerAction = async (actionId: ActionId, input: unknown) => {
+    const result = await ownerActions.executeReviewed(actionId, input, { presentUserConfirmation: { actionId } });
+    if (!result.ok) throw new Error(`${actionId}: ${result.errorCode}`);
+    return result.result;
+  };
+  await setUsername(baseUrl, owner.auth.token, 'direct_model_review_lender');
+  await setUsername(baseUrl, guest.auth.token, 'direct_model_review_guest');
+  await addFriend(baseUrl, owner.auth.token, guestId);
+  await addFriend(baseUrl, guest.auth.token, ownerId);
+  const connectionId = ProviderConnectionIdSchema.parse('pc_direct_model_review');
+  const modelId = 'claude-opus-5-5';
+  const { secretId } = PERSONAL_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1['secrets.create'].parse(await ownerAction('secrets.create', {
+    name: 'Lender Provider key', kind: 'apiKey', value: randomUUID(),
+  }));
+  const template = normalizeCustomProviderTemplateV1({
+    name: 'Lender Provider', protocol: 'anthropic', baseUrl: 'http://127.0.0.1:19091/v1', catalog: 'manual', credentialStyle: 'bearer',
+  });
+  expect(await ownerAction('providers.connections.create_custom', {
+    action: 'createCustom', connectionId, savedSecretId: secretId, enable: true, machineId, template,
+    manualModels: [{ id: modelId }],
+  })).toMatchObject({ status: 'success' });
+  expect(await ownerAction('providers.connections.enabled.set', {
+    action: 'setEnabled', scope: 'machine', enabled: true, connectionId, machineId,
+  })).toMatchObject({ status: 'success' });
+  const described = DaemonProviderConnectionsDescribeResponseV1Schema.parse(await ownerAction('providers.connections.describe', {
+    connectionId, machineId,
+  }));
+  if (described.status !== 'success') throw new Error(`Provider description refused: ${described.error.code}`);
+  const offer = described.connections.find(connection => connection.connectionId === connectionId)?.teamCredentialSourceOffer;
+  if (!offer) throw new Error('Lender has no source offer');
+  const resourceId = randomUUID();
+  const resource = TeamCredentialResourceSummaryV1Schema.parse(await ownerAction('teams.credentials.create', {
+    teamId, resourceId, displayName: teamId ? 'Team model loan' : await prepareCliPrivateLabel({
+      endpoint: owner.serverHttpBaseUrl, token: owner.auth.token, accountId: ownerId, accountMode: owner.accountEncryptionMode,
+      owner: { kind: 'account_audience', resourceId, accountIds: [guestId] },
+      readXWingPublicKey: () => readOwnAccountXWingPublicKey(owner.credentials),
+      recipientCensusPath: PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH,
+      binding: teamCredentialDisplayNamePrivateLabelBindingV1(resourceId), value: 'Model lent for Review',
+    }),
+    source: { v: 1, kind: 'provider_connection', connectionId, connectionSecurityFingerprint: offer.connectionSecurityFingerprint,
+      credentialSlotId: offer.credentialSlotId },
+    deliveryPolicy: { preferredAllowedModes: ['direct'] }, brokerPlacement: null, sessionUsePolicy: 'personal_allowed',
+    requestPolicy: null, allMembersAllowedRoutes: teamId ? ['direct'] : null, groupGrants: [], memberGrants: [], usageLimits: [],
+    ...(teamId ? {} : { accountGrants: [{ accountId: guestId, allowedRoutes: ['direct'] }] }),
+  }));
+  const agentTargetKey = buildBackendTargetKeyV2(agentTarget);
+  const application = { kind: 'custom_direct', agentTargetKey, protocol: 'anthropic' } satisfies TeamCredentialProviderApplicationQueryV1;
+  const discovery = {
+    ...(teamId ? { teamId, resourceId } : { teamIds: [], includeAccountShares: true, resourceIds: [resourceId] }), executionMachineId: machineId, application,
+  };
+  const selection = await guest.withPersonActionClient(async execute => {
+    const { act, start } = guestCalls(execute, shared);
+    let selected: z.infer<typeof TeamCredentialResourceDiscoveryPageV1Schema>['resources'][number]['providerModels'][number] | undefined;
+    await waitFor(async () => {
+      const offers = (teamId ? TeamCredentialResourceEntitledPageV1Schema : TeamCredentialResourceDiscoveryPageV1Schema)
+        .parse(await act('teams.credentials.entitled.list', discovery));
+      const offered = offers.resources[0];
+      selected = offered?.providerModels.find(row =>
+        row.selection.modelId === modelId && row.selection.deliveryMode === 'direct' && row.availability === 'available');
+      if (!selected) {
+        throw new Error(`Offer readiness: ${offered?.readiness.kind ?? 'absent'}, material: ${offered?.directMaterialState ?? 'absent'}, models: ${offered?.providerModels.map(row => row.availability).join(',') ?? 'absent'}`);
+      }
+      return true;
+    }, { context: 'the guest receives the exact direct model', timeoutMs: 60_000 });
+    if (!selected) throw new Error('Missing guest direct model offer');
+    expect(selected.selection).toMatchObject({ resourceId, teamId, expectedResourceRevision: resource.revision });
+    const { kind: _kind, ...offerRef } = selected.selection;
+    const modelSelection = { v: 2, updatedAt: Date.now(), ref: { source: 'team_resource', ...offerRef } } as const;
+    await start({
+      ...(teamId ? { primaryTeamId: teamId } : {}),
+      connectedServices: { v: 2, bindingsByServiceId: {} }, modelSelection,
+      teamCredentialBindings: [sessionModelSelectionV2TeamBindingIntent(modelSelection, {
+        application: selected.application, executionMachineId: machineId,
+      })],
+    });
+    return selected.selection;
+  }, { confirmation: 'direct' });
+
+  if (teamId === null) {
+    expect(TeamCredentialResourceDiscoveryPageV1Schema.parse(
+      await ownerAction('teams.credentials.entitled.list', discovery),
+    ).resources).toEqual([]);
+  }
+
+  const guestCli = await guest.actionsFromAccountCli();
+  const instructions = 'Use the directly lent model to describe the change.';
+  const placement = { executionRunTargetMachineId: machineId,
+    externalActionTarget: { kind: 'machine', machineId, project: { machineId, directory: workspaceDir } } } as const;
+  const startRun = async () => {
+    if (kind === 'Run') {
+      const started = await guestCli.executeReviewed('execution.run.start', {
+        sessionId: null, cwd: workspaceDir, backendTarget: agentTarget, intent: 'agent', instructions,
+        permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'request_response',
+        teamCredentialModel: selection,
+      }, { ...placement, presentUserConfirmation: { actionId: 'execution.run.start' } });
+      if (!started.ok) throw new Error(`Detached Run admission: ${JSON.stringify(started)}`);
+      const { ExecutionRunStartResponseSchema } = await import('@happier-dev/protocol/execution/runs/responseSchemas');
+      return ExecutionRunStartResponseSchema.parse(started.result).runId;
+    }
+    const reviewers = [{ kind: 'engine' as const, engineId: 'claude', teamCredentialModel: selection }];
+    const admitted = await guestCli.executeReviewed('review.start', {
+      target: { kind: 'detached' }, cwd: workspaceDir, instructions, reviewers,
+    }, { externalActionTarget: { kind: 'machine', machineId }, presentUserConfirmation: { actionId: 'review.start' } });
+    if (!admitted.ok) throw new Error(`Detached Review admission: ${JSON.stringify(admitted)}`);
+    const result = readReviewStartActionResultV1(admitted.result, { reviewers });
+    if (result.kind !== 'native' || result.runs.length !== 1) throw new Error('Detached Review did not admit its Run');
+    return result.runs[0].runId;
+  };
+  const runId = await startRun();
+  const waited = await guestCli.execute('execution.run.wait', {
+    runId, condition: 'terminal', timeoutSeconds: 30,
+  }, { executionRunTargetMachineId: machineId });
+  expect(waited, JSON.stringify(waited)).toMatchObject({ ok: true, result: { ok: true, status: 'succeeded' } });
+  await waitForFakeClaudeUserText(agent.logPath, text => text.includes(instructions));
+  expect((await readFakeClaudeLogEvents(agent.logPath)).some(event =>
+    event.type === 'invocation' && event.mode === 'sdk' && Array.isArray(event.argv) && event.argv.includes(modelId))).toBe(true);
 }, 480_000);
 
 it.each(['plain', 'e2ee'] as const)('settles a %s guest CLI Review on a Restricted computer', async mode => {

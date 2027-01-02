@@ -38,6 +38,7 @@ import type {
     TeamCredentialDirectMaterialOpenRequestV1,
     TeamCredentialDirectMaterialPayloadV1,
 } from "@happier-dev/protocol/teams";
+import { DaemonExecutionRunBrokerAuthorityRequestV1Schema } from "@happier-dev/protocol/daemon/executionRuns";
 import type { ProviderConnectionId } from "@happier-dev/protocol/providers/ids";
 import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES } from "@happier-dev/protocol";
 import { teamCredentialErrorHttpStatusV1 } from "@happier-dev/protocol/teams/credentials/resourceV1";
@@ -53,7 +54,7 @@ import { registerPrivateLabelRecipientCensusRoute } from '@/app/api/routes/accou
 import { createEnrolledE2eeFixtureAccount, createSignedAccountContentBinding, enrollE2eeFixtureAccount } from '@/testkit/accountEncryption';
 import { prepareCurrentE2eePrivateLabelForAccount, prepareE2eePrivateLabelForAccount, storedPlainPrivateLabel } from '@/testkit/privateLabelFixture';
 
-import { EXECUTION_RUN_START_ACTION_ID_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { EXECUTION_RUN_START_ACTION_ID_V1, REVIEW_NEW_ROUND_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { deriveExecutionRunIdFromActionRequestId } from '@happier-dev/protocol/execution/runs/runPrimitives';
 import { TEAM_CREDENTIAL_SHARES_KV_KEY_V1 } from '@happier-dev/protocol/teams/credentials/shareRecordV1';
 import { executeAdmittedHomeDomainAction } from '@/app/api/routes/actions/executeAdmittedHomeDomainAction';
@@ -624,6 +625,232 @@ describe("Team credential direct material consumed boundary (SQLite integration)
             });
         } finally {
             vi.unstubAllEnvs();
+            await app.close();
+        }
+    });
+
+    it.each(["Team", "personal"] as const)("opens the %s model an encrypted guest signed for one background start, and for nothing else", async loan => {
+        const guest = await createEnrolledE2eeFixtureAccount();
+        const requester = await db.account.findUniqueOrThrow({ where: { id: guest.id } });
+        const lender = await db.account.create({ data: { encryptionMode: "plain" } });
+        const thirdPerson = await db.account.create({ data: { encryptionMode: "plain" } });
+        // The lender's own computer, or the computer of somebody who has nothing to do with the loan.
+        const host = loan === "Team" ? lender : thirdPerson;
+        const team = await db.team.create({ data: { name: "Lent model" } });
+        const members = await Promise.all([lender, requester].map((account, index) => db.teamMembership.create({ data: {
+            teamId: team.id, accountId: account.id, role: index === 0 ? "owner" : "member" } })));
+        const sourceMember = { kind: "provider_credential_slot" as const, connectionId: "connection" as ProviderConnectionId, credentialSlotId: "apiKey" };
+        const sourceMemberKey = computeTeamCredentialSourceMemberKeyV1(sourceMember);
+        const createLoan = () => db.teamCredentialResource.create({ data: {
+            ...(loan === "Team" ? { teamId: team.id, memberGrants: { create: { teamMembershipId: members[1]!.id, deliveryMode: "direct" } } }
+                : { accountGrants: { create: { accountId: requester.id, deliveryMode: "direct" } } }),
+            custodianAccountId: lender.id, displayName: storedPlainPrivateLabel("Lent model"),
+            disclosureCeiling: "direct_allowed", sessionUsePolicy: "personal_allowed",
+            sourceBindingJson: JSON.stringify({ v: 1, kind: "provider_connection", connectionId: sourceMember.connectionId,
+                connectionSecurityFingerprint: "connection-security:v1:test", credentialSlotId: sourceMember.credentialSlotId }),
+        } });
+        const resource = await createLoan();
+        const otherLoan = await createLoan();
+        const createComputer = (accountId: string) => db.machine.create({ data: { id: crypto.randomUUID(), accountId, metadata: "{}",
+            active: true, accessClass: "full", installationId: crypto.randomUUID(),
+            installationMlDsa65PublicKey: Uint8Array.from(installationKeyPairFixture().publicKey) } });
+        const worker = await createComputer(host.id);
+        await db.machineGrant.create({ data: { principalKind: "account", machineId: worker.id, accountId: requester.id,
+            accessLevel: "view", accessClass: "full", createdByAccountId: host.id } });
+        const serverIdentityId = await getOrCreateServerIdentityId(process.env);
+
+        const callers = { guest: requester, lender, thirdPerson, "other-computer": requester } as const;
+        const app = createAuthenticatedTestApp();
+        app.addHook("onRequest", async (request: FastifyRequest) => {
+            const name = String(request.headers.authorization).slice("Bearer ".length) as keyof typeof callers;
+            request.headers["x-test-user-id"] = callers[name].id;
+            request.authTokenEpoch = callers[name].tokenEpoch;
+            if (name === "other-computer") request.authOtherComputer = { v: 1, machineId: worker.id };
+        });
+        registerTeamCredentialResourceRoutes(app);
+        await app.listen({ host: "127.0.0.1", port: 0 });
+        try {
+            const address = app.server.address();
+            if (!address || typeof address === "string") throw new Error("expected TCP test address");
+            const serverUrl = `http://127.0.0.1:${address.port}`;
+            const headers = { Authorization: "Bearer lender", "Content-Type": "application/json" };
+            const { plainShareAdmission } = await importTestModule<{ plainShareAdmission(): unknown }>(
+                "../../../../../cli/src/providers/broker/teamCredentialShareAdmission.testkit");
+            const { reconcileTeamCredentialDirectMaterial } = await importTestModule<{
+                reconcileTeamCredentialDirectMaterial(input: Readonly<Record<string, unknown>>): Promise<Readonly<{ ok: boolean }>>;
+            }>("../../../../../cli/src/daemon/connectedServices/directMaterial/reconcileTeamCredentialDirectMaterial");
+            for (const lent of [resource, otherLoan]) {
+                const url = `${serverUrl}${teamCredentialDirectMaterialPathV1({ teamId: lent.teamId, resourceId: lent.id })}`;
+                expect(await reconcileTeamCredentialDirectMaterial({
+                    shareAdmission: plainShareAdmission(), teamId: lent.teamId, resourceId: lent.id, sourceMemberKey,
+                    fetchPreparation: async () => TeamCredentialDirectMaterialPreparationResponseV1Schema.parse(
+                        await (await fetch(`${url}?view=preparation&sourceMemberKey=${sourceMemberKey}`, { headers })).json()),
+                    resolveSourceSnapshot: async () => ({
+                        currentness: { sourceMember, sourceVersion: "lent-model-v1", readCurrentness: async () => "current" as const },
+                        material: { kind: "provider_api_key", value: `key-of-${lent.id}`, runtimeBinding: {
+                            provider: { identity: { pluginId: "happier.provider.test", localId: "test" }, definitionRevision: 1 },
+                            endpoints: [{ endpointTemplateId: "responses", normalizedUrl: "https://api.example.test/v1",
+                                protocol: "openai-responses", publicHeaders: {}, credentialTransport: {
+                                    id: "api-key", protocols: ["openai-responses"], uses: ["runtime"],
+                                    destination: { kind: "httpHeader", name: "Authorization", format: "bearer" } } }] } },
+                    }),
+                    upsert: async (body: TeamCredentialDirectMaterialUpsertRequestV1) => TeamCredentialDirectMaterialUpsertResponseV1Schema.parse(
+                        await (await fetch(url, { method: "PUT", headers, body: JSON.stringify(body) })).json()),
+                    withdrawPublication: async (body: unknown) => ({ ok: (await fetch(url, { method: "DELETE", headers,
+                        body: JSON.stringify(body) })).ok }),
+                })).toMatchObject({ ok: true });
+            }
+            const { createRequesterTeamCredentialDirectMaterialClient } = await importTestModule<{
+                createRequesterTeamCredentialDirectMaterialClient(input: Readonly<{
+                    credentials: Readonly<{ token: string; encryption: typeof guest.cliEncryption }>;
+                    serverHttpBaseUrl: string; readAccountEncryptionMode(): Promise<"e2ee">;
+                }>): DirectMaterialClient;
+            }>("../../../../../cli/src/daemon/connectedServices/directMaterial/teamCredentialDirectMaterialClient");
+            const clientOf = (token: keyof typeof callers) => createRequesterTeamCredentialDirectMaterialClient({
+                credentials: { token, encryption: guest.cliEncryption }, serverHttpBaseUrl: serverUrl, readAccountEncryptionMode: async () => "e2ee" });
+            const client = clientOf("guest");
+            const selection = { kind: "team_credential_provider_model" as const, resourceId: resource.id, teamId: resource.teamId,
+                expectedResourceRevision: resource.revision, agentTargetKey: "agent:happier.agent.codex/codex",
+                modelId: "model-1", deliveryMode: "direct" as const };
+            async function signedStart(options: Readonly<{ actionId?: ActionId; expiresAt?: number;
+                chosen?: Partial<typeof selection>; account?: typeof requester }> = {}) {
+                const requestId = crypto.randomUUID();
+                const account = options.account ?? requester;
+                const chosen = { ...selection, ...options.chosen };
+                const authorization = await auth.mintExternalActionExecutionAuthorization({
+                    serverIdentityId, accountId: account.id, authentication: { kind: "account", tokenEpoch: account.tokenEpoch },
+                    actionId: options.actionId ?? EXECUTION_RUN_START_ACTION_ID_V1, machineId: worker.id,
+                    target: { kind: "machine", machineId: worker.id }, requestId, requestEnvelopeDigest: "a".repeat(43),
+                    requesterRunTeamModel: { selection: chosen, expiresAt: options.expiresAt ?? Date.now() + 60_000 },
+                });
+                return { teamId: chosen.teamId, resourceId: chosen.resourceId, slot: { kind: "provider_model" as const },
+                    consumer: { kind: "execution_run" as const, executionRunId: deriveExecutionRunIdFromActionRequestId(requestId),
+                        workerMachineId: worker.id },
+                    requesterRunStart: { token: authorization.token, installationId: authorization.binding.installationId } };
+            }
+            // A Run, a Review and its next round each open what this one start chose.
+            for (const actionId of [EXECUTION_RUN_START_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, REVIEW_NEW_ROUND_ACTION_ID_V1]) {
+                const opened = await client.open(await signedStart({ actionId }));
+                expect(opened.ok, JSON.stringify(opened)).toBe(true);
+                expect(opened).toMatchObject({ payload: { resourceId: resource.id, recipientAccountId: requester.id,
+                    material: { value: `key-of-${resource.id}` } } });
+            }
+            // Only a guest's start carries it, and only a start that opens one background Run.
+            for (const impossible of [{ account: host }, { actionId: "session.spawn_new" as ActionId }]) {
+                await expect(signedStart(impossible)).rejects.toMatchObject({ code: expect.any(String) });
+            }
+
+            const refused = { ok: false, reason: "access_removed" };
+            // The lender's limits apply as they do to a Session: the answer names them, and a model outside them stays closed.
+            await db.teamCredentialResource.update({ where: { id: resource.id }, data: { requestPolicyJson: JSON.stringify({
+                allowedModelIds: [selection.modelId], allowedProtocolKinds: ["openai_responses"],
+                reasoningEffort: { allowedValues: ["low", "high"], defaultValue: "low" } }) } });
+            expect(await client.open(await signedStart({ actionId: REVIEW_START_ACTION_ID_V1 }))).toMatchObject({ ok: true,
+                admittedResource: { teamId: resource.teamId, directAdmission: { allowedProtocols: ["openai-responses"],
+                    reasoningEffort: { allowedValues: ["low", "high"], value: "low" } } } });
+            for (const actionId of [EXECUTION_RUN_START_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1]) {
+                expect(await client.open(await signedStart({ actionId, chosen: { modelId: "model-2" } })), actionId).toEqual(refused);
+            }
+            await db.teamCredentialResource.update({ where: { id: resource.id }, data: { requestPolicyJson: null } });
+
+            const start = await signedStart();
+            const elsewhere = await createComputer(host.id);
+            for (const [what, wrong] of [
+                ["another loan of the same lender", { ...start, resourceId: otherLoan.id }],
+                ["another Team", { ...start, teamId: loan === "Team" ? null : team.id }],
+                ["another Run", { ...start, consumer: { ...start.consumer, executionRunId: (await signedStart()).consumer.executionRunId } }],
+                ["another computer", { ...start, consumer: { ...start.consumer, workerMachineId: elsewhere.id } }],
+                ["another installation", { ...start, requesterRunStart: { ...start.requesterRunStart, installationId: crypto.randomUUID() } }],
+                ["a start that waited too long", await signedStart({ expiresAt: Date.now() - 1 })],
+                ["a revision that is not current", await signedStart({ chosen: { expectedResourceRevision: resource.revision + 1 } })],
+            ] as const) {
+                expect(await client.open(wrong), what).toEqual(refused);
+            }
+            // The signed model opens no sign-in, and nobody else may present it.
+            expect(await client.open({ ...start, slot: { kind: "connected_service_purpose",
+                purpose: { consumer: { pluginId: "example.agent", localId: "runtime" }, purpose: "model-request" } },
+                disclosedMember: { service: { pluginId: "example.accounts", localId: "service" }, accountId: "source" } })).toEqual(refused);
+            for (const caller of ["lender", "thirdPerson", "other-computer"] as const) {
+                expect(await clientOf(caller).open(start), caller).toEqual(refused);
+            }
+
+            const chosenBeforeWithdrawal = await signedStart();
+            const withdrawn = await app.inject({ method: "POST", url: "/v1/teams/credential-resources/audience/set", headers,
+                payload: { resourceId: resource.id, expectedRevision: resource.revision, allMembersAllowedRoutes: null,
+                    groupGrants: [], memberGrants: [], ...(loan === "personal" ? { accountGrants: [] } : {}) } });
+            expect(withdrawn.statusCode, withdrawn.body).toBe(200);
+            for (const late of [chosenBeforeWithdrawal, await signedStart()]) {
+                await expect(client.open(late)).resolves.toEqual(refused);
+            }
+        } finally {
+            await app.close();
+        }
+    });
+
+    it("opens a personally lent model on the background Run its borrower starts, never for a Workflow or for somebody else", async () => {
+        const [borrower, lender, host] = await Promise.all([0, 1, 2].map(() =>
+            db.account.create({ data: { encryptionMode: "plain" } })));
+        const sourceMember = { kind: "provider_credential_slot" as const, connectionId: "connection" as ProviderConnectionId, credentialSlotId: "apiKey" };
+        const sourceMemberKey = computeTeamCredentialSourceMemberKeyV1(sourceMember);
+        const resource = await db.teamCredentialResource.create({ data: {
+            custodianAccountId: lender!.id, displayName: storedPlainPrivateLabel("Lent model"),
+            disclosureCeiling: "direct_allowed", sessionUsePolicy: "personal_allowed",
+            sourceBindingJson: JSON.stringify({ v: 1, kind: "provider_connection", connectionId: sourceMember.connectionId,
+                connectionSecurityFingerprint: "connection-security:v1:test", credentialSlotId: sourceMember.credentialSlotId }),
+            accountGrants: { create: { accountId: borrower!.id, deliveryMode: "direct" } },
+        } });
+        const stored = createTeamCredentialDirectMaterialStoredV1({ recipientMode: "plain", payload: {
+            v: 1, domain: "happier.team-credential-direct-material", homeServerIdentityId: await getOrCreateServerIdentityId(process.env),
+            teamId: null, resourceId: resource.id, resourceRevision: resource.revision, recipientAccountId: borrower!.id,
+            sourceMember, sourceVersion: "lent-model-v1", material: { kind: "provider_api_key", value: "lent-model-key", runtimeBinding: {
+                provider: { identity: { pluginId: "happier.provider.test", localId: "test" }, definitionRevision: 1 },
+                endpoints: [{ endpointTemplateId: "responses", normalizedUrl: "https://api.example.test/v1", protocol: "openai-responses",
+                    publicHeaders: {}, credentialTransport: { id: "api-key", protocols: ["openai-responses"], uses: ["runtime"],
+                        destination: { kind: "httpHeader", name: "Authorization", format: "bearer" } } }] } },
+        } });
+        await expect(inTx(tx => upsertTeamCredentialRecipientMaterialInTx(tx, { actorAccountId: lender!.id, resourceId: resource.id,
+            recipientAccountId: borrower!.id, sourceMemberKey, sourceVersion: "lent-model-v1", recipientMode: "plain",
+            recipientContentPublicKeyFingerprint: null, stored, expectedResourceRevision: resource.revision,
+            expectedStoredSourceVersion: null, expectedPublishedSourceVersion: null }))).resolves.toMatchObject({ ok: true });
+        const installationId = crypto.randomUUID();
+        const worker = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: host!.id, metadata: "{}", active: true, installationId } });
+        const workflow = await db.automationRun.create({ data: {
+            id: crypto.randomUUID(), accountId: borrower!.id, linkedAccountId: borrower!.id, originKind: "direct", causeKind: null,
+            claimedByMachineId: worker.id, state: "running", scheduledAt: new Date(0), dueAt: new Date(0),
+            workflowCustodyState: "settled", workflowAcceptedSnapshotEnvelope: "{}",
+            assignments: { create: { machineId: worker.id, admittedMachineInstallationId: installationId } },
+        } });
+        const workflowOf = new Map([["run-of-a-workflow", workflow.id], ["run-of-an-unknown-workflow", crypto.randomUUID()]]);
+        const app = createAuthenticatedTestApp();
+        app.decorate("forwardRpcForUser", async request => {
+            const { requestNonce, serverIdentityId, requestingAccountId, workerMachineId, executionRunId } =
+                DaemonExecutionRunBrokerAuthorityRequestV1Schema.parse(request.params);
+            const workflowRunId = workflowOf.get(executionRunId);
+            return { ok: true, verifiedMachineInstallationId: installationId, result: { status: "current", requestNonce, serverIdentityId,
+                requestingAccountId, workerMachineId, executionRunId, occurrenceId: "one", parentSessionId: null,
+                ...(workflowRunId ? { workflowRunId } : {}), intent: "agent", runtimeState: "idle",
+                teamCredentialProviderModel: { resourceId: resource.id, deliveryMode: "direct" } } };
+        });
+        registerTeamCredentialResourceRoutes(app);
+        try {
+            const open = async (accountId: string, executionRunId = "own-run") => (await app.inject({ method: "POST",
+                url: teamCredentialDirectMaterialPathV1({ teamId: null, resourceId: resource.id }), headers: { "x-test-user-id": accountId },
+                payload: { resourceId: resource.id, slot: { kind: "provider_model" }, sourceMemberKey,
+                    consumer: { kind: "execution_run", executionRunId, workerMachineId: worker.id } } })).json();
+            const refused = { status: "unavailable", reason: "access_removed" };
+            expect(await open(borrower!.id)).toMatchObject({ status: "ready" });
+            expect(await open(borrower!.id, "run-of-a-workflow")).toEqual(refused);
+            expect(await open(borrower!.id, "run-of-an-unknown-workflow")).toEqual(refused);
+            for (const other of [host!, await db.account.create({ data: { encryptionMode: "plain" } })]) {
+                expect(await open(other.id)).toEqual(refused);
+            }
+            const withdrawn = await app.inject({ method: "POST", url: "/v1/teams/credential-resources/audience/set",
+                headers: { "x-test-user-id": lender!.id }, payload: { resourceId: resource.id, expectedRevision: resource.revision,
+                    allMembersAllowedRoutes: null, groupGrants: [], memberGrants: [], accountGrants: [] } });
+            expect(withdrawn.statusCode, withdrawn.body).toBe(200);
+            // The same Run reconnects or is resumed: what was lent is gone.
+            expect(await open(borrower!.id)).toEqual(refused);
+        } finally {
             await app.close();
         }
     });

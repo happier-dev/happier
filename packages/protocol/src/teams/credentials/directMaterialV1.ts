@@ -1,3 +1,4 @@
+import { SessionTeamCredentialProviderModelSelectionV1Schema } from './sessionBindingIntentV1.js';
 import { SignedBrokerPermissionV1Schema } from '../../broker/brokerPermissionV1.js';
 import { BrokerPermissionRefV1Schema } from '../../broker/brokerPermissionReferenceV1.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
@@ -317,16 +318,20 @@ export type TeamCredentialDirectMaterialConsumerV1 = z.infer<
   typeof TeamCredentialDirectMaterialConsumerV1Schema
 >;
 
+/** The signed start whose own person opens what they chose for that one Run. */
+const TeamCredentialRequesterRunStartV1Schema = lazyZodSchema(() => z.strictObject({
+  token: z.string().check(z.minLength(1)),
+  installationId: BoundedIdentitySchema,
+}));
+
 export const TeamCredentialDirectMaterialOpenRequestV1Schema = lazyZodSchema(() => z.union([
   (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(TeamCredentialProviderModelDirectMaterialUseV1Schema, {
     consumer: TeamCredentialDirectMaterialConsumerV1Schema,
+    requesterRunStart: z.optional(TeamCredentialRequesterRunStartV1Schema),
   })),
   (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(TeamCredentialConnectedServiceDirectMaterialUseV1Schema, {
     consumer: TeamCredentialDirectMaterialConsumerV1Schema,
-    requesterRunStart: z.optional(z.strictObject({
-      token: z.string().check(z.minLength(1)),
-      installationId: BoundedIdentitySchema,
-    })),
+    requesterRunStart: z.optional(TeamCredentialRequesterRunStartV1Schema),
   })),
 ]).check(z.refine(value => !('requesterRunStart' in value) || !value.requesterRunStart
   || value.consumer.kind === 'execution_run'),
@@ -360,6 +365,7 @@ export const TeamCredentialDirectMaterialMineResponseV1Schema = createAnswerRead
     /** Admission-owned structural identity only; private labels never enter direct-material delivery. */
     admittedResource: z.optional(z.strictObject({
       teamId: z.nullable(BoundedIdentitySchema),
+      directAdmission: SessionTeamCredentialProviderModelSelectionV1Schema.shape.directAdmission,
     })),
   }),
   z.strictObject({

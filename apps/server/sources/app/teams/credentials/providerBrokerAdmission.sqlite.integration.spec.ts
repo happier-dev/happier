@@ -343,6 +343,7 @@ async function createBrokerFixture(
             }))).resolves.toEqual({ ok: true });
         },
         open: async (input: Readonly<{
+            actorAccountId?: string;
             resource: FixtureResource;
             authentication: OpenInput['authentication'];
             sessionId?: string;
@@ -356,7 +357,7 @@ async function createBrokerFixture(
             readPoolSourceEligibility?: OpenInput['readPoolSourceEligibility'];
             signal?: AbortSignal;
         }>) => await openTeamCredentialProviderBroker({
-            actorAccountId: requester.id,
+            actorAccountId: input.actorAccountId ?? requester.id,
             authentication: input.authentication,
             request: {
                 v: 1,
@@ -936,6 +937,99 @@ describe('Team credential Provider broker admission', () => {
         const withdrawn = await db.teamCredentialResource.findUniqueOrThrow({ where: { id: resource.id } });
         await expect(fixture.admit({ resource: withdrawn, authority: opened.authority, requestId: 'withdrawn', generation: true }))
             .resolves.toEqual({ ok: false, reasonCode: 'operation_not_current' });
+    });
+
+    it('serves a model lent to one person on the background Run they start on a third person’s computer', async () => {
+        const fixture = await createBrokerFixture('personal-run');
+        const borrower = fixture.requester;
+        const teamResource = await fixture.createResource('personal-run-source');
+        const resource = await db.teamCredentialResource.create({ data: {
+            custodianAccountId: fixture.custodian.id, displayName: 'Lent model', enabled: true,
+            disclosureCeiling: 'brokered_only', sessionUsePolicy: 'personal_allowed',
+            sourceBindingJson: teamResource.sourceBindingJson, brokerMachineId: fixture.broker.id,
+        } });
+        await db.teamCredentialAccountGrant.create({ data: {
+            resourceId: resource.id, accountId: borrower.id, deliveryMode: 'brokered',
+        } });
+        await db.teamMembership.deleteMany({ where: { teamId: fixture.team.id } });
+        const host = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const thirdPerson = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const installationId = crypto.randomUUID();
+        await db.machine.update({ where: { id: fixture.worker.id }, data: { accountId: host.id, installationId,
+            metadata: encodePlainMachineStoredContent({ host: 'worker', platform: 'linux',
+                happyCliVersion: 'test', homeDir: '/home/test', happyHomeDir: '/home/test/.happier' }),
+            dataEncryptionKey: new Uint8Array(Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64')) } });
+        // The host knows both people from a Team that has nothing to do with the loan.
+        const hostTeam = await db.team.create({ data: { name: 'Host Team' } });
+        await db.teamMembership.createMany({ data: [host, borrower, thirdPerson].map((account, index) => ({
+            teamId: hostTeam.id, accountId: account.id, role: index === 0 ? 'owner' : 'member' })) });
+        for (const accountId of [borrower.id, thirdPerson.id]) {
+            await expect(inTx(tx => setMachineAccessGrantInTx(tx, { actorAccountId: host.id, machineId: fixture.worker.id,
+                principal: { kind: 'account', accountId }, level: 'view' }))).resolves.toMatchObject({ kind: 'saved' });
+        }
+        const workflow = await db.automationRun.create({ data: {
+            id: crypto.randomUUID(), accountId: borrower.id, linkedAccountId: borrower.id, originKind: 'direct', causeKind: null,
+            claimedByMachineId: fixture.worker.id, state: 'running', scheduledAt: new Date(0), dueAt: new Date(0),
+            workflowCustodyState: 'settled', workflowAcceptedSnapshotEnvelope: '{}',
+            assignments: { create: { machineId: fixture.worker.id, admittedMachineInstallationId: installationId } },
+        } });
+        /** The computer's own answer about one of its Runs; the Home decides everything else from stored rows. */
+        const currentRun = (workflowRunId?: string): OpenInput['resolveExecutionRunCurrentness'] =>
+            createExecutionRunBrokerCurrentnessResolver({
+                resolveServerIdentityId: async () => 'srv_personal_run', createNonce: () => crypto.randomUUID(),
+                app: { forwardRpcForUser: async ({ params }) => {
+                    const asked = DaemonExecutionRunBrokerAuthorityRequestV1Schema.parse(params);
+                    return { ok: true, verifiedMachineInstallationId: installationId, result: {
+                        status: 'current', requestNonce: asked.requestNonce, serverIdentityId: asked.serverIdentityId,
+                        workerMachineId: asked.workerMachineId, requestingAccountId: asked.requestingAccountId,
+                        executionRunId: asked.executionRunId, occurrenceId: 'personal-run', parentSessionId: null,
+                        ...(workflowRunId ? { workflowRunId } : {}), intent: 'agent', runtimeState: 'active_turn',
+                        teamCredentialProviderModel: { resourceId: resource.id, deliveryMode: 'brokered' },
+                    } };
+                } },
+            });
+        const openRun = (actorAccountId: string, options: Readonly<{ workflowRunId?: string;
+            refreshAuthority?: SignedProviderBrokerModelRouteGrantV1 }> = {}) => fixture.open({
+            actorAccountId, resource, consumer: { kind: 'execution_run', executionRunId: 'run-of-the-borrower' },
+            authentication: TEST_AUTHENTICATION, resolveExecutionRunCurrentness: currentRun(options.workflowRunId),
+            ...(options.refreshAuthority ? { refreshAuthority: options.refreshAuthority } : {}),
+        });
+        const opened = await openRun(borrower.id);
+        if (!opened.ok) throw new Error(`the borrower's own Run was refused: ${opened.reasonCode}`);
+        for (const accountId of [thirdPerson.id, host.id]) {
+            await expect(openRun(accountId)).resolves.toMatchObject({ ok: false, reasonCode: 'resource_forbidden' });
+        }
+        // A Workflow's Run is not the borrower's own use, whether or not the Home can verify that Workflow.
+        for (const workflowRunId of [workflow.id, crypto.randomUUID()]) {
+            await expect(openRun(borrower.id, { workflowRunId })).resolves.toMatchObject({ ok: false, reasonCode: 'resource_forbidden' });
+        }
+
+        await expect(inTx(tx => upsertTeamCredentialUsageLimitInTx(tx, { actorAccountId: fixture.custodian.id,
+            body: { resourceId: resource.id, expectedRevision: resource.revision, limit: { subjectKind: 'team_member',
+                subjectId: borrower.id, period: 'day', metric: 'inference_requests', maximum: '1', enabled: true } },
+            authentication: { authenticationAuthority: 'present_user', authenticationEvidence: [] },
+        }))).resolves.toMatchObject({ ok: true });
+        const observedAt = new Date();
+        const admit = (requestId: string) => fixture.admit({ resource, authority: opened.authority, requestId, generation: true,
+            observedAt, resolveExecutionRunCurrentness: currentRun() });
+        await expect(admit('first')).resolves.toMatchObject({ ok: true });
+        await expect(admit('second')).resolves.toMatchObject({ ok: false, reasonCode: 'team_credential_usage_limit',
+            usageLimit: { metric: 'inference_requests', remaining: '0' } });
+        expect(await db.usageEvent.count({ where: { teamCredentialResourceId: resource.id } })).toBe(1);
+
+        await expect(inTx(tx => setTeamCredentialAudienceInTx(tx, { actorAccountId: fixture.custodian.id,
+            input: { resourceId: resource.id, expectedRevision: resource.revision,
+                allMembersAllowedRoutes: null, groupGrants: [], memberGrants: [], accountGrants: [] },
+            authentication: { authenticationAuthority: 'present_user', authenticationEvidence: [] },
+        }))).resolves.toMatchObject({ ok: true });
+        // The next request, the next connection of the same Run, and the Run opened again all stop.
+        await expect(admit('withdrawn')).resolves.toEqual({ ok: false, reasonCode: 'operation_not_current' });
+        await expect(openRun(borrower.id, { refreshAuthority: opened.authority })).resolves.toMatchObject({ ok: false });
+        await expect(openRun(borrower.id)).resolves.toMatchObject({ ok: false });
+        const withdrawn = await db.teamCredentialResource.findUniqueOrThrow({ where: { id: resource.id } });
+        await expect(fixture.open({ resource: withdrawn, consumer: { kind: 'execution_run', executionRunId: 'run-of-the-borrower' },
+            authentication: TEST_AUTHENTICATION, resolveExecutionRunCurrentness: currentRun() }))
+            .resolves.toMatchObject({ ok: false, reasonCode: 'resource_forbidden' });
     });
 
     it('admits first and second Pi broker generations before turn publication and still refuses withdrawal', async () => {

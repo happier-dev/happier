@@ -150,6 +150,7 @@ import {
   type ExecutionRunProfileContributionCatalog,
 } from '@/agent/executionRuns/profiles/intentRegistry';
 import { createExecutionRunBridgeRuntime } from './createExecutionRunBridgeRuntime';
+import { PROVIDER_REASONING_EFFORT_OPTION_ID } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
 import type { ExecutionRunConnectedAccountProviderLaunch, ExecutionRunProviderLaunchServices, ExecutionRunTeamCredentialProviderBindingPreparer } from './runtime/providerLaunch';
 import type { ExecutionRunManagedProviderEndpointPreparer } from './runtime/managedProvider';
 import type { ResolveManagedProviderPurposeBindingIntent } from '@/providers/managed/resolvePurposeBindingSnapshot';
@@ -2840,6 +2841,29 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     const starter = readRequesterAccountActionContext(starterAuthorization);
     const scopedRequester = scope === 'detached' && isScopedDetachedRunAuthorization(starterAuthorization);
     const runSignIns = starter?.runSignIns ?? readScopedRunSignIns(starterAuthorization);
+    // A detached Run opens a shared model as the person who started it: with their sign-in, or with the key their device
+    // sent for exactly that model. Otherwise it refuses: this Machine's Account answers only for its own person.
+    const prepareInstalledTeamModel = this.prepareRunTeamCredentialProviderBinding;
+    const ownScopedRun = scopedRequester && starterAuthorization?.binding.accountId === this.runtimeAccountId;
+    const prepareTeamModel: ExecutionRunTeamCredentialProviderBindingPreparer | null =
+      prepareInstalledTeamModel && scope === 'detached' && launchAuthority === 'requester' && !ownScopedRun ? async request => {
+        const operation = request.providerSettingsOperationContext
+          ?? workflow?.savedSecretOperationContext ?? starter?.savedSecretOperationContext;
+        const sent = workflow ? undefined : runSignIns?.teamModel;
+        const lent = sent && isDeepStrictEqual(sent.selection, request.selection) ? sent : undefined;
+        if (operation) return await prepareInstalledTeamModel({ ...request, providerSettingsOperationContext: operation,
+          ...(lent ? { lentDirectMaterial: lent.payload } : {}) });
+        if (!lent) throw createExecutionRunCodedError('requester_account_context_unavailable',
+          'This shared model needs the sign-in of the person who started the Run');
+        // An encrypted person's Review sends no sign-in: the Home already decided on this model when their device opened it.
+        const { agentTargetKey, modelId } = lent.selection;
+        const effort = opts.sessionConfigOptionOverrides?.overrides[PROVIDER_REASONING_EFFORT_OPTION_ID]?.value;
+        const admission = lent.directAdmission;
+        return await prepareInstalledTeamModel({ ...request, lentDirectMaterial: lent.payload,
+          acceptedDirectSelection: { agentTargetKey, modelId, ...(admission ? { directAdmission: {
+            ...admission, ...(admission.reasoningEffort && typeof effort === 'string'
+              ? { reasoningEffort: { ...admission.reasoningEffort, value: effort } } : {}) } } : {}) } });
+      } : prepareInstalledTeamModel;
     const broughtAgents = workflow?.credentials.heldWorkflowRun
       ? { accountId: workflow.attribution.accountId, agents: workflow.credentials.heldWorkflowRun.birth.signIns?.ownAgents }
       : starterAuthorization && runSignIns && { accountId: starterAuthorization.binding.accountId, agents: runSignIns.ownAgents };
@@ -3104,9 +3128,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       ...(scope === 'session_owned' && this.sessionInteractionHost
         ? { sessionInteractionHost: this.sessionInteractionHost }
         : {}),
-      ...(this.prepareRunTeamCredentialProviderBinding
-        ? { prepareRunTeamCredentialProviderBinding: this.prepareRunTeamCredentialProviderBinding }
-        : {}),
+      ...(prepareTeamModel ? { prepareRunTeamCredentialProviderBinding: prepareTeamModel } : {}),
       ...(() => {
         const sessionOwnedRunScope = scope === 'session_owned' && opts.runId
           ? this.createSessionOwnedRunScope(opts.runId)

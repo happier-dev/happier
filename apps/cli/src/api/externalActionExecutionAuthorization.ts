@@ -143,7 +143,7 @@ import {
   readExternalActionBindingAuthority,
 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { isDeploymentReadActionIdV1,
-  type ReviewedActionChildHttpProofV1 } from '@happier-dev/protocol/actions/externalActionApi';
+  type ReviewedActionChildHttpProofV1, type RequesterRunTeamCredentialSelectionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import type { ActionExecutorContext, ExternalActionExecutionAuthorizationV1, ExternalActionMachineRpcExecutionV1, ExternalActionRequestEnvelope, ExternalActionTargetV1 } from '@happier-dev/protocol';
 import {
   isHostAdmittedReviewedChildPolicyV1,
@@ -3049,6 +3049,14 @@ async function prepareOriginalAccountAction(
       return projectRequesterSealFailure(error, input.signal);
     }
   }
+  // Nor does the other computer read what somebody lent this person, so the shared model they chose goes along, opened here.
+  const requesterRunTeamModel = foreign && mode.mode === 'e2ee' && !workflow && machineRunOrReviewKind === 'detached'
+    && detachedMachine?.accessClass === 'full' && receiverMachineId && !scopedController && !input.executeOnRequester
+    && !automationCeiling && !input.startsWithoutSignIn && !input.managedContinuation && !input.scopedSessionSource
+    && !input.invocation?.reviewedParent && input.credentials.credentialProvenance !== 'api_token'
+    ? (await import('@happier-dev/protocol/actions/executor/review/engineRunSelection'))
+      .readDetachedStartDirectTeamModelV1(actionId, startInput, roundStart?.selection.input)
+    : undefined;
   let plainDetachedNeedsRecipient = false;
   let plainDetachedProviderSignIns: Awaited<ReturnType<typeof import('@/daemon/connectedServices/sessionGrants/lendConnectedAccounts').readPlainDetachedStartProviderSignIns>>;
   const scopedStartInstallation = requestedRestrictedAttachedReview ? discoveryInstallation : detachedMachine;
@@ -3132,7 +3140,7 @@ async function prepareOriginalAccountAction(
     && !input.managedContinuation && !spawnChild
     && (actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 || actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1);
   const originalInputMintCeiling = automationCeiling ? 'account_automation'
-    : originalSessionInput || opensAsPerson || requesterRunTeamCredential || restrictedWorkflow || pairedAttachedReviewStart || plainFullReviewRound ? null : undefined;
+    : originalSessionInput || opensAsPerson || requesterRunTeamCredential || requesterRunTeamModel || restrictedWorkflow || pairedAttachedReviewStart || plainFullReviewRound ? null : undefined;
   if (input.executeOnRequester) {
     const minted = await phase('mint_authorization', () => mintExternalActionExecutionAuthorization({
       actionId, envelope, machineId: input.target.machineId,
@@ -3331,6 +3339,7 @@ async function prepareOriginalAccountAction(
       ...(input.scopedSessionSource ? signSessionActionSource(input.scopedSessionSource,
         accountId, serverIdentityId, actionId, envelope) : {}),
       ...(requesterRunTeamCredential ? { requesterRunTeamCredential } : {}),
+      ...(requesterRunTeamModel ? { requesterRunTeamModel } : {}),
       ...(pairedAttachedReviewStart ? { pairedAttachedReviewStart: true } : {}),
       ...(originalInputMintCeiling === undefined ? {} : { authorityCeiling: originalInputMintCeiling }),
       ...(input.signal ? { signal: input.signal } : {}) }));
@@ -3353,6 +3362,7 @@ async function prepareOriginalAccountAction(
         && root.authentication.tokenEpoch === authentication.data.tokenEpoch;
     if (!matchesRequester || root.accountId !== accountId
       || !sameStrictJsonValue(root.requesterRunTeamCredential?.selection, requesterRunTeamCredential ?? undefined)
+      || !sameStrictJsonValue(root.requesterRunTeamModel?.selection, requesterRunTeamModel)
       || isRestrictedWorkflowStartBindingV1(root) !== restrictedWorkflow
       || scopedWorkflow && !sameStrictJsonValue(root.workflowRequesterConfirmation, workflowRequesterConfirmation)
       || fullGuestWorkflow && !requiresWorkflowRunBirthV1(root)
@@ -3716,27 +3726,45 @@ async function prepareOriginalAccountAction(
         if (!await isCurrent()) return fail('admission_unavailable', 'dispatch.lent_connected_accounts');
       } catch (error) { return projectRequesterSealFailure(error, input.signal); }
     }
-    if (requesterRunTeamCredential) {
+    if (requesterRunTeamCredential || requesterRunTeamModel) {
       if (root.restrictedTarget || signedAuthorization.managedFiniteWake) return fail('requester_account_material_unavailable');
       try {
         const { createRequesterTeamCredentialDirectMaterialClient } = await import('@/daemon/connectedServices/directMaterial/teamCredentialDirectMaterialClient');
         const teamMaterial = createRequesterTeamCredentialDirectMaterialClient({ credentials: input.credentials,
           serverHttpBaseUrl: homeUrl, readAccountEncryptionMode: async () => mode.mode });
-        const opened = await phase('run_team_connected_account', () => teamMaterial.open({
-          teamId: requesterRunTeamCredential.teamId, ...requesterRunTeamCredential.use,
-          consumer: { kind: 'execution_run', executionRunId: deriveExecutionRunIdFromActionRequestId(root.requestId),
-            workerMachineId: root.machineId },
-          requesterRunStart: { token: signedAuthorization.token, installationId: root.installationId },
-          ...(input.signal ? { signal: input.signal } : {}),
-        }));
-        if (!opened.ok) {
+        const openForRun = async (chosen: { teamId: string | null; use: RequesterRunTeamCredentialSelectionV1['use']
+          | { resourceId: string; slot: { kind: 'provider_model' } } }) => {
+          const opened = await phase('run_team_connected_account', () => teamMaterial.open({
+            teamId: chosen.teamId, ...chosen.use,
+            consumer: { kind: 'execution_run', executionRunId: deriveExecutionRunIdFromActionRequestId(root.requestId),
+              workerMachineId: root.machineId },
+            requesterRunStart: { token: signedAuthorization.token, installationId: root.installationId },
+            ...(input.signal ? { signal: input.signal } : {}),
+          }));
+          if (opened.ok) return opened;
           if (!('operationError' in opened)) return fail(teamCredentialRefusalCodeV1(opened.reason));
-          const teamCredential = projectTeamDirectMaterialReconnectDenialV1(requesterRunTeamCredential.use.resourceId, opened.operationError);
+          const teamCredential = projectTeamDirectMaterialReconnectDenialV1(chosen.use.resourceId, opened.operationError);
           return { ...fail(opened.operationError.error), ...(teamCredential ? { details: { teamCredential } } : {}) };
+        };
+        if (requesterRunTeamCredential) {
+          const opened = await openForRun(requesterRunTeamCredential);
+          if (!opened.ok) return opened;
+          runSignIns = { defaultsByAgentTargetKey: {}, accounts: [], ...runSignIns,
+            teamConnectedAccount: { selection: requesterRunTeamCredential, payload: opened.payload } };
+        }
+        if (requesterRunTeamModel) {
+          const opened = await openForRun({ teamId: requesterRunTeamModel.teamId,
+            use: { resourceId: requesterRunTeamModel.resourceId, slot: { kind: 'provider_model' } } });
+          if (!opened.ok) return opened;
+          const directAdmission = opened.admittedResource?.directAdmission;
+          const teamModel = { selection: requesterRunTeamModel, payload: opened.payload, ...(directAdmission ? { directAdmission } : {}) };
+          if (reviewRunner) {
+            reviewRunner = { ...reviewRunner, runSignIns: { defaultsByAgentTargetKey: {}, accounts: [], ...reviewRunner.runSignIns, teamModel } };
+          } else {
+            runSignIns = { defaultsByAgentTargetKey: {}, accounts: [], ...runSignIns, teamModel };
+          }
         }
         if (!await isCurrent()) return fail('admission_unavailable', 'dispatch.lent_connected_accounts');
-        runSignIns = { defaultsByAgentTargetKey: {}, accounts: [], ...runSignIns,
-          teamConnectedAccount: { selection: requesterRunTeamCredential, payload: opened.payload } };
       } catch (error) { return projectRequesterSealFailure(error, input.signal); }
     }
     let crewStarts: RetainedCrewRunStartsV1 | undefined;

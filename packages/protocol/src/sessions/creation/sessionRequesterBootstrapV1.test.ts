@@ -1462,6 +1462,58 @@ describe('requester bootstrap installation confidentiality', () => {
     }
   });
 
+  it('carries a lent model only with the signed start that names exactly it', async () => {
+    const installation = installationKeyPairFixture(new Uint8Array(32).fill(3));
+    const recipient = await createXWingDraft11Recipient(new Uint8Array(32).fill(4));
+    const selection = { kind: 'team_credential_provider_model' as const, teamId: 'team', resourceId: 'lent-model', expectedResourceRevision: 2,
+      deliveryMode: 'direct' as const, agentTargetKey: 'agent:happier.agent.codex/codex', modelId: 'team-model' };
+    const payload = { v: 1 as const, domain: 'happier.team-credential-direct-material' as const, homeServerIdentityId: 'home', teamId: 'team',
+      resourceId: 'lent-model', resourceRevision: 2, recipientAccountId: 'requester', sourceVersion: 'lender-source',
+      sourceMember: { kind: 'provider_credential_slot' as const, connectionId: 'lender-connection', credentialSlotId: 'apiKey' },
+      material: { kind: 'provider_api_key' as const, value: 'fixture-lent-model-key', runtimeBinding: {
+        provider: { identity: { pluginId: 'acme.models', localId: 'models' }, definitionRevision: 1 },
+        endpoints: [{ endpointTemplateId: 'responses', normalizedUrl: 'https://provider.test/v1', protocol: 'openai-responses', publicHeaders: {},
+          credentialTransport: { id: 'bearer', protocols: ['openai-responses' as const], uses: ['runtime' as const],
+            destination: { kind: 'httpHeader' as const, name: 'authorization', format: 'bearer' as const } } }] } } };
+    const requesterRunTeamModel = { selection, expiresAt: 60_000 };
+    const start = (changed: object = {}) => ExternalActionExecutionAuthorizationV1Schema.safeParse({ v: 1, token: 'signed-start', binding: {
+      accountId: 'requester', custodianAccountId: 'custodian', authentication: { kind: 'account', tokenEpoch: 0 },
+      serverIdentityId: 'home', machineId: 'machine', installationId: 'installation', accountEncryptionMode: 'e2ee',
+      actionId: 'execution.run.start', requestId: 'start', requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId: 'machine' },
+      fullRequesterStart: true, requesterRunTeamModel, ...changed,
+    } });
+    expect(start({ actionId: 'review.new_round' }).success).toBe(true);
+    // A Review's first round has no requester sign-in: its signed start opens the codec carrier instead.
+    expect(start({ actionId: 'review.start', fullRequesterStart: undefined, restrictedReviewStartCodec: true }).success).toBe(true);
+    for (const changed of [{ actionId: 'execution.run.send' }, { accountEncryptionMode: 'plain', fullRequesterStart: undefined },
+      { custodianAccountId: 'requester', fullRequesterStart: undefined }, { target: { kind: 'machine', machineId: 'other' } },
+      { target: { kind: 'session', sessionId: 'session' }, fullRequesterStart: undefined },
+      { requesterRunTeamModel: { ...requesterRunTeamModel, selection: { ...selection, deliveryMode: 'brokered' } } },
+    ]) expect(start(changed).success, JSON.stringify(changed)).toBe(false);
+
+    const purpose = { kind: 'external_action' } as const;
+    const signIns = { defaultsByAgentTargetKey: {}, accounts: [] };
+    const input = { authorization: start().data!, credentials: { token: 'guest-sign-in' }, purpose,
+      runSignIns: { ...signIns, teamModel: { selection, payload } },
+      transportMaterial: { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(9) },
+      ...installationRecipientFixture(installation), installationXWing: { publicKey: recipient.publicKey, kem }, randomBytes: tweetnacl.randomBytes };
+    const sealed = bootstrap.sealExternalActionRequesterAccountContextV1(input);
+    expect(JSON.stringify(sealed)).not.toContain('fixture-lent-model-key');
+    const route = { machineId: 'machine', installationId: 'installation', serverIdentityId: 'home',
+      installationXWing: { recipient, kem }, purpose, includeInvocation: true } as const;
+    expect(bootstrap.openExternalActionRequesterAccountContextV1({ ...route, authorization: sealed })?.runSignIns?.teamModel).toEqual({ selection, payload });
+    const other = start({ requestId: 'another-start' }).data!;
+    expect(bootstrap.openExternalActionRequesterAccountContextV1({ ...route,
+      authorization: { ...other, requesterAccountContext: sealed.requesterAccountContext } })).toBeNull();
+    const unnamed = start({ requesterRunTeamModel: undefined }).data!;
+    for (const changed of [
+      { runSignIns: signIns }, { authorization: unnamed },
+      { runSignIns: { ...signIns, teamModel: { selection: { ...selection, modelId: 'other-model' }, payload } } },
+      { runSignIns: { ...signIns, teamModel: { selection, payload: { ...payload, resourceId: 'other-model' } } } },
+      { runSignIns: { ...signIns, teamModel: { selection, payload: { ...payload, recipientAccountId: 'custodian' } } } },
+    ]) expect(() => bootstrap.sealExternalActionRequesterAccountContextV1({ ...input, ...changed }), JSON.stringify(Object.keys(changed))).toThrow();
+  });
+
   it('seals one Discussion key beside the guest sign-in only for a background Run the Home admitted', async () => {
     const installation = installationKeyPairFixture(new Uint8Array(32).fill(3));
     const recipient = await createXWingDraft11Recipient(new Uint8Array(32).fill(4));
@@ -1664,6 +1716,27 @@ describe('requester bootstrap installation confidentiality', () => {
       ...authorization(requestId, installationId), requesterAccountContext: sealed.requesterAccountContext,
     });
     expect(open()).toMatchObject({ restrictedReviewBirth, runSignIns, reviewRoles });
+    const selection = { kind: 'team_credential_provider_model' as const, teamId: 'team', resourceId: 'lent-model', expectedResourceRevision: 2,
+      deliveryMode: 'direct' as const, agentTargetKey: 'agent:happier.agent.codex/codex', modelId: 'team-model' };
+    const teamModel = { selection, directAdmission: { reasoningEffort: { allowedValues: ['low', 'high'], value: 'low' } }, payload: {
+      v: 1 as const, domain: 'happier.team-credential-direct-material' as const, homeServerIdentityId: homeId, teamId: 'team',
+      resourceId: 'lent-model', resourceRevision: 2, recipientAccountId: accountId, sourceVersion: 'lender-source',
+      sourceMember: { kind: 'provider_credential_slot' as const, connectionId: 'lender-connection', credentialSlotId: 'apiKey' },
+      material: { kind: 'provider_api_key' as const, value: 'fixture-lent-model-key', runtimeBinding: {
+        provider: { identity: { pluginId: 'acme.models', localId: 'models' }, definitionRevision: 1 },
+        endpoints: [{ endpointTemplateId: 'responses', normalizedUrl: 'https://provider.test/v1', protocol: 'openai-responses', publicHeaders: {},
+          credentialTransport: { id: 'bearer', protocols: ['openai-responses' as const], uses: ['runtime' as const],
+            destination: { kind: 'httpHeader' as const, name: 'authorization', format: 'bearer' as const } } }] } } } };
+    const unnamed = authorization('review-lent-model', 'installation');
+    const named = ExternalActionExecutionAuthorizationV1Schema.parse({ ...unnamed, binding: { ...unnamed.binding,
+      requesterRunTeamModel: { selection, expiresAt: 60_000 } } });
+    const sealedModel = seal({ runSignIns: { ...runSignIns, teamModel }, reviewRoles }, named);
+    expect(JSON.stringify(sealedModel)).not.toContain('fixture-lent-model-key');
+    expect(open(sealedModel)?.runSignIns?.teamModel).toEqual(teamModel);
+    expect(() => seal({ runSignIns: { ...runSignIns, teamModel }, reviewRoles }, unnamed)).toThrow();
+    expect(() => seal({ runSignIns, reviewRoles }, named)).toThrow();
+    expect(() => seal({ runSignIns: { ...runSignIns, teamModel: { ...teamModel, selection: { ...selection, modelId: 'other-model' } } },
+      reviewRoles }, named)).toThrow();
     expect(open(seal({}))).not.toHaveProperty('reviewRoles');
     const documentStart = authorization('review-document', 'installation', true);
     expect(open(seal({ restrictedReviewBirth: { ...restrictedReviewBirth, documentEdition } }, documentStart)))

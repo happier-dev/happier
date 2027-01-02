@@ -3729,7 +3729,9 @@ Accounts. The grant writer checks new recipients through the shared eligibility
 owner and reserves Account grants for resources without a Team. Team audiences
 and external Team API keys require a Team-owned resource. The credential access
 owner uses the stored grants for recipient catalog reads, broker admission and
-Direct acquisition. Ending a friendship leaves its existing grant in effect.
+Direct acquisition. A model grant serves the recipient's Sessions and the detached
+Runs and single-reviewer Reviews they start themselves. It doesn't serve the Runs
+of a Workflow, such as a Review with several reviewers. Ending a friendship leaves its existing grant in effect.
 Withdrawal takes effect at the next request or acquisition. Copies already
 received remain usable outside Happier.
 

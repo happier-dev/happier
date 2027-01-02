@@ -824,7 +824,7 @@ export async function readCurrentTeamCredentialRecipientMaterialInTx(
     });
     return {
         ok: true as const,
-        admittedResource: { teamId: resource.teamId },
+        admittedResource: { teamId: resource.teamId, ...(admitted.directAdmission ? { directAdmission: admitted.directAdmission } : {}) },
         resourceId: material.resourceId,
         resourceRevision: resource.revision,
         sourceMemberKey: material.sourceMemberKey,

@@ -6159,7 +6159,7 @@ describe("external Action execution authorization", () => {
                 signIn?: Parameters<typeof signInFor>[1]; startsWithoutSignIn?: true; movesSessionId?: string; requestId?: string;
                 requesterSessionBirthLead?: { sessionId: string; workDepth?: number }; bearer?: string;
                 workflowRequesterConfirmation?: unknown; target?: 'own Machine'; pairedAttachedReviewStart?: true;
-                authorityCeiling?: 'account_automation' }> = {}) => {
+                requesterRunTeamModel?: unknown; authorityCeiling?: 'account_automation' }> = {}) => {
                 const accountId = options.accountId ?? requester.accountId;
                 const targetMachineId = options.target === 'own Machine' ? requesterFixture.machine.id : machineId;
                 const account = await db.account.findUniqueOrThrow({ where: { id: accountId } });
@@ -6185,6 +6185,7 @@ describe("external Action execution authorization", () => {
                         ...(options.movesSessionId ? { movesSessionId: options.movesSessionId } : {}),
                         ...(options.requesterSessionBirthLead ? { requesterSessionBirthLead: options.requesterSessionBirthLead } : {}),
                         ...(options.workflowRequesterConfirmation ? { workflowRequesterConfirmation: options.workflowRequesterConfirmation } : {}),
+                        ...(options.requesterRunTeamModel ? { requesterRunTeamModel: options.requesterRunTeamModel } : {}),
                         ...(options.agent ? { sessionActionOrigin: origin, sessionActionSource: source,
                             installationProof: signMachineInstallationProof({ privateKey: agentHost.keyPair.secretKey,
                                 payload: { version: 1, accountId, ...source, externalActionOrigin: { homeId, actionId, requestId,
@@ -8378,6 +8379,44 @@ describe("external Action execution authorization", () => {
                         expect(wrong.json()).toMatchObject({ code: 'target_unavailable', failureCause: { errorCode: 'machine_key_changed' } });
                     }
                 }
+            } finally { await app.close(); }
+        });
+
+        it('signs the lent model an encrypted guest chose into that one background start', async () => {
+            const shared = await sharedFullMachine('plain');
+            const { app, requester } = shared;
+            const agent = { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } };
+            const model = { kind: 'team_credential_provider_model', resourceId: 'lent-model', teamId: null, expectedResourceRevision: 3,
+                agentTargetKey: 'agent:happier.agent.codex/codex', modelId: 'model-1', deliveryMode: 'direct' };
+            const inputs = {
+                'execution.run.start': { intent: 'plan', backendTarget: agent, instructions: 'Plan the change' },
+                'review.start': { target: { kind: 'detached' }, instructions: 'Review the change', reviewers: [{ kind: 'engine', engineId: 'codex' }] },
+            } as const;
+            const start = async (actionId: string, options: Parameters<typeof shared.mint>[2] = {}) =>
+                (await shared.mint(actionId, inputs[actionId as keyof typeof inputs] ?? { start: inputs['execution.run.start'] },
+                    { requesterRunTeamModel: model, ...options })).response;
+            try {
+                await shared.registerInstallationKey();
+                await shared.startAgentSession();
+                for (const actionId of Object.keys(inputs)) {
+                    const before = Date.now();
+                    const started = await start(actionId);
+                    expect(started.statusCode, `${actionId} ${started.body}`).toBe(200);
+                    const { binding } = ExternalActionExecutionAuthorizationV1Schema.parse(started.json());
+                    expect(binding).toMatchObject({ accountId: requester.accountId, actionId, requesterRunTeamModel: { selection: model } });
+                    expect(binding.requesterRunTeamModel!.expiresAt).toBeGreaterThan(before);
+                }
+                // An Agent, a sign-in made for that computer, another Action, and a model that is not read directly carry none.
+                const refused = { error: 'present_user_required' };
+                expect((await start('execution.run.start', { agent: true })).json()).toMatchObject(refused);
+                expect((await start('execution.run.start', { signIn: 'made for the shared Machine' })).json()).toMatchObject(refused);
+                expect((await start('execution.run.ensure_or_start')).json()).toMatchObject(refused);
+                expect((await start('execution.run.start', { requesterRunTeamModel: { ...model, deliveryMode: 'brokered' } })).json()).toMatchObject(refused);
+                const plain = await db.account.create({ data: { encryptionMode: 'plain' } });
+                expect((await start('execution.run.start', { accountId: plain.id })).statusCode).not.toBe(200);
+                await db.machineGrant.updateMany({ where: { machineId: shared.machineId, accountId: requester.accountId },
+                    data: { accessClass: 'restricted' } });
+                expect((await start('execution.run.start')).statusCode).not.toBe(200);
             } finally { await app.close(); }
         });
 

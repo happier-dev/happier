@@ -114,6 +114,10 @@ export type ExecutionRunTeamCredentialProviderBindingPreparer = (input: Readonly
     machineId?: string;
     selection?: TeamCredentialProviderModelSelectionV1;
     providerSettingsOperationContext?: SavedSecretOperationContextV1;
+    /** Exactly this selection, opened on the requester's own device for this start. */
+    lentDirectMaterial?: import('@happier-dev/protocol/teams').TeamCredentialDirectMaterialPayloadV1;
+    /** The Home admitted that key together with this model: it opens without another read. */
+    acceptedDirectSelection?: import('@happier-dev/protocol/teams/credentials/sessionBindingIntentV1').SessionTeamCredentialProviderModelSelectionV1;
 }>) => Promise<Readonly<{
     providerBinding: AgentSessionProviderBinding;
     memberNativeConfig?: PreparedExecutionRunProviderLaunch['memberNativeConfig'];

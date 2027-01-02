@@ -44,6 +44,12 @@ it.each([
   // The admitted guest's key and selected model suffice even without their sign-in or a model list.
   { surface: 'Session', requester: 'custodian', audience: 'guest', admitted: true, lentKey: 'held', signedStart: true },
   { surface: 'detached Run', requester: 'guest', audience: 'outsider', admitted: false },
+  // The key an encrypted person sent along opens their Run; a loan withdrawn since then refuses it all the same.
+  { surface: 'detached Run', requester: 'guest', audience: 'guest', admitted: true, lentKey: 'held' },
+  { surface: 'detached Run', requester: 'guest', audience: 'custodian', admitted: false, lentKey: 'held' },
+  { surface: 'detached Run', requester: 'guest', audience: 'guest', admitted: false, modelDenied: true, lentKey: 'held' },
+  // A Review of an encrypted person brings no sign-in: the key their device opened for it suffices, and nobody is asked.
+  { surface: 'detached Run', requester: 'custodian', audience: 'guest', admitted: true, lentKey: 'held', signedStart: true },
 ])('opens a $surface as $requester against the $audience-only Team offer ($admitted/$teamHidden/$noModels/$modelDenied/$lentKey/$encrypted)', async ({
   surface, requester, audience, admitted, teamHidden, noModels, modelDenied, lentKey, signedStart, encrypted,
 }) => {
@@ -203,7 +209,9 @@ it.each([
     const result = prepareExecutionRunRuntimeProviderLaunch({
       scope: 'detached', runId: 'run', agentId, machineId, happyHomeDir,
       backendTarget: buildBackendTargetKeyV2({ kind: 'agent', identity: { pluginId: 'acme.managed-run', localId: 'agent' } }),
-      teamCredentialModel: selection, prepareTeamCredentialProviderBinding: prepareRun,
+      teamCredentialModel: selection,
+      prepareTeamCredentialProviderBinding: lentKey === 'held' ? request => prepareRun({ ...request, lentDirectMaterial: payload,
+        ...(signedStart ? { acceptedDirectSelection: { agentTargetKey: selection.agentTargetKey, modelId: selection.modelId } } : {}) }) : prepareRun,
       resolveAccountSettingsSnapshot: Object.assign(async () => operation?.readSnapshot() ?? fixture.snapshot,
         { readOperationContext: () => operation ?? null }),
     });
@@ -228,8 +236,9 @@ it.each([
     try {
       expect(launch.providerBinding?.source).toMatchObject({ kind: 'team_resource', resourceId: selection.resourceId });
       expect(launch.environment.RUN_PROVIDER_TOKEN).toBe('fixture-direct-material');
-      expect(material).toHaveBeenCalledTimes(1);
-      expect(encryption).toHaveBeenCalledTimes(1);
+      if (signedStart) expect(home).not.toHaveBeenCalled();
+      expect(material).toHaveBeenCalledTimes(lentKey ? 0 : 1);
+      expect(encryption).toHaveBeenCalledTimes(lentKey ? 0 : 1);
     } finally {
       await launch.cleanupOnExit?.();
     }

@@ -1,7 +1,8 @@
 import { normalizeExecutionBackendTargetValue, resolveFanoutConnectedServicesSelections, resolveFanoutTeamCredentialModel } from '../executionRuns.js';
 import { resolveBackendTargetKeyV2 } from '../../../backends/targets/backendTargetRefV2.js';
 import { requiresReviewWorkflowCompositionV1, ReviewReviewerChangeV1Schema, ReviewStartInputSchema, type ReviewEngineReviewerSelectionV1 } from '../../../reviews/reviewStart.js';
-import { EXECUTION_RUN_START_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1 } from '../../actionIds.js';
+import { EXECUTION_RUN_START_ACTION_ID_V1, REVIEW_NEW_ROUND_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1 } from '../../actionIds.js';
+import { TeamCredentialProviderModelSelectionV1Schema, type TeamCredentialProviderModelSelectionV1 } from '../../../teams/credentials/resourceV1.js';
 import { readBackgroundRunSignInNeedsV1, selectWorkflowStepSignInGrantsV1 } from '../../../workflows/workflowRunSignInsV1.js';
 import { CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED_MESSAGE } from '../../../connect/pluginConnectedAccountAuthenticationV2.js';
 import { createActionExecuteFailureError } from '../../actionExecutionResult.js';
@@ -85,6 +86,15 @@ export function readDirectStartSignInSelectionV1(actionId: string, input: unknow
   const needs = readBackgroundRunSignInNeedsV1(run);
   return { providerConnectionIds: needs.providerConnectionIds,
     needsConnectedAccount: needs.connectedServices.some(choice => !selectWorkflowStepSignInGrantsV1(undefined, choice).ok) };
+}
+
+/** The directly shared model one detached start runs on. A new round reads it from the choices its person kept. */
+export function readDetachedStartDirectTeamModelV1(actionId: string, input: unknown, roundInput?: unknown): TeamCredentialProviderModelSelectionV1 | undefined {
+  const selection = actionId === EXECUTION_RUN_START_ACTION_ID_V1 ? input
+    : actionId === REVIEW_START_ACTION_ID_V1 ? readInitialReviewEngineRunSelectionV1(input)?.selection
+      : actionId === REVIEW_NEW_ROUND_ACTION_ID_V1 ? roundInput : undefined;
+  const model = TeamCredentialProviderModelSelectionV1Schema.safeParse(readRecord(selection).teamCredentialModel);
+  return model.success && model.data.deliveryMode === 'direct' ? model.data : undefined;
 }
 
 /** A start without a sealed requester grant can only bring the selected Providers. */

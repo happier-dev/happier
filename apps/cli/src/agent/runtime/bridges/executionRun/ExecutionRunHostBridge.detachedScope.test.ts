@@ -19,7 +19,14 @@ import type { StructuredInputCatalogReaders } from '@/agent/runtime/turns/resolv
 import type { NativeAgentSessionInteractionHostBinding } from '@/agent/runtime/registry/engineRegistryTypes';
 import { SessionRuntimeConfiguration } from '@/configuration/sessionRuntimeConfiguration';
 import { admitRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
+import { retainScopedRunSignIns } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
+import { WorkflowRunSignInsV1Schema } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 import { createDetachedRunModelWithdrawalReader } from '@/daemon/providers/lentTeamModel';
+import { createDetachedRunTeamCredentialProviderBindingPreparer, openDaemonSessionTeamCredentialProviderBinding } from '@/daemon/providers/sessionTeamCredentialProviderBindingComposition';
+import { createPluginReloadController } from '@/plugins/runtime/reload/controller';
+import { createManagedRunLaunchFixture } from '@/providers/lifecycle/managedRunLaunch.testkit';
+import type { ExecutionRunTeamCredentialProviderBindingPreparer } from './runtime/providerLaunch';
 import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import { createProjectSessionRuntimeFixture, type ProjectSessionRuntimeFixture } from '@/daemon/testkit/projectSessionRuntimeFixture';
@@ -1499,6 +1506,161 @@ describe('ExecutionRunHostBridge detached task scope', () => {
       await manager.dispose();
       await admitted?.dispose();
       post.mockRestore();
+    }
+  });
+
+  it.each([
+    { starter: 'guest', carried: true, opensAs: 'guest' },
+    { starter: 'guest', carried: false, opensAs: null },
+    { starter: 'installed', carried: false, opensAs: 'installed' },
+  ] as const)('opens the shared model of a detached Run as its starter ($starter, sign-in carried: $carried)', async ({ starter, carried, opensAs }) => {
+    const serverId = 'detached-open-profile';
+    const homeServerIdentityId = 'srv_detached_open';
+    const serverUrl = 'https://detached-open.test';
+    const credentialsFor = (accountId: string) => ({
+      token: `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.fixture`, encryption: null } as const);
+    const home = await createProjectSessionRuntimeFixture({ accountId: 'installed', serverId, homeServerIdentityId, serverUrl,
+      additionalAccountCredentials: [credentialsFor('guest')] });
+    const { installationId } = home.installation;
+    const admitted = carried ? await admitRequesterAccountActionContext({
+      authorization: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'admitted-detached-open', binding: {
+        accountId: 'guest', custodianAccountId: 'installed', authentication: { kind: 'account', tokenEpoch: 0 },
+        accountEncryptionMode: 'plain', serverIdentityId: homeServerIdentityId, machineId: 'machine', installationId,
+        actionId: 'execution.run.start', admittedMachineRole: 'use', requestId: 'run-detached-open',
+        requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId: 'machine' },
+      } }),
+      credentials: credentialsFor('guest'), serverId, serverIdentityId: homeServerIdentityId, serverHttpBaseUrl: serverUrl,
+      isCurrent: async () => true,
+    }) : undefined;
+    if (carried && !admitted) throw new Error('Missing admitted Run requester');
+    const askedAs: string[] = [];
+    // This Home lists nothing for anybody: which bearer asked is what counts.
+    const post = vi.spyOn(axios, 'request').mockImplementation(async config => {
+      askedAs.push(String(config.headers?.Authorization));
+      const { applications } = config.data as { applications: readonly unknown[] };
+      return { status: 200, data: { resources: [], applicationPages: applications.map(() => ({ resources: [], nextCursor: null })),
+        nextCursor: null, failures: [] } };
+    });
+    let prepare: ExecutionRunTeamCredentialProviderBindingPreparer | undefined;
+    runtimeFactoryMock.createExecutionRunBridgeRuntime.mockImplementation((options: {
+      prepareRunTeamCredentialProviderBinding?: ExecutionRunTeamCredentialProviderBindingPreparer }) => {
+      prepare = options.prepareRunTeamCredentialProviderBinding;
+      return createProviderHarness({}).runtime;
+    });
+    const controller = createPluginReloadController();
+    const agent = await createManagedRunLaunchFixture({ controller });
+    const manager = new ExecutionRunHostBridge({ parentProvider: TEST_BACKEND_ID, cwd: directory, machineId: 'machine',
+      runtimeAccountId: 'installed', sendAcp: async () => {},
+      prepareRunTeamCredentialProviderBinding: createDetachedRunTeamCredentialProviderBindingPreparer(
+        input => openDaemonSessionTeamCredentialProviderBinding(input, { machineId: agent.machineId, accountId: 'installed', serverId,
+          serverHttpBaseUrl: serverUrl, credentials: credentialsFor('installed'), happyHomeDir: agent.happyHomeDir, controller, resolveTrustRoots: () => [] }),
+        () => agent.machineId) });
+    const selection = { kind: 'team_credential_provider_model' as const, resourceId: 'resource-detached', teamId: null, expectedResourceRevision: 7,
+      agentTargetKey: buildBackendTargetKeyV2({ kind: 'backend', backendId: TEST_BACKEND_ID }), modelId: 'model-detached' as never, deliveryMode: 'direct' as const };
+    try {
+      const { runId } = await manager.start({ sessionId: null, intent: 'agent', backendTarget: { kind: 'builtInAgent', agentId: TEST_BACKEND_ID },
+        teamCredentialModel: selection, permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'long_lived', ioMode: 'request_response',
+        ...(admitted ? { requesterExecutionAuthorization: admitted.authorization } : {}),
+        requesterWorkAttributionV1: { serverId, accountId: starter, machineId: 'machine', installationId } });
+      if (!prepare) throw new Error('The Run got no opener');
+      await expect(prepare({ runId, agentId: agent.agentId, machineId: agent.machineId,
+        selection: { ...selection, agentTargetKey: agent.agentTargetKey } })).rejects.toMatchObject(opensAs
+        ? { code: 'session_team_credential_binding_rejected', failureCause: { providerErrorCode: 'access_removed' } }
+        : { executionRunErrorCode: 'requester_account_context_unavailable' });
+      expect([...new Set(askedAs)]).toEqual(opensAs ? [`Bearer ${credentialsFor(opensAs).token}`] : []);
+    } finally {
+      await manager.dispose();
+      await admitted?.dispose();
+      await agent.cleanup();
+      post.mockRestore();
+    }
+  });
+
+  it.each([
+    { start: 'the chosen model', accountId: 'guest', key: 'given' },
+    { start: 'another model', accountId: 'guest', key: 'withheld' },
+    { start: 'a request with its own sign-in', accountId: 'guest', key: 'given' },
+    { start: 'a request that names no model', accountId: 'guest', key: 'withheld' },
+    { start: 'my own Review on my own Restricted computer', accountId: 'installed', key: 'withheld' },
+    { start: 'a Review that sends no sign-in', accountId: 'guest', key: 'given' },
+    { start: 'another model in a Review that sends no sign-in', accountId: 'guest', key: 'refused' },
+  ] as const)('uses the key a person sent with their start only for the model it was opened for ($start)', async ({ start, accountId, key }) => {
+    const [serverId, homeServerIdentityId, serverUrl] = ['detached-lent-key', 'srv_detached_lent_key', 'https://detached-lent-key.test'];
+    const credentialsFor = (id: string) => ({
+      token: `e30.${Buffer.from(JSON.stringify({ sub: id })).toString('base64url')}.fixture`, encryption: null } as const);
+    const home = await createProjectSessionRuntimeFixture({ accountId: 'installed', serverId, homeServerIdentityId, serverUrl,
+      additionalAccountCredentials: [credentialsFor('guest')] });
+    const { installationId } = home.installation;
+    const own = accountId === 'installed';
+    const sealedReview = start.endsWith('a Review that sends no sign-in');
+    const runner = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.claude', localId: 'claude' } };
+    const selection = { kind: 'team_credential_provider_model' as const, resourceId: 'lent-model', teamId: null, expectedResourceRevision: 7,
+      agentTargetKey: buildBackendTargetKeyV2(own || sealedReview ? runner : { kind: 'backend', backendId: TEST_BACKEND_ID }),
+      modelId: 'model-lent', deliveryMode: 'direct' as const };
+    const runSignIns = WorkflowRunSignInsV1Schema.parse({ defaultsByAgentTargetKey: {}, accounts: [], teamModel: { selection,
+      directAdmission: { reasoningEffort: { allowedValues: ['low', 'high'], value: 'low' } }, payload: {
+      v: 1, domain: 'happier.team-credential-direct-material', homeServerIdentityId, teamId: null, resourceId: selection.resourceId,
+      resourceRevision: selection.expectedResourceRevision, recipientAccountId: accountId, sourceVersion: 'source-7',
+      sourceMember: { kind: 'provider_credential_slot', connectionId: 'lender-connection', credentialSlotId: 'apiKey' },
+      material: { kind: 'provider_api_key', value: 'fixture-lent-key', runtimeBinding: {
+        provider: { identity: { pluginId: 'acme.models', localId: 'models' }, definitionRevision: 1 },
+        endpoints: [{ endpointTemplateId: 'responses', normalizedUrl: 'https://provider.test/v1', protocol: 'openai-responses', publicHeaders: {},
+          credentialTransport: { id: 'bearer', protocols: ['openai-responses'], uses: ['runtime'],
+            destination: { kind: 'httpHeader', name: 'authorization', format: 'bearer' } } }] } },
+    } } });
+    const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'admitted-lent-key', binding: {
+      accountId, custodianAccountId: 'installed', authentication: { kind: 'account', tokenEpoch: 0 },
+      accountEncryptionMode: sealedReview ? 'e2ee' : 'plain', serverIdentityId: homeServerIdentityId, machineId: 'machine', installationId,
+      actionId: own || sealedReview ? 'review.start' : 'execution.run.start', requestId: 'run-lent-key', requestEnvelopeDigest: 'a'.repeat(43),
+      target: { kind: 'machine', machineId: 'machine' }, ...(own ? { restrictedTarget: true } : { admittedMachineRole: 'use' }),
+      ...(sealedReview ? { restrictedReviewStartCodec: true } : {}),
+    } });
+    const admitted = own || sealedReview ? undefined : await admitRequesterAccountActionContext({ authorization, runSignIns,
+      credentials: credentialsFor(accountId), serverId, serverIdentityId: homeServerIdentityId, serverHttpBaseUrl: serverUrl,
+      isCurrent: async () => true });
+    if (own || sealedReview) retainScopedRunSignIns(authorization, runSignIns);
+    else if (!admitted) throw new Error('Missing admitted Run requester');
+    let prepare: ExecutionRunTeamCredentialProviderBindingPreparer | undefined;
+    runtimeFactoryMock.createExecutionRunBridgeRuntime.mockImplementation((options: {
+      prepareRunTeamCredentialProviderBinding?: ExecutionRunTeamCredentialProviderBindingPreparer }) => {
+      prepare = options.prepareRunTeamCredentialProviderBinding;
+      return createProviderHarness({}).runtime;
+    });
+    // The process that would start with the opened model is outside this test; what it is handed is the result.
+    const handed: Parameters<ExecutionRunTeamCredentialProviderBindingPreparer>[0][] = [];
+    const manager = new ExecutionRunHostBridge({ parentProvider: TEST_BACKEND_ID, cwd: directory, machineId: 'machine',
+      runtimeAccountId: 'installed', sendAcp: async () => {},
+      prepareRunTeamCredentialProviderBinding: async request => { handed.push(request); throw new Error('No process starts here'); } });
+    try {
+      const { runId } = await manager.start({ sessionId: null, intent: 'agent', backendTarget: { kind: 'builtInAgent', agentId: own || sealedReview ? 'claude' : TEST_BACKEND_ID },
+        ...(own || sealedReview ? { runnerAgentTarget: runner } : {}),
+        // The lender admits two efforts and proposes the lower; this person picked the other.
+        ...(sealedReview ? { sessionConfigOptionOverrides: { v: 1, updatedAt: 1, overrides: { reasoning_effort: { updatedAt: 1, value: 'high' } } } } : {}),
+        teamCredentialModel: selection, permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'long_lived', ioMode: 'request_response',
+        requesterExecutionAuthorization: admitted?.authorization ?? authorization,
+        requesterWorkAttributionV1: { serverId, accountId, machineId: 'machine', installationId } });
+      if (!prepare) throw new Error('The Run got no opener');
+      const ownSignIn = start === 'a request with its own sign-in' ? createInvocationSavedSecretOperationContextV1({
+        credentials: credentialsFor(accountId), serverHttpBaseUrl: serverUrl, isCurrent: async () => true,
+        snapshot: admitted!.savedSecretOperationContext!.readSnapshot()! }) : undefined;
+      await expect(prepare({ runId, agentId: TEST_BACKEND_ID, machineId: 'machine',
+        ...(start === 'a request that names no model' ? {}
+          : { selection: start.startsWith('another model') ? { ...selection, modelId: 'model-other' } : selection }),
+        ...(ownSignIn ? { providerSettingsOperationContext: ownSignIn } : {}) })).rejects.toMatchObject(key === 'refused'
+        ? { executionRunErrorCode: 'requester_account_context_unavailable' } : { message: 'No process starts here' });
+      const [request] = handed;
+      expect(handed).toHaveLength(key === 'refused' ? 0 : 1);
+      expect(request?.lentDirectMaterial).toEqual(key === 'given' ? runSignIns.teamModel?.payload : undefined);
+      if (ownSignIn) expect(request?.providerSettingsOperationContext).toBe(ownSignIn);
+      else expect(request?.providerSettingsOperationContext?.credentials.token).toBe(own || sealedReview ? undefined : credentialsFor(accountId).token);
+      // Without a sign-in the Home's own decision on this model travels with the key, with the effort this person picked.
+      expect(request?.acceptedDirectSelection).toEqual(sealedReview && key === 'given' ? { agentTargetKey: selection.agentTargetKey,
+        modelId: selection.modelId, directAdmission: { reasoningEffort: { allowedValues: ['low', 'high'], value: 'high' } } } : undefined);
+      // The Run's stored record keeps which model was chosen, never its key.
+      expect(JSON.stringify([manager.get(runId), await readRetainedExecutionRunRecord(runId)])).not.toContain('fixture-lent-key');
+    } finally {
+      await manager.dispose();
+      await admitted?.dispose();
     }
   });
 

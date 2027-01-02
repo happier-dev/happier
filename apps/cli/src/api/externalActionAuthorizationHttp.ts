@@ -49,6 +49,7 @@ export async function mintExternalActionExecutionAuthorization(input: Readonly<{
   nativeCredentialSpawnChild?: ExternalActionExecutionAuthorizationRequestV1['nativeCredentialSpawnChild'];
   restrictedSpawnBeforeActionSelection?: ExternalActionExecutionAuthorizationRequestV1['restrictedSpawnBeforeActionSelection'];
   requesterRunTeamCredential?: ExternalActionExecutionAuthorizationRequestV1['requesterRunTeamCredential'];
+  requesterRunTeamModel?: ExternalActionExecutionAuthorizationRequestV1['requesterRunTeamModel'];
   enrolledWorkflowRunStep?: ExternalActionExecutionAuthorizationRequestV1['enrolledWorkflowRunStep'];
   requesterSessionBirthLead?: ExternalActionExecutionAuthorizationRequestV1['requesterSessionBirthLead'];
   workflowRequesterConfirmation?: ExternalActionExecutionAuthorizationRequestV1['workflowRequesterConfirmation'];
@@ -74,6 +75,7 @@ export async function mintExternalActionExecutionAuthorization(input: Readonly<{
         ...(input.restrictedSpawnBeforeActionSelection !== undefined
           ? { restrictedSpawnBeforeActionSelection: input.restrictedSpawnBeforeActionSelection } : {}),
         ...(input.requesterRunTeamCredential ? { requesterRunTeamCredential: input.requesterRunTeamCredential } : {}),
+        ...(input.requesterRunTeamModel ? { requesterRunTeamModel: input.requesterRunTeamModel } : {}),
         ...(input.enrolledWorkflowRunStep ? { enrolledWorkflowRunStep: input.enrolledWorkflowRunStep } : {}),
         ...(input.requesterSessionBirthLead ? { requesterSessionBirthLead: input.requesterSessionBirthLead } : {}),
         ...(input.workflowRequesterConfirmation ? { workflowRequesterConfirmation: input.workflowRequesterConfirmation } : {}),

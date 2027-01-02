@@ -12,7 +12,7 @@ import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/i
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { readDirectModelGrantRequirementInTx } from '@/app/session/secretGrants/directModelChange';
 import { isSessionShellTargetV1 } from '@happier-dev/protocol/actions/specs/machineTerminalActionIdsV1';
-import { readExternalActionHandoffControllerV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { readExternalActionHandoffControllerV1, startsOneDetachedRunV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { projectSessionStartCopyAdmissionInputV1 } from '@happier-dev/protocol/workspaces/workspaceSyncAdmissionV1';
 import { hasRestrictedProjectCopySourceV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { readSessionTargetForInstalledControllerCodecV1 } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
@@ -1445,6 +1445,14 @@ export function registerExternalActionRoutes(
                 || body.data.sessionActionOrigin || body.data.sessionActionSource || body.data.workflowActionOrigin)) {
                 return sendExternalActionHttpError(reply, 'present_user_required', body.data.envelope.requestId);
             }
+            const runTeamModel = body.data.requesterRunTeamModel;
+            if (runTeamModel && (!startsOneDetachedRunV1(actionId.data) || runTeamModel.deliveryMode !== 'direct'
+                || !body.data.envelope.requestId || target.kind !== 'machine' || requesterMode?.mode !== 'e2ee'
+                || requestPrincipal !== principal || !signIn || !isVerifiedPresentPersonRequest(request)
+                || request.authOtherComputer || body.data.startsWithoutSignIn || body.data.executionAuthorization
+                || body.data.sessionActionOrigin || body.data.sessionActionSource || body.data.workflowActionOrigin)) {
+                return sendExternalActionHttpError(reply, 'present_user_required', body.data.envelope.requestId);
+            }
             // On the computer it was made for, and on no other, a sign-in for work there starts a Session as the person's own does.
             const startSignIn = request.authOtherComputer !== undefined && request.authOtherComputer.machineId === receivingMachineId
                 ? 'account' as const : signIn;
@@ -1898,6 +1906,10 @@ export function registerExternalActionRoutes(
                     actionId: actionId.data,
                     ...(runTeamSelection ? { requesterRunTeamCredential: {
                         selection: runTeamSelection,
+                        expiresAt: Date.now() + DEFAULT_SPAWN_INITIAL_INPUT_ADMISSION_TIMEOUT_MS,
+                    } } : {}),
+                    ...(runTeamModel ? { requesterRunTeamModel: {
+                        selection: runTeamModel,
                         expiresAt: Date.now() + DEFAULT_SPAWN_INITIAL_INPUT_ADMISSION_TIMEOUT_MS,
                     } } : {}),
                     ...(machineRuntimeDemand ? { machineRuntimeDemand } : {}),

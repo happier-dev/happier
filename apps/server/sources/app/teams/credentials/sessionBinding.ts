@@ -1783,7 +1783,10 @@ type SessionTeamCredentialResourceValidationResult =
     }>;
 
 export type SessionTeamCredentialAdmissionResult =
-    | SessionTeamCredentialResourceValidationResult
+    | (SessionTeamCredentialResourceValidationResult & Readonly<{
+        /** What the lender's rules leave open for the Direct model this operation named. */
+        directAdmission?: SessionTeamCredentialProviderModelSelectionV1['directAdmission'];
+    }>)
     | Readonly<{ ok: false; reason: "binding_missing" }>;
 
 export interface PlannedSessionTeamCredentialContext {
@@ -2369,6 +2372,8 @@ export type ExecutionRunCredentialContext = Readonly<{
     /** The assigned Workflow's Home-verified admitted context. */
     workflowOriginSessionId?: string;
     workflowTeamId?: string;
+    /** Its requester started this detached Run themselves: no Workflow did. */
+    startedWithoutWorkflow?: true;
     /** The detached Run's accepted Source address, qualified for this Home. */
     projectSourceRef?: ProjectSourcesReadInputV1;
 }>;
@@ -2410,7 +2415,7 @@ export async function admitTeamCredentialOperationBindingInTx(
         authentication: SessionAccessAuthentication;
         /** Only Home's verified pool-member admission supplies this override. */
         poolMemberResourceId?: string;
-        /** An exact prospective Direct model choice proved by the Session grant owner. */
+        /** An exact prospective Direct model choice, proved by the Session grant owner or by the signed start of one detached Run. */
         admittedDirectModelChange?: AssignedProviderModelCredentialBinding;
         /** A fresh open's accepted revision; every other use adopts the current one. */
         expectedResourceRevision?: number;
@@ -2506,15 +2511,23 @@ export async function admitTeamCredentialOperationBindingInTx(
             authentication: input.authentication,
         }, observedSession);
     }
-    return await validatePlannedSessionTeamCredentialResourceInTx(tx, {
+    const admitted = await validatePlannedSessionTeamCredentialResourceInTx(tx, {
         accountId: input.accountId,
         resourceId: input.poolMemberResourceId ?? input.consumer.resourceId,
         ...placement,
         deliveryMode: input.deliveryMode,
+        // A personal loan of a model serves the detached Run its borrower started, as it serves their Session. A Workflow's Run stays out.
         ...(input.consumer.kind === "provider_model_catalog" || (input.consumer.kind === "action_operation" && !input.acceptedDeployment)
+            || (run?.startedWithoutWorkflow && input.slot.kind === "provider_model")
             ? { allowsAccountShare: true as const } : {}),
         plannedSession: (input.consumer.kind === "provider_model_catalog" ? input.consumer.plannedSession : undefined)
             ?? { primaryTeamId, teamVisibilityTeamIds: [] },
         authentication: input.authentication,
     });
+    if (!run || !input.admittedDirectModelChange || !admitted.ok) return admitted;
+    // The lender's allowed models, protocols and reasoning apply to this start as they do to a Session's.
+    const exact = validateResolvedSessionTeamCredentialBindingIntent(admitted, input.admittedDirectModelChange);
+    if (!exact.ok) return exact;
+    const directAdmission = exact.directSelection?.directAdmission;
+    return directAdmission ? { ...admitted, directAdmission } : admitted;
 }

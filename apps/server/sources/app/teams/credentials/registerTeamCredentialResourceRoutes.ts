@@ -31,6 +31,7 @@ import { isVerifiedPresentPersonRequest } from "@/app/api/utils/requirePresentUs
 import { isMachineOwnedByAccountInTx } from "@/app/machines/machineAccess";
 import { classifyMachineAvailabilityState } from "@/app/machines/machineStateGuards";
 import { EXECUTION_RUN_START_ACTION_ID_V1 } from "@happier-dev/protocol/actions/actionIds";
+import { startsOneDetachedRunV1 } from "@happier-dev/protocol/actions/externalActionApi";
 import { deriveExecutionRunIdFromActionRequestId } from "@happier-dev/protocol/execution/runs/runPrimitives";
 import { sameStrictJsonValue } from "@happier-dev/protocol/json/strictJsonValue";
 import { createServerFeatureGatedRouteApp } from "@/app/features/catalog/serverFeatureGate";
@@ -623,9 +624,13 @@ export function registerTeamCredentialResourceRoutes(
         const signedStart = requesterRunStart && !request.authOtherComputer && isVerifiedPresentPersonRequest(request)
             ? await auth.verifyExternalActionExecutionAuthorization(requesterRunStart.token)
             : null;
-        const signedChoice = signedStart?.requesterRunTeamCredential;
+        const opensModel = body.data.slot.kind === "provider_model";
+        const signedModel = opensModel ? signedStart?.requesterRunTeamModel : undefined;
+        const signedAccount = opensModel ? undefined : signedStart?.requesterRunTeamCredential;
+        const signedChoice = signedModel ?? signedAccount;
         if (requesterRunStart && (!signedStart || signedStart.restrictedTarget || !signedChoice || consumer.kind !== "execution_run"
-            || signedChoice.expiresAt <= Date.now() || signedStart.actionId !== EXECUTION_RUN_START_ACTION_ID_V1
+            || signedChoice.expiresAt <= Date.now()
+            || (signedModel ? !startsOneDetachedRunV1(signedStart.actionId) : signedStart.actionId !== EXECUTION_RUN_START_ACTION_ID_V1)
             || signedStart.accountId !== request.userId || !("authentication" in signedStart)
             || signedStart.authentication.tokenEpoch !== request.authTokenEpoch
             || signedStart.serverIdentityId !== await getOrCreateServerIdentityId(env)
@@ -633,9 +638,10 @@ export function registerTeamCredentialResourceRoutes(
             || signedStart.installationId !== requesterRunStart.installationId
             || deriveExecutionRunIdFromActionRequestId(signedStart.requestId) !== consumer.executionRunId
             || signedChoice.selection.teamId !== params.data.teamId
-            || !("disclosedMember" in body.data) || !sameStrictJsonValue(signedChoice.selection.use, {
-                resourceId: body.data.resourceId, slot: body.data.slot, disclosedMember: body.data.disclosedMember,
-            }))) {
+            || (signedModel ? signedModel.selection.resourceId !== body.data.resourceId
+                : !("disclosedMember" in body.data) || !sameStrictJsonValue(signedAccount?.selection.use, {
+                    resourceId: body.data.resourceId, slot: body.data.slot, disclosedMember: body.data.disclosedMember,
+                })))) {
             return reply.send(TeamCredentialDirectMaterialMineResponseV1Schema.parse({ status: "unavailable", reason: "access_removed" }));
         }
         const run = consumer.kind === "execution_run" && !requesterRunStart
@@ -687,7 +693,7 @@ export function registerTeamCredentialResourceRoutes(
                 }
             }
             const parentSessionId = signedStart?.target.kind === "session" ? signedStart.target.sessionId
-                : signedChoice?.selection.parentSessionId ?? run?.parentSessionId ?? null;
+                : signedAccount?.selection.parentSessionId ?? run?.parentSessionId ?? null;
             const modelProof = consumer.kind === 'session' ? request.headers[RESTRICTED_SPAWN_PUBLICATION_PROOF_HEADER] : undefined;
             const modelChange = typeof modelProof === 'string' && consumer.kind === 'session'
                 ? await readAdmittedDirectModelChangeInTx(tx, {
@@ -697,7 +703,7 @@ export function registerTeamCredentialResourceRoutes(
                 || modelChange.selection.resourceId !== params.data.resourceId || modelChange.selection.teamId !== params.data.teamId)) {
                 return { ok: false, outcome: "unavailable", reason: "access_removed" } as const;
             }
-            const selection = modelChange?.selection;
+            const selection = modelChange?.selection ?? signedModel?.selection;
             return readCurrentTeamCredentialRecipientMaterialInTx(tx, {
                 ...(selection ? { admittedDirectModelChange: { v: 1 as const, slot: { kind: 'provider_model' as const },
                     resourceId: selection.resourceId, teamId: selection.teamId, deliveryMode: selection.deliveryMode,
@@ -713,9 +719,11 @@ export function registerTeamCredentialResourceRoutes(
                     kind: "execution_run" as const,
                     parentSessionId,
                     ...run?.credentialContext,
+                    ...(signedModel ? { startedWithoutWorkflow: true as const } : {}),
                 },
                 expectedResourceRevision: consumer.kind === "provider_model_catalog"
-                    ? consumer.expectedResourceRevision : signedChoice?.selection.resourceRevision,
+                    ? consumer.expectedResourceRevision
+                    : signedModel?.selection.expectedResourceRevision ?? signedAccount?.selection.resourceRevision,
                 sessionAuthentication: readSessionAccessAuthenticationFromRequest(request),
                 authentication: readTeamOperationAuthenticationFromRequest(request),
             });

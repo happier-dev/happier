@@ -8,6 +8,7 @@ import { projectAgentConnectedAccountPurposeDefaultsToSessionBindings } from '..
 import { createActionExecuteFailureError, isActionExecuteFailure, type ActionExecuteFailure } from '../actions/actionExecutionResult.js';
 import { EXECUTION_RUN_START_ACTION_ID_V1 } from '../actions/actionIds.js';
 import { RequesterRunTeamCredentialSelectionV1Schema } from '../actions/externalActionApi.js';
+import { SessionTeamCredentialProviderModelSelectionV1Schema } from '../teams/credentials/sessionBindingIntentV1.js';
 import { TeamCredentialDirectMaterialPayloadV1Schema } from '../teams/credentials/directMaterialV1.js';
 import { AgentExecutionTargetV1Schema, type AgentExecutionTargetV1 } from '../agents/executionTargetV1.js';
 import { backendTargetKeysMatch, buildBackendTargetKeyV2 } from '../backends/targets/backendTargetRefV2.js';
@@ -137,6 +138,19 @@ export const RunTeamConnectedAccountV1Schema = lazyZodSchema(() => z.strictObjec
 })));
 export type RunTeamConnectedAccountV1 = z.infer<typeof RunTeamConnectedAccountV1Schema>;
 
+export const RunTeamModelV1Schema = lazyZodSchema(() => z.strictObject({
+  selection: TeamCredentialProviderModelSelectionV1Schema,
+  payload: TeamCredentialDirectMaterialPayloadV1Schema,
+  /** What the Home left open under the lender's rules when it opened this model. */
+  directAdmission: SessionTeamCredentialProviderModelSelectionV1Schema.shape.directAdmission,
+}).check(z.superRefine(({ selection, payload }, ctx) => {
+  if (selection.teamId !== payload.teamId || selection.resourceId !== payload.resourceId
+    || selection.expectedResourceRevision !== payload.resourceRevision) {
+    ctx.addIssue({ code: 'custom', path: ['payload'], message: 'Shared model differs from the selected resource' });
+  }
+})));
+export type RunTeamModelV1 = z.infer<typeof RunTeamModelV1Schema>;
+
 /**
  * The connected accounts an encrypted guest's device lends one Run: those its steps name, and the guest's default for
  * each Agent they name. No device is there when a step starts, so they are kept with the Run key until the Run ends.
@@ -167,6 +181,8 @@ export const WorkflowRunSignInsV1Schema = lazyZodSchema(() => z.strictObject({
     ]),
   })),
   teamConnectedAccount: z.optional(RunTeamConnectedAccountV1Schema),
+  /** The shared model the guest chose for this one detached start, opened by their own device. */
+  teamModel: z.optional(RunTeamModelV1Schema),
   /** Roles read by the requester and lent in a sealed plain Restricted Workflow start. */
   workflowRoles: z.optional(RequesterRolesV1Schema as z.ZodMiniType<RequesterRolesV1>),
   /** Defaults read by the requester for this scoped detached start. */

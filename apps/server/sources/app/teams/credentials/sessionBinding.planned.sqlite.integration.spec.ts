@@ -1302,6 +1302,34 @@ describe("planned Session Team credential selection (SQLite)", () => {
         await expect(admit(outsider.id, sourceRef)).resolves.toEqual({ ok: false, reason: 'access_removed' });
     });
 
+    it('admits a personally lent model for the borrower’s own background Run, without native delivery', async () => {
+        const f = await fixture('personal_allowed');
+        const lend = (deliveryMode: string, disclosureCeiling: string) => db.teamCredentialResource.create({ data: {
+            custodianAccountId: f.custodian.id, displayName: 'Lent model', enabled: true, disclosureCeiling,
+            sessionUsePolicy: 'personal_allowed', sourceBindingJson: f.resource.sourceBindingJson, brokerMachineId: f.broker.id,
+            accountGrants: { create: { accountId: f.creator.id, deliveryMode } },
+        } });
+        const brokered = await lend('brokered', 'brokered_only');
+        const native = await lend('["vendor-native"]',
+            JSON.stringify({ policy: { preferredAllowedModes: ['vendor-native'] }, experimentalBindingConfirmations: [] }));
+        const admit = (resourceId: string, deliveryMode: 'brokered' | 'vendor-native', options: Readonly<{ accountId?: string;
+            startedWithoutWorkflow?: true; workflowOriginSessionId?: string }> = { startedWithoutWorkflow: true }) => {
+            const { accountId = f.creator.id, ...context } = options;
+            return inTx(tx => admitTeamCredentialOperationBindingInTx(tx, {
+                consumer: { kind: 'execution_run', resourceId, parentSessionId: null, ...context },
+                accountId, slot: { kind: 'provider_model' }, deliveryMode, authentication: TEST_AUTHENTICATION,
+            }));
+        };
+        const refused = { ok: false, reason: 'access_removed' };
+        await expect(admit(brokered.id, 'brokered')).resolves.toMatchObject({ ok: true, binding: { resourceId: brokered.id } });
+        await expect(admit(native.id, 'vendor-native')).resolves.toEqual(refused);
+        // A Run that isn't known to be the person's own start, and somebody else's Run.
+        await expect(admit(brokered.id, 'brokered', {})).resolves.toEqual(refused);
+        for (const accountId of [f.custodian.id, (await db.account.create({ data: { encryptionMode: 'plain' } })).id]) {
+            await expect(admit(brokered.id, 'brokered', { accountId, startedWithoutWorkflow: true })).resolves.toEqual(refused);
+        }
+    });
+
     it("rechecks the exact resource revision, broker, entitlement, and source binding", async () => {
         const current = await fixture("personal_allowed");
         const plannedSession = { primaryTeamId: null, teamVisibilityTeamIds: [] } as const;

@@ -25,7 +25,7 @@ import { DaemonLocalServiceLauncherStartRequestV1Schema, DaemonLocalServiceLaunc
 import { TELEMETRY_COLLECTOR_OWNER_OPEN_REQUIRED_V1 } from '@happier-dev/protocol/deployments/deploymentTelemetryV1';
 import { createUiRunStartContentPorts, createUiStartToolServerReader, prepareUiWorkflowStartContent, readUiStartGitIdentity } from '@/sync/ops/actions/readUiStartContentOmissions';
 import type { ConnectedServiceBindingsV2 } from '@happier-dev/protocol/connect/connected-service-bindings';
-import type { RunStartEnvironmentV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
+import type { RunStartEnvironmentV1, RunTeamModelV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 import { SecretReferenceOverlayV1Schema } from '@happier-dev/protocol/profiles/secretReferenceOverlayV1';
 import type { CopiedSessionStart } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
 import { resolveExecutorActionsSettingsV1 } from '@/sync/domains/settings/actionsSettings';
@@ -124,7 +124,7 @@ import { EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1, ExternalActionAccountAuthenticatio
     ExternalActionExecutionAuthorizationRequestV1Schema, bindExternalActionExecutionAuthorizationHttpPathV1, isExternalActionInstallationRecipientMismatchV1, isRestrictedWorkflowStartBindingV1, isScopedDetachedRunBindingV1, startsEncryptedForeignRunV1,
     isExternalActionSubmittedUnknownHttpResponse, projectExternalActionManagedAdmissionV1, projectExternalActionWorkflowPreparationTargetV1,
     projectExternalSessionCloudActionScopeV1, type ExternalActionExecutionAuthorizationRequestV1, type ExternalActionExecutionAuthorizationV1,
-    type ExternalActionRequestEnvelopeV2, type ExternalActionWorkflowPreparationV1, type ReviewedActionChildHttpProofV1 } from '@happier-dev/protocol/actions/externalActionApi';
+    type ExternalActionRequestEnvelopeV2, type ExternalActionWorkflowPreparationV1, type ReviewedActionChildHttpProofV1, type RequesterRunTeamCredentialSelectionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { isExternalActionAuthorizationBoundToEnvelope, encodeReviewedActionChildHttpProofV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { isDeploymentReadOnlyCarrierAdmissionV1, isRestrictedDeploymentCarrierCodecV1, readRestrictedDeploymentDatabaseWriteRefusalV1, readRestrictedDeploymentTeamPickerV1, sealExternalActionOwnInstallationInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { ReviewRunKeyV1Schema, WorkflowRunReviewKeyV1Schema, attachSavedProviderDescribeV1, readManagedFiniteWakeControllerOwnerAccountIdV1, hasRestrictedProjectCopySourceV1, sealExternalActionRequesterAccountContextV1, sealVerifiedActionDeliveryV1, sealManagedControllerActionCodecV1, isManagedControllerCodecActionV1, isPlainRestrictedBackgroundStartBindingV1, usesManagedControllerExternalActionCodecV1, isTelemetryCollectorKeyPinRequiredV1, readExecutorKeyPinFromMachineContentV1, readTelemetryEnvironmentContentV1, ExternalActionRequesterInvocationV1Schema, projectExternalActionRequesterInvocationV1, savedProviderDescribeTargetV1,
@@ -2401,6 +2401,15 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
             return parseActionExecuteFailure(error) ?? failure('requester_account_material_unavailable');
         }
     }
+    // Nor does the other computer read what somebody lent this person, so the shared model they chose goes along, opened here.
+    const runTeamModel = foreignGuest && custody.accountMode === 'e2ee' && custody.accessClass === 'full'
+        && binding.target.kind === 'machine' && binding.target.machineId === receivingMachineId && !params.startsWithoutSignIn
+        && params.authority === 'present_user' && account.credentialAuthorityKind === 'account' && !params.pluginInvocation
+        && !params.invocation?.reviewedParent && !params.reviewedChild && !params.managedContinuation && !params.workflowPlacement
+        && !isAttachedExecutionRunStartV1(binding.actionId, input)
+        ? (await import('@happier-dev/protocol/actions/executor/review/engineRunSelection'))
+            .readDetachedStartDirectTeamModelV1(binding.actionId, input, roundStart?.selection.input)
+        : undefined;
     const selection = params.invocation?.selectedActionInput;
     if (selection) {
         const projected = projectPrivateMountedDatabaseReadInputV1(input);
@@ -3105,6 +3114,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
             } } : {}),
             ...(params.deploymentReview ? { deploymentReview: params.deploymentReview } : {}),
             ...(runTeamSelection ? { requesterRunTeamCredential: runTeamSelection } : {}),
+            ...(runTeamModel ? { requesterRunTeamModel: runTeamModel } : {}),
             ...(encryptedRestrictedSpawn ? { restrictedSpawnBeforeActionSelection: params.restrictedSpawnBeforeActionSelection } : {}),
             ...(chosenBirthLead ? { requesterSessionBirthLead: { sessionId: chosenBirthLead.sessionId,
                 ...(params.restrictedStartWorkDepth === undefined ? {} : { workDepth: params.restrictedStartWorkDepth }),
@@ -3232,7 +3242,8 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
             || encryptedRestrictedSpawn && !sameStrictJsonValue(root.restrictedSpawnBeforeActionSelection, params.restrictedSpawnBeforeActionSelection)) {
             return failure('admission_unavailable');
         }
-        if (!sameStrictJsonValue(root.requesterRunTeamCredential?.selection ?? null, runTeamSelection)) return failure('admission_unavailable');
+        if (!sameStrictJsonValue(root.requesterRunTeamCredential?.selection ?? null, runTeamSelection)
+            || !sameStrictJsonValue(root.requesterRunTeamModel?.selection, runTeamModel)) return failure('admission_unavailable');
         const move = root.movesSession;
         const priorMove = move?.fromMachineId === root.machineId ? move : undefined;
         if (move && !priorMove && params.movesSession) {
@@ -3282,24 +3293,37 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
         let reviewRunKey: Parameters<typeof sealExternalActionRequesterAccountContextV1>[0]['reviewRunKey'];
         let workflowRunSources: Awaited<ReturnType<typeof readWorkflowRunSavedSourcesV1>> | undefined;
         let runSignIns: Parameters<typeof sealExternalActionRequesterAccountContextV1>[0]['runSignIns'];
-        if (runTeamSelection) {
+        let openedRunModel: RunTeamModelV1 | undefined;
+        if (runTeamSelection || runTeamModel) {
             if (root.restrictedTarget || signedAuthorization.managedFiniteWake) return failure('admission_unavailable');
             const teamMaterial = createUiTeamDirectMaterialClient({ request: account.request, accountMode: root.accountEncryptionMode,
                 readOwnerMaterial: async () => (await resolveActionAccountOwnerCrypto(
                     account, params.signal, 'fresh-authority', undefined, { includeContentRoot: true })).material });
-            const opened = await teamMaterial.open({ teamId: runTeamSelection.teamId, ...runTeamSelection.use,
-                consumer: { kind: 'execution_run', executionRunId: deriveExecutionRunIdFromActionRequestId(root.requestId),
-                    workerMachineId: root.machineId },
-                requesterRunStart: { token: signedAuthorization.token, installationId: root.installationId },
-                ...(params.signal ? { signal: params.signal } : {}) });
-            account.assertCurrent();
-            if (!opened.ok) {
+            const openForRun = async (teamId: string | null, use: RequesterRunTeamCredentialSelectionV1['use']
+                | { resourceId: string; slot: { kind: 'provider_model' } }) => {
+                const opened = await teamMaterial.open({ teamId, ...use,
+                    consumer: { kind: 'execution_run', executionRunId: deriveExecutionRunIdFromActionRequestId(root.requestId),
+                        workerMachineId: root.machineId },
+                    requesterRunStart: { token: signedAuthorization.token, installationId: root.installationId },
+                    ...(params.signal ? { signal: params.signal } : {}) });
+                account.assertCurrent();
+                if (opened.ok) return opened;
                 if (!('operationError' in opened)) return failure(teamCredentialRefusalCodeV1(opened.reason));
                 const refusal = failure(opened.operationError.error);
-                const teamCredential = projectTeamDirectMaterialReconnectDenialV1(runTeamSelection.use.resourceId, opened.operationError);
+                const teamCredential = projectTeamDirectMaterialReconnectDenialV1(use.resourceId, opened.operationError);
                 return teamCredential ? { ...refusal, details: { teamCredential } } : refusal;
+            };
+            if (runTeamSelection) {
+                const opened = await openForRun(runTeamSelection.teamId, runTeamSelection.use);
+                if (!opened.ok) return opened;
+                runSignIns = { defaultsByAgentTargetKey: {}, accounts: [], teamConnectedAccount: { selection: runTeamSelection, payload: opened.payload } };
             }
-            runSignIns = { defaultsByAgentTargetKey: {}, accounts: [], teamConnectedAccount: { selection: runTeamSelection, payload: opened.payload } };
+            if (runTeamModel) {
+                const opened = await openForRun(runTeamModel.teamId, { resourceId: runTeamModel.resourceId, slot: { kind: 'provider_model' } });
+                if (!opened.ok) return opened;
+                const directAdmission = opened.admittedResource?.directAdmission;
+                openedRunModel = { selection: runTeamModel, payload: opened.payload, ...(directAdmission ? { directAdmission } : {}) };
+            }
         }
         let startRecipient: VerifiedInstallationRecipientV1 | undefined;
         const openReviewKey = async (id: string) => {
@@ -3398,6 +3422,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                                 ? { modelSelection: resumeModelSelection } : foreignRunStart ? input : params.input,
                             { machineId: root.machineId, custodianAccountId: root.custodianAccountId }, params.signal, startPools.readPoolMember, preparedRunDefaults);
                     }
+                    if (openedRunModel) runSignIns = { defaultsByAgentTargetKey: {}, accounts: [], ...runSignIns, teamModel: openedRunModel };
                     if (binding.actionId === EXECUTION_RUN_START_ACTION_ID_V1 && runInput.sessionId == null && !root.workflowActionOrigin) {
                         const { content, omissions } = await prepareRestrictedRunStartContentV1(runInput, root.machineId,
                             createUiRunStartContentPorts(account, root, params.signal, readRequesterGitIdentity));
@@ -3529,6 +3554,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                                 }, reviewSignIns.signIns) ?? null,
                             } : reviewSignIns.reviewer;
                             reviewRunner = { runSignIns: { ...reviewSignIns.signIns,
+                                ...(openedRunModel ? { teamModel: openedRunModel } : {}),
                                 ...(content ? { startContent: { kind: 'direct', content } } : {}),
                                 ...(omissions ? { startContentOmissions: omissions } : {}),
                                 reviewChoicesReceipt: sealReviewRunnerChoiceV1(contentRoot, root, receiptReviewer, getRandomBytes,

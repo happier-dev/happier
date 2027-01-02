@@ -2282,6 +2282,11 @@ const externalActionExecutionAuthorizationRoutingShapeV1 = () => ({
       selection: RequesterRunTeamCredentialSelectionV1Schema,
       expiresAt: z.number().check(z.int(), z.positive()),
     })),
+    /** The shared model a present guest chose for this one detached Run or Review. Only that guest opens it. */
+    requesterRunTeamModel: z.optional(z.strictObject({
+      selection: TeamCredentialProviderModelSelectionV1Schema,
+      expiresAt: z.number().check(z.int(), z.positive()),
+    })),
     /** Home authenticated a present person for the first input of this exact Start, or their API key (`startedByApiTokenId`). */
     verifiedPresentSessionSpawnCreationTag: z.optional(SessionCreationTagV1Schema),
     /** Home saw the person themself at their own terminal: for their exact database admission, or to open a Session. */
@@ -2323,6 +2328,11 @@ const externalActionExecutionAuthorizationRoutingShapeV1 = () => ({
     /** Home admitted this foreign terminal session once; later pages re-present this root. */
     terminalSession: z.optional(z.strictObject({ terminalId: TerminalStreamReadRequestSchema.shape.terminalId })),
   });
+/** The starts that open one detached Run, whose id comes from their request. */
+export function startsOneDetachedRunV1(actionId: string): boolean {
+  return actionId === EXECUTION_RUN_START_ACTION_ID_V1 || actionId === REVIEW_START_ACTION_ID_V1
+    || actionId === REVIEW_NEW_ROUND_ACTION_ID_V1;
+}
 export const ExternalActionExecutionAuthorizationBindingV1Schema = lazyZodSchema(() => z.union([
   (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(z.omit(ExternalActionApiTokenServerPrincipalV1Schema, { authority: true }), externalActionExecutionAuthorizationRoutingShapeV1())),
   (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(z.omit(ExternalActionAccountServerPrincipalV1Schema, { authority: true }), externalActionExecutionAuthorizationRoutingShapeV1())),
@@ -2336,6 +2346,13 @@ export const ExternalActionExecutionAuthorizationBindingV1Schema = lazyZodSchema
     || (value.target.kind === 'session' && value.requesterRunTeamCredential.selection.parentSessionId !== undefined
       && value.requesterRunTeamCredential.selection.parentSessionId !== value.target.sessionId))) {
     context.addIssue({ code: 'custom', path: ['requesterRunTeamCredential'], message: 'A Team account choice requires an original Run start' });
+  }
+  if (value.requesterRunTeamModel && (value.custodianAccountId === value.accountId
+    || value.requesterRunTeamModel.selection.deliveryMode !== 'direct'
+    || !startsOneDetachedRunV1(value.actionId) || value.accountEncryptionMode !== 'e2ee' || value.restrictedTarget
+    || !('authentication' in value) || value.sessionActionOrigin || value.sessionActionSource || value.workflowActionOrigin
+    || value.target.kind !== 'machine' || value.target.machineId !== value.machineId)) {
+    context.addIssue({ code: 'custom', path: ['requesterRunTeamModel'], message: 'A shared model choice requires an original detached start' });
   }
   if (value.sealsRequesterSignIn && !value.restrictedSessionSpawnCodec) {
     context.addIssue({ code: 'custom', path: ['sealsRequesterSignIn'], message: 'Only a sealed foreign Session start carries a sign-in' });
@@ -3146,6 +3163,7 @@ type ExternalActionExecutionAuthorizationRequestShapeV1 = {
   executionAuthorization: z.ZodMiniOptional<typeof ExternalActionExecutionAuthorizationV1Schema>;
   restrictedSpawnBeforeActionSelection: z.ZodMiniOptional<typeof RestrictedSpawnBeforeActionSelectionV1Schema>;
   requesterRunTeamCredential: z.ZodMiniOptional<typeof RequesterRunTeamCredentialSelectionV1Schema>;
+  requesterRunTeamModel: z.ZodMiniOptional<typeof TeamCredentialProviderModelSelectionV1Schema>;
   requesterSessionBirthLead: z.ZodMiniOptional<typeof RequesterSessionBirthLeadV1Schema>;
   movesSessionId: z.ZodMiniOptional<typeof ExternalActionTargetIdV1Schema>;
   enrolledWorkflowRunStep: z.ZodMiniOptional<typeof EnrolledWorkflowRunStepV1Schema>;
@@ -3184,6 +3202,7 @@ function externalActionExecutionAuthorizationRequestSchemaV1(sessionTarget?: Ret
   executionAuthorization: z.optional(ExternalActionExecutionAuthorizationV1Schema),
   restrictedSpawnBeforeActionSelection: z.optional(RestrictedSpawnBeforeActionSelectionV1Schema),
   requesterRunTeamCredential: z.optional(RequesterRunTeamCredentialSelectionV1Schema),
+  requesterRunTeamModel: z.optional(TeamCredentialProviderModelSelectionV1Schema),
   /** The lead chosen by the person and the admitted depth of an approved start, if any. */
   requesterSessionBirthLead: z.optional(RequesterSessionBirthLeadV1Schema),
   /** The person's own Session this encrypted start moves to that Machine. */

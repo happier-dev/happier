@@ -74,6 +74,7 @@ export function createExecutionRunBrokerCurrentnessResolver(input: Readonly<{
             ok: true,
             parentSessionId: parsed.data.parentSessionId,
             ...(detached ? { credentialContext: {
+                ...(parsed.data.workflowRunId ? {} : { startedWithoutWorkflow: true as const }),
                 ...(workflow?.ok && workflow.originSessionId ? { workflowOriginSessionId: workflow.originSessionId } : {}),
                 ...(workflow?.ok && workflow.visibleTeamId ? { workflowTeamId: workflow.visibleTeamId } : {}),
                 ...(projectSourceRef ? { projectSourceRef } : {}),
