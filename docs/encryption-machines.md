@@ -212,7 +212,7 @@ key. `serializeRequesterAccountCredentials` (App) and `encodeRequesterCredential
   stays closed and the guest starts the Workflow again. The Machine counts an
   answer only when it opens with that key. The Run's record and its Team never
   get the key. A scheduled Run on the person's own Restricted Machine has no such
-  key, so a step that needs an answer ends there. A guest can't schedule one. The
+  key, so a step that needs an answer ends there. The
   requester custody of that one Run keeps the sign-in, the Run key and the
   guest's public key named in the sealed start until the Run ends. A different
   key named by Home later ends the step with `recipient_changed`. The held Run
