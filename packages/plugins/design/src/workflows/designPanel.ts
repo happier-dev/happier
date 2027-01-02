@@ -126,9 +126,17 @@ export function designPanelExploreDirections(mode: DesignExplorationMode, count:
     return directions;
 }
 
+function defaultDesignPanelDirections(mode: DesignExplorationMode) {
+    return mode === 'styles' ? styleDirections : approachDirections;
+}
+
+export function designPanelInitialDirections(mode: DesignExplorationMode, count: number) {
+    const defaults = defaultDesignPanelDirections(mode);
+    if (count > defaults.length) return [...defaults, ...designPanelExploreDirections(mode, count - defaults.length, defaults)];
+}
+
 export function designPanelDirection(mode: DesignExplorationMode, index: number) {
-    const directions = mode === 'styles' ? styleDirections : approachDirections;
-    return directions[index % directions.length];
+    return defaultDesignPanelDirections(mode)[index] ?? designPanelInitialDirections(mode, index + 1)?.[index];
 }
 
 export const DESIGN_PANEL_WORKFLOW: PluginWorkflowContributionV1 = {

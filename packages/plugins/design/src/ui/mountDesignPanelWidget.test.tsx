@@ -477,18 +477,20 @@ it('carries Styles into the admitted request and retains it when exploring again
     expect(accepted).toMatchObject({ mode: 'styles' });
 });
 
-it('drops earlier parts for an empty new round while Try again carries them to one engine without a Judge', async () => {
+it.each([1, 6])('drops earlier parts for an empty new round while Try again carries them to one engine without a Judge (slot %s)', async failedIndex => {
     const seed = createPricingHeroResult();
     const frame = seed.frames.f1!;
     const { revision, ...ref } = centered;
     const keep = [{ ref, revision, frameId: 'f1', frameRevision: frame.frameRevision, nodeIds: [frame.layerTree.roots[0]!] }];
     const target = { ref, revision, frames: [{ frameId: 'f1', frameRevision: frame.frameRevision }] };
     const evidence = [{ ref: { serverId: session.serverId, artifactId: 'context' }, revision }];
-    const agents = ['codex', 'claude', 'gemini'].map(name => ({ agentTarget: { kind: 'agent', identity: { pluginId: `happier.agent.${name}`, localId: name } } }));
+    const agents = Array.from({ length: failedIndex === 6 ? 7 : 3 }, (_, index) => ['codex', 'claude', 'gemini'][index % 3]!).map(name => ({ agentTarget: { kind: 'agent', identity: { pluginId: `happier.agent.${name}`, localId: name } } }));
     const savedWithoutPreview = candidate(0, centered);
     const hypothesis = 'Compare both plans before signup';
     const outcome = { variants: [{ ...savedWithoutPreview, results: { variant: { ...savedWithoutPreview.results.variant, hypothesis } } },
-        { index: 1, status: 'failed', reason: 'provider_unavailable' }, candidate(2, split)] };
+        ...agents.slice(1).map((_, index) => index + 1 === failedIndex
+            ? { index: failedIndex, status: 'failed', reason: 'provider_unavailable' }
+            : candidate(index + 1, split))] };
     let original: Record<string, unknown> | undefined;
     let admitted: Record<string, unknown> | undefined;
     const reads: string[] = [];
@@ -531,11 +533,11 @@ it('drops earlier parts for an empty new round while Try again carries them to o
         if (ref.artifactId === centered.artifactId) throw new Error('The saved preview could not be opened.');
         return { artifactId: ref.artifactId, revision: ref.revision, title: 'Pricing comparison', work: seed };
     });
-    await act(async () => panel.tab(2).click());
+    await act(async () => panel.tab(failedIndex + 1).click());
     const prior = Promise.withResolvers<void>();
     priorReply = prior.promise;
     reads.length = 0;
-    await act(async () => panel.button('Try Variant 2 again').click());
+    await act(async () => panel.button(`Try Variant ${failedIndex + 1} again`).click());
     const keptWhilePriorPending = reads.filter(id => id === 'artifact.get').length;
     await act(async () => prior.resolve());
     expect.soft(keptWhilePriorPending).toBe(1);
@@ -544,23 +546,32 @@ it('drops earlier parts for an empty new round while Try again carries them to o
     expect(reads).toContain(WORKFLOW_RUN_GET_ACTION_ID_V1);
     expect(reads).toContain(WORKFLOW_RUN_START_ACTION_ID_V1);
     expect(admitted).toMatchObject({ target, evidence, mode: 'styles', judgeSelection: [],
-        request: { references: keep }, engines: [(original!.engines as unknown[])[1]],
+        request: { references: keep }, engines: [(original!.engines as unknown[])[failedIndex]],
     });
     const retryRun = [...runs.keys()].at(-1)!;
     const variants = DESIGN_PANEL_WORKFLOW.definition.blocks.find(block => block.id === 'variants');
     const draft = variants?.kind === 'loop' ? variants.body.find(block => block.id === 'draft') : undefined;
     if (draft?.kind !== 'step') throw new Error('Missing drawing step');
-    const task = async (inputs: unknown) => materializeWorkflowStepInput({
+    const task = async (inputs: unknown, index = 0, count = 1) => materializeWorkflowStepInput({
         document: { text: draft.document.text, references: draft.document.references ?? [], attachments: draft.document.attachments ?? [] },
         references: draft.input,
         runtime: {
             inputs: inputs as Parameters<typeof materializeWorkflowStepInput>[0]['runtime']['inputs'],
-            item: { index: 0, position: 1, count: 1, value: null },
+            item: { index, position: index + 1, count, value: null },
             resolveResult: async () => ({ work: JSON.parse(JSON.stringify(seed)) }),
             resolveWorkspace: async () => { throw new Error('Drawing unexpectedly opened a workspace'); },
         },
     });
     const retry = await task(admitted);
+    if (failedIndex === 6) {
+        const originalCandidate = await task(original, failedIndex, agents.length);
+        const initial = originalCandidate.values[0] as { directions: string[] };
+        const assignment = initial.directions[failedIndex]!;
+        expect(assignment).toBeTruthy();
+        expect(assignment).not.toBe(initial.directions[0]);
+        expect(retry.values[0]).toMatchObject({ directions: [assignment] });
+        expect(retry.text).toContain(assignment);
+    }
     expect(retry.text).toContain(hypothesis);
     expect(retry.text).toContain('Pricing comparison');
     const retryInputs = admitted;
@@ -585,7 +596,7 @@ it('drops earlier parts for an empty new round while Try again carries them to o
         } });
         await act(async () => widget.button('Explore other approaches').click());
         expect(admitted).toMatchObject({ mode, request: { brief: 'Explain the plans', references: [] },
-            judgeSelection: [], engines: [(original!.engines as unknown[])[1]] });
+            judgeSelection: [], engines: [(original!.engines as unknown[])[failedIndex]] });
         const directions = (admitted!.request as { directions: string[] }).directions;
         const materialized = await task(admitted);
         expect(materialized.text).not.toContain(hypothesis);

@@ -6,7 +6,7 @@ import { type PluginAccountActionContext, WORKFLOW_RUN_GET_ACTION_ID_V1, WORKFLO
 import { parseWorkflowLiteralEngineSelectionV1 } from '@happier-dev/plugin-sdk/automations';
 
 import { DEFAULT_DESIGN_EXPLORATION_MODE, DesignPanelImproveInputSchema } from '../workflows/designPanelResults.js';
-import { designPanelExploreDirections, designPanelPublication, DESIGN_PANEL_IMPROVE_WORKFLOW } from '../workflows/designPanel.js';
+import { designPanelExploreDirections, designPanelInitialDirections, designPanelPublication, DESIGN_PANEL_IMPROVE_WORKFLOW } from '../workflows/designPanel.js';
 import { createDesignWork, defineDesignAccountAction, openDesignArtifactRef, openWork } from './designActions.js';
 import { starterWork } from '../artifacts/designWorkCreation.js';
 import { DESIGN_ACTION_IDS } from './designActionIds.js';
@@ -185,11 +185,13 @@ export const designPanelStartAction = {
             const priorEngineCount = previousInputs?.mode === mode && Array.isArray(previousInputs.engines)
                 ? previousInputs.engines.length : undefined;
             const priorGeneration = priorEngineCount === undefined ? undefined : readDesignPanelGeneration(previousInputs);
+            const initialDirections = designPanelInitialDirections(mode, engines.length);
             // Recover the assignment that was refused before drawing.
             const roundGeneration = generation
                 ?? (recoveryRunId && priorEngineCount === engines.length ? priorGeneration : undefined)
                 ?? (previous && note !== undefined
-                    ? { directions: designPanelExploreDirections(mode, engines.length, priorGeneration?.directions?.slice(0, priorEngineCount)) } : {});
+                    ? { directions: designPanelExploreDirections(mode, engines.length, priorGeneration?.directions?.slice(0, priorEngineCount)) }
+                    : initialDirections ? { directions: initialDirections } : {});
             const drawing = engines.map(selectEngine);
             const judging = judgeEngine == null ? [] : [selectEngine(judgeEngine)];
             const [openedKeptParts] = openingKeptParts ? await openingKeptParts : [];

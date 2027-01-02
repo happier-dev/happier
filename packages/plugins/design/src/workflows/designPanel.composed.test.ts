@@ -164,10 +164,14 @@ it.each([
     { judge: 'improve_replay_refused', allFailed: false },
     { judge: 'improve_image_requester_refused', allFailed: false },
     { judge: 'improve_save_failed', allFailed: false },
+    { judge: 'seven_approaches', allFailed: false },
+    { judge: 'seven_styles', allFailed: false },
     { judge: 'improve_concurrent_edit_after_rejection', allFailed: false },
     { judge: 'improve_capture_denied', allFailed: false },
     { judge: 'improve_note_failed', allFailed: false },
 ] as const)('publishes the retained variants and handles the $judge judge when allFailed=$allFailed', async ({ judge, allFailed }) => {
+    const seven = judge === 'seven_approaches' || judge === 'seven_styles';
+    const candidateDirections = new Map<number, string>();
     const runId = randomUUID();
     let boardRunId = runId;
     const changingWidths = judge === 'setup_widths_changed';
@@ -673,7 +677,8 @@ it.each([
     const muse = { kind: 'agent', identity: { pluginId: 'happier.agent.muse', localId: 'muse' } } as const;
     const judgeAgent = { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } as const;
     const engines = ['meta/muse-spark-1.3-contributor', 'meta/muse-spark-1.2-contributor',
-        ...(arriving || largeCapturedCandidates || omittedWithUnreadable ? ['meta/muse-spark-1.3-contributor'] : [])]
+        ...(arriving || largeCapturedCandidates || omittedWithUnreadable ? ['meta/muse-spark-1.3-contributor'] : []),
+        ...Array.from({ length: seven ? 5 : 0 }, () => 'meta/muse-spark-1.3-contributor')]
         .map(modelId => ({ agentTarget: muse, modelSelection: {
             v: 2, updatedAt: 1, ref: { source: 'team_resource', agentTargetKey: 'agent:happier.agent.muse/muse',
                 modelId, teamId: 'design-team', resourceId: 'muse-share', expectedResourceRevision: 7, deliveryMode: 'brokered' },
@@ -1026,6 +1031,14 @@ it.each([
             }
             launches.push({ target: params.execution.agentTarget, modelSelection: params.execution.modelSelection,
                 placement: params.executionTarget.kind, tools: params.execution.allowedTools, unlisted: params.execution.unlistedTools });
+            if (seven) {
+                const index = params.item!.index;
+                const request = params.input.values[0] as { directions?: string[] };
+                const label = judge === 'seven_styles' ? 'Styles' : 'Approaches';
+                const assigned = request.directions?.[index % request.directions.length]
+                    ?? params.input.text.match(new RegExp(`^${label} ${index}\\. (.+)$`, 'm'))?.[1];
+                if (assigned) candidateDirections.set(index, assigned);
+            }
             if (launches.length === engines.length || oversizedParts) bothStarted();
             await parallel;
             if (arriving && params.item!.index > 0) await remaining;
@@ -1834,11 +1847,17 @@ ${disclosure}` : text;
     } } }, context)).rejects.toMatchObject({ code: 'session_target_unavailable' });
     expect(store.list()).toEqual([]);
     const request = { ...start,
-        ...(keepParts ? { keep: [{ ...keptFrame, nodeIds: ['card', 'copy'] }] } : largeSeed || changingWidths ? {} : { judgeEngine: { agentTarget: judgeAgent } }),
+        ...(seven ? { mode: judge === 'seven_styles' ? 'styles' as const : 'approaches' as const, judgeEngine: null } : keepParts ? { keep: [{ ...keptFrame, nodeIds: ['card', 'copy'] }] } : largeSeed || changingWidths ? {} : { judgeEngine: { agentTarget: judgeAgent } }),
     };
     const result = designPanelStartAction.run(request, context);
     await expect(result).resolves.toBeDefined();
     let outcome = await result;
+    if (seven) {
+        expect(launches).toHaveLength(7);
+        expect(candidateDirections.get(6)).toBeDefined();
+        expect(new Set(candidateDirections.values()).size).toBe(7);
+        return;
+    }
     if (publicationStopped) {
         expect(outcome).toMatchObject({ state: 'cancelled' });
         expect(outcome).not.toHaveProperty('finalOutput');
