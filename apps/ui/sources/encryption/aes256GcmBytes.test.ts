@@ -1,5 +1,12 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { webcrypto } from 'node:crypto';
+import { createCipheriv, createDecipheriv, webcrypto } from 'node:crypto';
+
+import { installOptionalNativeModuleForTests } from '@/dev/expoModulesCoreStub';
+
+vi.mock('react-native', async (importOriginal) => ({
+    ...await importOriginal<typeof import('react-native')>(),
+    Platform: { OS: 'ios' },
+}));
 
 import { openAes256GcmBytes, sealAes256GcmBytes } from './aes256GcmBytes';
 
@@ -20,6 +27,71 @@ describe('UI AES-256-GCM byte adapter', () => {
             await expect(openAes256GcmBytes({ key, nonce, aad, ciphertext })).resolves.toEqual(Uint8Array.from([0, 1, 2, 3, 255]));
             ciphertext[0] ^= 1;
             await expect(openAes256GcmBytes({ key, nonce, aad, ciphertext })).rejects.toThrow('aes_256_gcm_authentication_failed');
+        }
+    });
+
+    it('uses the installed native AES for the same authenticated bytes and reuses the imported key', async () => {
+        const importNativeKey = vi.fn(async (key: Uint8Array) => Buffer.from(key));
+        const encryptAsync = vi.fn(async (plaintext: Uint8Array, key: Buffer, options: { nonce: string; tagLength: number; additionalData: string }) => {
+            const cipher = createCipheriv('aes-256-gcm', key, Buffer.from(options.nonce, 'base64'), { authTagLength: options.tagLength });
+            cipher.setAAD(Buffer.from(options.additionalData, 'base64'));
+            const bytes = Buffer.concat([cipher.update(plaintext), cipher.final(), cipher.getAuthTag()]);
+            return { ciphertext: async ({ includeTag }: { includeTag: boolean }) => new Uint8Array(includeTag ? bytes : bytes.subarray(0, -16)) };
+        });
+        type Sealed = { iv: Uint8Array; bytes: Uint8Array; tagLength: number };
+        const decryptAsync = vi.fn(async ({ iv, bytes, tagLength }: Sealed, key: Buffer, options: { additionalData: string }) => {
+            const decipher = createDecipheriv('aes-256-gcm', key, iv, { authTagLength: tagLength });
+            decipher.setAAD(Buffer.from(options.additionalData, 'base64'));
+            decipher.setAuthTag(bytes.subarray(-tagLength));
+            return new Uint8Array(Buffer.concat([decipher.update(bytes.subarray(0, -tagLength)), decipher.final()]));
+        });
+        const restore = installOptionalNativeModuleForTests('ExpoCryptoAES', {
+            EncryptionKey: class { static import = importNativeKey; },
+            SealedData: class {
+                static fromParts(iv: Uint8Array, bytes: Uint8Array, tagLength: number): Sealed { return { iv, bytes, tagLength }; }
+            },
+            encryptAsync,
+            decryptAsync,
+        });
+        try {
+            const offset = (bytes: Uint8Array) => {
+                const backing = new Uint8Array(bytes.length + 2).fill(0xff);
+                backing.set(bytes, 1);
+                return backing.subarray(1, -1);
+            };
+            const key = offset(new Uint8Array(32));
+            for (const body of [new Uint8Array([0, 1, 2, 255]), new Uint8Array(0)]) {
+                const nonce = offset(new Uint8Array(12).fill(body.length));
+                const aad = offset(new Uint8Array([4, 5, 6]));
+                const plaintext = offset(body);
+                vi.stubGlobal('crypto', webcrypto);
+                const expected = await sealAes256GcmBytes({ key, nonce, aad, plaintext });
+                vi.stubGlobal('crypto', undefined);
+                const ciphertext = await sealAes256GcmBytes({ key, nonce, aad, plaintext });
+                expect(ciphertext).toEqual(expected);
+                await expect(openAes256GcmBytes({ key, nonce, aad, ciphertext: offset(expected) })).resolves.toEqual(body);
+                await expect(openAes256GcmBytes({ key, nonce, aad: new Uint8Array([6]), ciphertext })).rejects.toThrow('aes_256_gcm_authentication_failed');
+                vi.stubGlobal('crypto', webcrypto);
+                await expect(openAes256GcmBytes({ key, nonce, aad, ciphertext })).resolves.toEqual(body);
+                vi.stubGlobal('crypto', undefined);
+                const tampered = offset(ciphertext);
+                tampered[tampered.length - 1] ^= 1;
+                await expect(openAes256GcmBytes({ key, nonce, aad, ciphertext: tampered })).rejects.toThrow('aes_256_gcm_authentication_failed');
+            }
+            expect(importNativeKey).toHaveBeenCalledOnce();
+            expect(encryptAsync).toHaveBeenCalledTimes(2);
+            expect(decryptAsync).toHaveBeenCalledTimes(6);
+            const valid = { key, nonce: new Uint8Array(12).fill(7), aad: new Uint8Array(0) };
+            const ciphertext = await sealAes256GcmBytes({ ...valid, plaintext: new Uint8Array([9]) });
+            decryptAsync.mockRejectedValueOnce(new Error('Native open failed'));
+            await expect(openAes256GcmBytes({ ...valid, ciphertext })).rejects.toThrow('aes_256_gcm_authentication_failed');
+            await expect(openAes256GcmBytes({ ...valid, ciphertext })).resolves.toEqual(new Uint8Array([9]));
+            const nonce = new Uint8Array(11);
+            const aad = new Uint8Array(0);
+            await expect(sealAes256GcmBytes({ key, nonce, aad, plaintext: aad })).rejects.toThrow('aes_256_gcm_invalid_parameters');
+            await expect(openAes256GcmBytes({ key, nonce, aad, ciphertext: aad })).rejects.toThrow('aes_256_gcm_invalid_parameters');
+        } finally {
+            restore();
         }
     });
 

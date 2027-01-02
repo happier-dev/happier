@@ -93,9 +93,12 @@ describe('W79 Flow #27 finiteTransferEncryption per-chunk AAD cost contract', ()
   });
 });
 
-it('opens each finite chunk after one alphabet scan and refuses noncanonical padding', async () => {
-  const encryption = createFiniteTransferEncryption({ randomBytes: deterministicRandomBytes,
-    sealAes256GcmBytes, openAes256GcmBytes });
+it.each(['default', 'platform'] as const)('opens each finite chunk with the %s decoder after one alphabet scan', async (decoder) => {
+  const decodeChunkBase64 = vi.fn((base64: string) => Buffer.from(base64, 'base64'));
+  const encryption = createFiniteTransferEncryption({
+    randomBytes: deterministicRandomBytes, sealAes256GcmBytes, openAes256GcmBytes,
+    decodeChunkBase64: decoder === 'platform' ? decodeChunkBase64 : undefined,
+  });
   const recipient = await encryption.createFiniteTransferRecipient();
   const context = {
     homeId: 'home', accountId: 'requester', transferId: 'finite-canonical', grantId: 'grant', direction: 'upload' as const,
@@ -124,5 +127,9 @@ it('opens each finite chunk after one alphabet scan and refuses noncanonical pad
   const noncanonical = `${frame.slice(0, -3)}${alphabet[last | 1]}==`;
   expect(Buffer.from(noncanonical, 'base64')).toEqual(Buffer.from(frame, 'base64'));
   await expect(receiver.openChunk(0, noncanonical)).rejects.toThrow('Invalid finite transfer encoding');
+  await expect(receiver.openChunk(0, 'AAAA')).rejects.toThrow('Invalid finite transfer encoding');
+  await expect(receiver.openChunk(0, 'A'.repeat(2 * frame.length * 64))).rejects.toThrow('Invalid finite transfer encoding');
   expect(scannedFrames).toEqual(frames);
+  expect(decodeChunkBase64).toHaveBeenCalledTimes(decoder === 'platform' ? frames.length : 0);
+  expect(decodeChunkBase64.mock.calls.every(([value], index) => value === frames[index])).toBe(true);
 });

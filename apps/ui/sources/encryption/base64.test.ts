@@ -105,6 +105,9 @@ describe('base64 helpers', () => {
             expect(toByteArray).toHaveBeenCalledTimes(2);
             expect(toByteArray.mock.calls[0]?.[1]).toBe(false);
             expect(toByteArray.mock.calls[1]?.[1]).toBe(true);
+
+            expect(nativeBase64.decodeValidatedNativeBase64(encoded)).toEqual(full);
+            expect(toByteArray).toHaveBeenLastCalledWith(encoded, false);
         } finally {
             sliceSpy.mockRestore();
             vi.unstubAllGlobals();

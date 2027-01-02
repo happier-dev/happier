@@ -1,4 +1,8 @@
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { gcm } from '@noble/ciphers/aes.js';
+import { requireOptionalNativeModule } from 'expo-modules-core';
+import { Platform } from 'react-native';
+import type { AESEncryptionKey, AESSealedData } from 'expo-crypto';
 
 const AES_256_KEY_BYTES = 32;
 const AES_GCM_NONCE_BYTES = 12;
@@ -32,6 +36,16 @@ function toWebCryptoArrayBuffer(bytes: Uint8Array): ArrayBuffer {
     return copy.buffer;
 }
 
+type NativeAes = Readonly<{
+    EncryptionKey: { import(key: Uint8Array): Promise<AESEncryptionKey> };
+    SealedData: { fromParts(nonce: Uint8Array, ciphertext: Uint8Array, tagLength: number): AESSealedData };
+    encryptAsync(plaintext: Uint8Array, key: AESEncryptionKey, options: {
+        nonce: string; tagLength: number; additionalData: string;
+    }): Promise<AESSealedData>;
+    decryptAsync(sealed: AESSealedData, key: AESEncryptionKey, options: { additionalData: string }): Promise<Uint8Array>;
+}>;
+
+const importedNativeKeys = new WeakMap<Uint8Array, Promise<AESEncryptionKey>>();
 const importedKeyCacheBySubtle = new WeakMap<SubtleCrypto, WeakMap<Uint8Array, Promise<CryptoKey>>>();
 
 function importKey(subtle: SubtleCrypto, key: Uint8Array): Promise<CryptoKey> {
@@ -40,12 +54,24 @@ function importKey(subtle: SubtleCrypto, key: Uint8Array): Promise<CryptoKey> {
         byKey = new WeakMap<Uint8Array, Promise<CryptoKey>>();
         importedKeyCacheBySubtle.set(subtle, byKey);
     }
+    return reuseImportedKey(byKey, key, () => subtle.importKey(
+        'raw', toWebCryptoArrayBuffer(key), { name: 'AES-GCM' }, false, ['encrypt', 'decrypt'],
+    ));
+}
+
+function getNativeAes(): NativeAes | null {
+    if (Platform.OS !== 'ios' && Platform.OS !== 'android') return null;
+    // The workspace patch removes the JS AES barrel export. Expo still registers this bridge on both mobile platforms.
+    return requireOptionalNativeModule<NativeAes>('ExpoCryptoAES');
+}
+
+function reuseImportedKey<Key>(byKey: WeakMap<Uint8Array, Promise<Key>>, key: Uint8Array, importRaw: () => Promise<Key>): Promise<Key> {
     const cached = byKey.get(key);
     if (cached) return cached;
-    const imported = subtle.importKey('raw', toWebCryptoArrayBuffer(key), { name: 'AES-GCM' }, false, ['encrypt', 'decrypt']);
+    const imported = importRaw();
     byKey.set(key, imported);
     void imported.catch(() => {
-        if (byKey!.get(key) === imported) byKey!.delete(key);
+        if (byKey.get(key) === imported) byKey.delete(key);
     });
     return imported;
 }
@@ -58,7 +84,17 @@ export async function sealAes256GcmBytes(input: Readonly<{
 }>): Promise<Uint8Array> {
     validate(input);
     const subtle = globalThis.crypto?.subtle ?? null;
-    if (!subtle) return gcm(input.key, input.nonce, input.aad).encrypt(input.plaintext);
+    if (!subtle) {
+        const native = getNativeAes();
+        if (!native) return gcm(input.key, input.nonce, input.aad).encrypt(input.plaintext);
+        const key = await reuseImportedKey(importedNativeKeys, input.key, () => native.EncryptionKey.import(input.key));
+        const sealed = await native.encryptAsync(input.plaintext, key, {
+            nonce: encodeBase64(input.nonce),
+            additionalData: encodeBase64(input.aad),
+            tagLength: AES_GCM_AUTH_TAG_BYTES,
+        });
+        return sealed.ciphertext({ includeTag: true });
+    }
     const key = await importKey(subtle, input.key);
     return new Uint8Array(await subtle.encrypt({
         name: 'AES-GCM',
@@ -79,7 +115,13 @@ export async function openAes256GcmBytes(input: Readonly<{
     }
     try {
         const subtle = globalThis.crypto?.subtle ?? null;
-        if (!subtle) return gcm(input.key, input.nonce, input.aad).decrypt(input.ciphertext);
+        if (!subtle) {
+            const native = getNativeAes();
+            if (!native) return gcm(input.key, input.nonce, input.aad).decrypt(input.ciphertext);
+            const key = await reuseImportedKey(importedNativeKeys, input.key, () => native.EncryptionKey.import(input.key));
+            const sealed = native.SealedData.fromParts(input.nonce, input.ciphertext, AES_GCM_AUTH_TAG_BYTES);
+            return await native.decryptAsync(sealed, key, { additionalData: encodeBase64(input.aad) });
+        }
         const key = await importKey(subtle, input.key);
         return new Uint8Array(await subtle.decrypt({
             name: 'AES-GCM',

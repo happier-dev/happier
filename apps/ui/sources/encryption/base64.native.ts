@@ -2,6 +2,10 @@ import { fromByteArray, toByteArray } from 'react-native-quick-base64';
 
 declare const base64FromArrayBuffer: ((buffer: ArrayBuffer, urlSafe?: boolean) => string) | undefined;
 
+export function decodeValidatedNativeBase64(base64: string): Uint8Array {
+    return toByteArray(base64, false);
+}
+
 export function decodeBase64(base64: string, _encoding: 'base64' | 'base64url' = 'base64'): Uint8Array {
     if (base64.length === 0) return new Uint8Array(0);
     // Avoid `react-native-quick-base64`'s unconditional C++ string copy when no linebreaks exist.

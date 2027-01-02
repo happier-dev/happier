@@ -95,11 +95,16 @@ export function decodeBase64(base64: string, variant: Base64Variant = 'base64'):
 }
 
 /** Enforce decoded length and canonical padded spelling before allocating the output. */
-export function decodeCanonicalPaddedBase64(base64: string, minimumBytes: number, maximumBytes: number): Uint8Array<ArrayBuffer> | null {
+export function decodeCanonicalPaddedBase64<T extends Uint8Array = Uint8Array<ArrayBuffer>>(
+  base64: string,
+  minimumBytes: number,
+  maximumBytes: number,
+  decode?: (validatedBase64: string) => T,
+): T | Uint8Array<ArrayBuffer> | null {
   if (base64.length > Math.ceil(maximumBytes / 3) * 4) return null;
   const length = readCanonicalPaddedBase64DecodedLength(base64);
   if (length === null || length < minimumBytes || length > maximumBytes) return null;
-  return decodeNormalizedBase64(base64);
+  return decode ? decode(base64) : decodeNormalizedBase64(base64);
 }
 
 function decodeNormalizedBase64(normalized: string): Uint8Array<ArrayBuffer> {

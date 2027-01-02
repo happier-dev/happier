@@ -96,6 +96,7 @@ function captureAdmission(context: FiniteTransferContextV1, manifest: FiniteTran
 /** The carrier supplies independently admitted context and owns the manifest lifetime. */
 export function createFiniteTransferEncryption(runtime: Readonly<{
   randomBytes: RandomBytes;
+  decodeChunkBase64?: ((validatedBase64: string) => Uint8Array) | undefined;
   openXWingBox?(input: XWingBoxOpenInput, signal?: AbortSignal): Promise<Uint8Array | null>;
   sealAes256GcmBytes(params: AesGcmMaterial & Readonly<{ plaintext: Uint8Array }>): AesGcmResult;
   openAes256GcmBytes(params: AesGcmMaterial & Readonly<{ ciphertext: Uint8Array }>): AesGcmResult;
@@ -175,7 +176,7 @@ export function createFiniteTransferEncryption(runtime: Readonly<{
         },
         async openChunk(sequence: number, payloadBase64: string): Promise<Uint8Array> {
           const aad = admission.chunkAad(sequence);
-          const chunk = decodeCanonicalPaddedBase64(payloadBase64, CHUNK_OVERHEAD_BYTES, MAX_WIRE_CHUNK_BYTES);
+          const chunk = decodeCanonicalPaddedBase64(payloadBase64, CHUNK_OVERHEAD_BYTES, MAX_WIRE_CHUNK_BYTES, runtime.decodeChunkBase64);
           if (chunk === null) throw new Error('Invalid finite transfer encoding');
           if (chunk[0] !== CHUNK_TAG) throw new Error('Invalid finite transfer chunk format');
           const nonce = chunk.subarray(1, CHUNK_HEADER_BYTES);

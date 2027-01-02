@@ -30,7 +30,7 @@
  * Builds whose native module predates it use the shared JS implementation.
  */
 
-import { requireOptionalNativeModule } from 'expo-modules-core';
+import { createNativeSha256 } from '@/encryption/createNativeSha256';
 
 import { randomUUID } from '@/platform/randomUUID';
 
@@ -373,20 +373,17 @@ function pruneScratchTreeToPlan(
   visit(scratchDir, []);
 }
 
-type NativeSha256 = { update(chunk: Uint8Array): void; digestHex(): string };
-
 let reportedJsHashFallback = false;
 
 function createModelPackHasher(): ModelPackHasher {
-  const Sha256 = requireOptionalNativeModule<{ Sha256?: new () => NativeSha256 }>('HappierCryptoWorker')?.Sha256;
-  if (typeof Sha256 !== 'function') {
+  const native = createNativeSha256();
+  if (!native) {
     if (!reportedJsHashFallback) {
       reportedJsHashFallback = true;
       console.warn('[modelPacks] Native SHA-256 unavailable; verifying model files on the JS thread');
     }
     return createSha256Hasher();
   }
-  const native = new Sha256();
   return {
     update: (chunk) => native.update(chunk),
     digestHex: async () => native.digestHex().toLowerCase(),
