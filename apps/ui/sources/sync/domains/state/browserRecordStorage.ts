@@ -23,6 +23,12 @@ function recordCodeUnits(values: Iterable<string | undefined>): number {
 type BrowserRecordStore = 'records' | 'pictures' | 'sounds';
 const connections = new Map<BrowserRecordStore, Promise<IDBDatabase>>();
 const memoryRecords = new Map<string, string>();
+const clearListeners = new Set<() => void>();
+
+export function onBrowserRecordsCleared(listener: () => void): () => void {
+    clearListeners.add(listener);
+    return () => { clearListeners.delete(listener); };
+}
 
 export class BrowserRecordDatabaseOpenError extends Error {
     readonly code = 'indexeddb_open_failed';
@@ -238,6 +244,7 @@ export function deleteBrowserRecord(key: string): Promise<void> {
 }
 
 export async function clearBrowserRecords(): Promise<void> {
+    for (const listener of clearListeners) listener();
     if (isEmbedWindowContext()) { memoryRecords.clear(); return; }
     const database = await openBrowserRecordDatabase();
     return new Promise((resolve, reject) => {

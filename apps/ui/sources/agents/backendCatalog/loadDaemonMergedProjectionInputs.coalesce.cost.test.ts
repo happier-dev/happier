@@ -264,10 +264,10 @@ describe("contributionRegistryProjection.describe coalescing cost contract (P03 
         try {
             const lifetime = makeLifetime(profileId);
             const results = await Promise.all([
-                loadDaemonMergedProjectionCacheEntry({ machineId: "machine-1", serverId: profileId, accountLifetime: lifetime, sections: ["agentsById#happier.agent.codex"] }),
-                loadDaemonMergedProjectionCacheEntry({ machineId: "machine-1", serverId: profileId, accountLifetime: lifetime, sections: LIST_EXTENSION_PROJECTION_SECTIONS }),
-                loadDaemonMergedProjectionCacheEntry({ machineId: "machine-1", serverId: profileId, accountLifetime: lifetime, sections: TRANSCRIPT_ACTIVITY_PROJECTION_SECTIONS }),
-                loadDaemonMergedProjectionCacheEntry({ machineId: "machine-1", serverId: profileId, accountLifetime: lifetime, sections: SESSION_PLUGIN_UI_SECTIONS }),
+                loadDaemonMergedProjectionCacheEntry({ machineId: "machine-1", serverId: profileId, accountLifetime: lifetime, sections: ["agentsById#happier.agent.codex"], coalesceSameTick: true }),
+                loadDaemonMergedProjectionCacheEntry({ machineId: "machine-1", serverId: profileId, accountLifetime: lifetime, sections: LIST_EXTENSION_PROJECTION_SECTIONS, coalesceSameTick: true }),
+                loadDaemonMergedProjectionCacheEntry({ machineId: "machine-1", serverId: profileId, accountLifetime: lifetime, sections: TRANSCRIPT_ACTIVITY_PROJECTION_SECTIONS, coalesceSameTick: true }),
+                loadDaemonMergedProjectionCacheEntry({ machineId: "machine-1", serverId: profileId, accountLifetime: lifetime, sections: SESSION_PLUGIN_UI_SECTIONS, coalesceSameTick: true }),
             ]);
             expect(results.every(r => r?.kind === "ready")).toBe(true);
             expect(manifestDemands).toHaveLength(1);
@@ -291,6 +291,35 @@ describe("contributionRegistryProjection.describe coalescing cost contract (P03 
             expect(describeRequests()).toHaveLength(totalAfterFirstOpen);
         } finally {
             parseSpy.mockRestore();
+        }
+    });
+
+    it("issues imperative projection reads synchronously without microtask deferral when coalesceSameTick is omitted", async () => {
+        const describeModule = await import("@/sync/ops/machineContributionRegistryProjection");
+        const describeSpy = vi.spyOn(describeModule, "machineContributionRegistryProjectionDescribe");
+        network.setRpcAckResponder(async (request) => {
+            if (request.method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) {
+                return { ok: true, result: { protocolVersion: 1, projection: daemonProjection(1) } };
+            }
+            throw new Error(`unexpected RPC ${request.method}`);
+        });
+
+        try {
+            const lifetime = makeLifetime(profileId);
+            const pending = loadDaemonMergedProjectionCacheEntry({
+                machineId: "machine-imperative-sync",
+                serverId: profileId,
+                accountLifetime: lifetime,
+                sections: ["actionsById#happier.inspector"],
+                reuseFreshReady: true,
+            });
+            // Imperative callers (such as plugin surface Action acquisition) must dispatch describe immediately
+            // before any microtask tick, never waiting behind the React-mount batching queue.
+            expect(describeSpy).toHaveBeenCalledTimes(1);
+            const entry = await pending;
+            expect(entry?.kind).toBe("ready");
+        } finally {
+            describeSpy.mockRestore();
         }
     });
 
@@ -368,7 +397,7 @@ describe("contributionRegistryProjection.describe coalescing cost contract (P03 
         }
     });
 
-    it("shares one in-flight IndexedDB index read across concurrent Machines on the same Home without serializing hasStoredBodies", async () => {
+    it("answers hasStoredBodies synchronously with zero IndexedDB reads before RPC dispatch", async () => {
         const hadIndexedDb = typeof globalThis.indexedDB !== "undefined";
         if (!hadIndexedDb) {
             const { IDBFactory } = await import("fake-indexeddb");
@@ -377,16 +406,15 @@ describe("contributionRegistryProjection.describe coalescing cost contract (P03 
         try {
             const browserStorage = await import("@/sync/domains/state/browserRecordStorage");
             const { openDaemonProjectionSectionStore, forgetDaemonProjectionSectionStore } = await import("@/sync/ops/machineProjectionSectionStore");
-            const scope = { serverId: "srv-concurrent-index", accountId: "acct-concurrent" } as const;
+            const scope = { serverId: "srv-sync-hint", accountId: "acct-sync-hint" } as const;
             await forgetDaemonProjectionSectionStore(scope);
             const readSpy = vi.spyOn(browserStorage, "readBrowserRecord");
             try {
                 const storeA = openDaemonProjectionSectionStore(scope, "machine-a")!;
                 const storeB = openDaemonProjectionSectionStore(scope, "machine-b")!;
-                const [hasA, hasB] = await Promise.all([storeA.hasStoredBodies(), storeB.hasStoredBodies()]);
-                expect(hasA).toBe(false);
-                expect(hasB).toBe(false);
-                expect(readSpy).toHaveBeenCalledTimes(1);
+                expect(storeA.hasStoredBodies()).toBe(false);
+                expect(storeB.hasStoredBodies()).toBe(false);
+                expect(readSpy).toHaveBeenCalledTimes(0);
             } finally {
                 readSpy.mockRestore();
             }

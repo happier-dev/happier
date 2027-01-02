@@ -344,6 +344,9 @@ type LoadDaemonMergedProjectionCacheEntryBaseParams = Readonly<{
      * Omit for an explicit one-shot read with ordinary fresh/rejection semantics. */
     shareRetryCadence?: boolean;
     signal?: AbortSignal;
+    /** Coalesce same-tick cold full demands from sibling React mount effects into one union describe.
+     * Imperative callers omit this so single-shot action acquisition settles without microtask deferral. */
+    coalesceSameTick?: boolean;
     /** Mounted surfaces share this exact question, never the full-catalogue answer. */
     mountedActions?: MountedActionsSelection;
 }>;
@@ -351,10 +354,10 @@ type LoadDaemonMergedProjectionCacheEntryBaseParams = Readonly<{
 type LoadDaemonMergedProjectionCacheEntryParams =
     LoadDaemonMergedProjectionCacheEntryBaseParams & DaemonMergedProjectionDemand;
 
-export async function loadDaemonMergedProjectionCacheEntry(
+export function loadDaemonMergedProjectionCacheEntry(
     params: LoadDaemonMergedProjectionCacheEntryParams,
 ): Promise<ProjectionCacheEntry | null> {
-    return executeLoadDaemonMergedProjectionCacheEntry(params, true);
+    return executeLoadDaemonMergedProjectionCacheEntry(params, params.coalesceSameTick === true);
 }
 
 async function executeLoadDaemonMergedProjectionCacheEntry(
@@ -542,6 +545,7 @@ async function executeLoadDaemonMergedProjectionCacheEntry(
                     reuseFreshReady,
                     shareRetryCadence: params.shareRetryCadence,
                     signal: params.signal,
+                    coalesceSameTick: false,
                 },
                 sections,
                 reuseFreshReady,

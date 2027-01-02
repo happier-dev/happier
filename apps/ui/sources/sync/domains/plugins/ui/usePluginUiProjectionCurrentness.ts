@@ -823,7 +823,7 @@ export function usePluginUiProjectionCurrentness(params: Readonly<{
             // The one per-machine projection owner: every reader of this
             // machine shares its request and its projection revision.
             void loadDaemonMergedProjectionCacheEntry({
-                ...(selection ? { selection } : { sections: sections ?? PLUGIN_UI_SECTIONS }),
+                ...(selection ? { selection } : { sections: sections ?? PLUGIN_UI_SECTIONS, coalesceSameTick: true }),
                 machineId: target.machineId,
                 serverId: target.serverId,
                 accountLifetime,

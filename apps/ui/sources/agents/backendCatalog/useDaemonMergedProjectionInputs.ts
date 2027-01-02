@@ -376,6 +376,7 @@ export function useDaemonMergedProjectionInputs(params: Readonly<{
                     serverId: serverId || null,
                     ...(accountLifetime ? { accountLifetime } : {}),
                     signal: abort.signal,
+                    coalesceSameTick: true,
                 });
                 if (!alive || !accountLifetime.isCurrent()) return;
                 stateAccountLifetimeRef.current = accountLifetime;

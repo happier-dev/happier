@@ -1,6 +1,7 @@
 import { z } from 'zod/mini';
 
-import { readBrowserRecord, readBrowserRecords, updateBrowserRecords } from '@/sync/domains/state/browserRecordStorage';
+import { onBrowserRecordsCleared, readBrowserRecord, readBrowserRecords, updateBrowserRecords } from '@/sync/domains/state/browserRecordStorage';
+import { usesVolatileBrowserStorage } from '@/sync/domains/state/persistenceStorage';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 
 /**
@@ -25,8 +26,8 @@ function hasDeviceStore(): boolean {
 }
 
 export type DaemonProjectionSectionStore = Readonly<{
-    /** True when the device already retains stored section bodies for this Account and Machine target. */
-    hasStoredBodies(): Promise<boolean>;
+    /** Synchronous advisory check: true when the device already retains stored section bodies for this Account and Machine target. */
+    hasStoredBodies(): boolean;
     /** The stored bodies for these digests; the reader verifies each digest. */
     read(digests: readonly string[]): Promise<ReadonlyMap<string, readonly string[]>>;
     /** Records the bodies a Machine's admitted manifest used, storing those read from the Machine. */
@@ -38,6 +39,7 @@ export type DaemonProjectionSectionStore = Readonly<{
 }>;
 
 const PREFIX = 'daemon-projection-sections-v1:';
+const HINT_PREFIX = 'daemon-projection-sections-hint-v1:';
 
 const IndexSchema = z.object({
     v: z.literal(1),
@@ -46,6 +48,12 @@ const IndexSchema = z.object({
     stored: z.array(z.string()),
 });
 type SectionStoreIndex = z.infer<typeof IndexSchema>;
+const HintSchema = z.object({
+    v: z.literal(1),
+    accountId: z.string(),
+    targets: z.array(z.string()),
+});
+type SectionStorePresenceHint = Readonly<{ accountId: string; targets: readonly string[] }>;
 const BodySchema = z.array(z.string());
 
 function indexKey(serverId: string): string {
@@ -75,12 +83,59 @@ function reportFailure(operation: 'read' | 'retain' | 'forget'): void {
 }
 
 // One Home's writes run in order, so a reader after a store sees it.
-// Concurrent read-only index probes share one read after any queued write so
-// multi-Machine cold/warm starts never serialize RPC dispatch behind IndexedDB.
 const queues = new Map<string, Promise<unknown>>();
-const indexReads = new Map<string, Promise<SectionStoreIndex | null>>();
+const presenceHintsByServer = new Map<string, SectionStorePresenceHint | null>();
+
+function hintKey(serverId: string): string {
+    return `${HINT_PREFIX}${encodeURIComponent(serverId)}`;
+}
+
+function readPresenceHint(serverId: string): SectionStorePresenceHint | null {
+    if (presenceHintsByServer.has(serverId)) return presenceHintsByServer.get(serverId) ?? null;
+    if (typeof localStorage === 'undefined' || usesVolatileBrowserStorage()) return null;
+    try {
+        const parsed = parseJson(localStorage.getItem(hintKey(serverId)) ?? undefined, HintSchema);
+        const hint = parsed ? Object.freeze({ accountId: parsed.accountId, targets: parsed.targets }) : null;
+        presenceHintsByServer.set(serverId, hint);
+        return hint;
+    } catch {
+        return null;
+    }
+}
+
+function writePresenceHint(serverId: string, hint: SectionStorePresenceHint | null): void {
+    const normalized = hint && hint.targets.length > 0
+        ? Object.freeze({ accountId: hint.accountId, targets: [...hint.targets] })
+        : null;
+    presenceHintsByServer.set(serverId, normalized);
+    if (typeof localStorage === 'undefined' || usesVolatileBrowserStorage()) return;
+    try {
+        const key = hintKey(serverId);
+        if (!normalized) localStorage.removeItem(key);
+        else localStorage.setItem(key, JSON.stringify({ v: 1, accountId: normalized.accountId, targets: [...normalized.targets] }));
+    } catch { /* Advisory hint only; IndexedDB stays authoritative. */ }
+}
+
+function presenceHintFromIndex(index: SectionStoreIndex | null): SectionStorePresenceHint | null {
+    if (!index) return null;
+    const targets = Object.entries(index.targets)
+        .filter(([, entry]) => entry.digests.length > 0)
+        .map(([key]) => key);
+    return targets.length > 0 ? { accountId: index.accountId, targets } : null;
+}
+
+onBrowserRecordsCleared(() => {
+    presenceHintsByServer.clear();
+    if (typeof localStorage === 'undefined' || usesVolatileBrowserStorage()) return;
+    try {
+        for (let i = localStorage.length - 1; i >= 0; i -= 1) {
+            const key = localStorage.key(i);
+            if (key?.startsWith(HINT_PREFIX)) localStorage.removeItem(key);
+        }
+    } catch { /* Advisory hint only. */ }
+});
+
 function enqueue<T>(serverId: string, operation: () => Promise<T>): Promise<T> {
-    indexReads.delete(serverId);
     const run = (queues.get(serverId) ?? Promise.resolve()).then(operation, operation);
     const settled = run.then(() => undefined, () => undefined);
     queues.set(serverId, settled);
@@ -92,32 +147,19 @@ async function readIndex(serverId: string): Promise<SectionStoreIndex | null> {
     return parseJson(await readBrowserRecord(indexKey(serverId)), IndexSchema);
 }
 
-function readIndexShared(serverId: string): Promise<SectionStoreIndex | null> {
-    const existing = indexReads.get(serverId);
-    if (existing) return existing;
-    const pendingWrite = queues.get(serverId);
-    const read = pendingWrite
-        ? pendingWrite.then(() => readIndex(serverId), () => readIndex(serverId))
-        : readIndex(serverId);
-    indexReads.set(serverId, read);
-    void read.then(
-        () => { if (indexReads.get(serverId) === read) indexReads.delete(serverId); },
-        () => { if (indexReads.get(serverId) === read) indexReads.delete(serverId); },
-    );
-    return read;
-}
-
 export function openDaemonProjectionSectionStore(scope: ServerAccountScope, targetKey: string): DaemonProjectionSectionStore | null {
     if (!hasDeviceStore()) return null;
     const { serverId, accountId } = scope;
     return Object.freeze({
-        hasStoredBodies: () => readIndexShared(serverId).then(
-            index => index?.accountId === accountId && (index.targets[targetKey]?.digests.length ?? 0) > 0,
-        ).catch(() => { reportFailure('read'); return false; }),
+        hasStoredBodies: () => {
+            const hint = readPresenceHint(serverId);
+            return hint?.accountId === accountId && hint.targets.includes(targetKey);
+        },
         read: (digests) => enqueue(serverId, async () => {
             const keys = digests.map(digest => bodyKey(serverId, accountId, digest));
             const records = await readBrowserRecords([indexKey(serverId), ...keys]);
             const index = parseJson(records.get(indexKey(serverId)), IndexSchema);
+            writePresenceHint(serverId, presenceHintFromIndex(index));
             const bodies = new Map<string, readonly string[]>();
             if (index?.accountId !== accountId) return bodies;
             const stored = new Set(index.stored);
@@ -143,10 +185,13 @@ export function openDaemonProjectionSectionStore(scope: ServerAccountScope, targ
                             break;
                         }
                     }
-                    if (!hasMissingFetched && previous.stored.every(digest => referenced.has(digest))) return;
+                    if (!hasMissingFetched && previous.stored.every(digest => referenced.has(digest))) {
+                        writePresenceHint(serverId, presenceHintFromIndex(previous));
+                        return;
+                    }
                 }
             }
-            await updateBrowserRecords([indexKey(serverId)], current => {
+            const nextIndex = await updateBrowserRecords([indexKey(serverId)], current => {
                 const currentIndexRaw = current.get(indexKey(serverId));
                 const index = parseJson(currentIndexRaw, IndexSchema);
                 const sameAccount = index?.accountId === accountId;
@@ -173,12 +218,14 @@ export function openDaemonProjectionSectionStore(scope: ServerAccountScope, targ
                     }
                     stored.add(digest);
                 }
-                const nextIndexRaw = JSON.stringify({ v: 1, accountId, targets, stored: [...stored] } satisfies SectionStoreIndex);
+                const committed: SectionStoreIndex = { v: 1, accountId, targets, stored: [...stored] };
+                const nextIndexRaw = JSON.stringify(committed);
                 if (values.size > 0 || nextIndexRaw !== currentIndexRaw) {
                     values.set(indexKey(serverId), nextIndexRaw);
                 }
-                return { values, result: undefined };
+                return { values, result: committed };
             });
+            writePresenceHint(serverId, presenceHintFromIndex(nextIndex));
         }).catch(() => reportFailure('retain')),
     });
 }
@@ -187,6 +234,9 @@ export function openDaemonProjectionSectionStore(scope: ServerAccountScope, targ
 export function forgetDaemonProjectionSectionStore(scope: ServerAccountScope): Promise<void> {
     if (!hasDeviceStore()) return Promise.resolve();
     const { serverId, accountId } = scope;
+    if (readPresenceHint(serverId)?.accountId === accountId) {
+        writePresenceHint(serverId, null);
+    }
     return enqueue(serverId, async () => {
         const previous = await readIndex(serverId);
         if (previous?.accountId !== accountId) return;
@@ -196,5 +246,8 @@ export function forgetDaemonProjectionSectionStore(scope: ServerAccountScope): P
             const keys = index.stored.map(digest => bodyKey(serverId, accountId, digest));
             return { values: new Map([indexKey(serverId), ...keys].map(key => [key, undefined])), result: undefined };
         });
+        if (readPresenceHint(serverId)?.accountId === accountId) {
+            writePresenceHint(serverId, null);
+        }
     }).catch(() => reportFailure('forget'));
 }

@@ -251,13 +251,13 @@ describe('loadDaemonMergedProjectionCacheEntry', () => {
         // One packed index frame and one agent-body frame serve every reader.
         expect(reads.filter(read => read.digest !== undefined)).toHaveLength(2);
         expect(new Set(reads.map(read => read.machineId))).toEqual(new Set([machines[0]!.id]));
-        // Same-tick cold readers coalesce into one shared union hydration and boundary parse.
-        expect(parse).toHaveBeenCalledTimes(1);
+        // Two distinct demands hydrate beside each other; their ten readers each share one.
+        expect(parse).toHaveBeenCalledTimes(2);
         expect(results[0]).toMatchObject({ inputs: { pluginProjectionV2: { agentsById: { codex: { title: 'Codex 1' } } } } });
         const settled = reads.length;
         await loadDaemonMergedProjectionCacheEntry({ ...params, sections: ['agentsById'], reuseFreshReady: true });
         expect(reads).toHaveLength(settled);
-        expect(parse).toHaveBeenCalledTimes(1);
+        expect(parse).toHaveBeenCalledTimes(2);
         current = snapshot(2);
         // Fixture creation uses the schema too; only subsequent ingress counts.
         parse.mockClear();

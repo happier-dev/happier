@@ -468,22 +468,14 @@ export async function machineContributionRegistryProjectionDescribe(
         });
         // Existing section bytes and in-flight pages can serve later reads by digest.
         // When the device store already holds bodies for this Account/Machine target
-        // (warm reload), omit sectionDemand so the daemon sends manifest-only instead
-        // of duplicating ~40 KB of inlined bodies we already hold in IndexedDB.
-        const invokeDescribe = async (request: typeof payload) => {
-            const wantColdSectionDemand = 'deferredSections' in request && request.deferredSections === true && opts?.sections !== undefined
-                && !opts.deferredProjection && !opts.sectionBodies?.size
-                && !opts.sectionCache?.bodies.size && !opts.sectionCache?.pendingReads.size;
-            const hasStoredBodies = wantColdSectionDemand && opts?.sectionStore
-                ? await opts.sectionStore.hasStoredBodies()
-                : false;
-            if (operationSignal?.aborted) {
-                throw Object.assign(new Error('Aborted'), { name: 'AbortError', code: 'MACHINE_RPC_ABORTED' });
-            }
-            return invoke(wantColdSectionDemand && !hasStoredBodies
-                ? { ...request, sectionDemand: [...opts.sections!] }
-                : request);
-        };
+        // (warm reload), omit sectionDemand synchronously (never blocking RPC dispatch
+        // on an async IndexedDB open) so the daemon sends manifest-only.
+        const invokeDescribe = (request: typeof payload) => invoke('deferredSections' in request && request.deferredSections === true && opts?.sections !== undefined
+            && !opts.deferredProjection && !opts.sectionBodies?.size
+            && !opts.sectionCache?.bodies.size && !opts.sectionCache?.pendingReads.size
+            && !opts.sectionStore?.hasStoredBodies()
+            ? { ...request, sectionDemand: [...opts.sections] }
+            : request);
         const hydrate = async (manifest: DaemonProjectionDeferredSectionsResponse) => {
             // Parallel carrier reads belong to this hydration, including
             // its failure. A retired batch must not retain sibling reads
