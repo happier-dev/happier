@@ -4787,7 +4787,10 @@ describe('WorkflowEditorHostScreen composition', () => {
         expect(artifacts.list()).toHaveLength(2);
         expect(artifacts.read(original.definitionId)).toEqual(peerVersion);
         const copyId = artifacts.list().find(row => row.id !== original.definitionId)!.id;
-        expect((await getWorkflowDefinition({ definitionId: copyId })).definition).toStrictEqual(original.definition);
+        // The copy is a Workflow of its own, so it doesn't stand for the Review check of the original.
+        const { savedFrom: reviewCheck, ...copied } = original.definition;
+        expect(reviewCheck).toBeDefined();
+        expect((await getWorkflowDefinition({ definitionId: copyId })).definition).toStrictEqual(copied);
         expect(readBodyProps()!.saveConflict).toBeNull();
         await act(async () => { readBodyProps()!.onTestRun!(); });
         await flushHookEffects();

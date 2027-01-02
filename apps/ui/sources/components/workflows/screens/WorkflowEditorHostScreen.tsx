@@ -2042,6 +2042,10 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
                         acknowledge: (result, acceptedDraft, acceptedDescription, kind) => {
                             savedDraftRef.current = acceptedDraft;
                             savedDescriptionRef.current = acceptedDescription;
+                            // The open draft is the Copy's from here on, and a Copy keeps no Review check of its original.
+                            if (copying && snapshotRef.current?.draft.savedFrom !== undefined) {
+                                setDraft({ ...snapshotRef.current.draft, savedFrom: undefined });
+                            }
                             const next = { definitionId: result.definitionId, revision: result.revision,
                                 metadata: result.metadata, definition: result.definition, savedBy: result.savedBy, savedAt: result.savedAt };
                             persisted = next;
