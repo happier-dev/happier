@@ -1,7 +1,8 @@
 import * as React from 'react';
-import { View } from 'react-native';
+import { Platform, View } from 'react-native';
 
 import { StepTransitionFrame, type StepTransitionDirection } from '@/components/ui/motion/StepTransitionFrame';
+import { readDocumentFocusReturnTarget, restoreFocusToBestTarget, type FocusReturnRef } from '@/keyboard/focusReturn';
 
 import type { PopoverRenderProps } from './_types';
 import { PhonePushedViewContext } from './phonePushedView';
@@ -21,7 +22,10 @@ export type PhoneSheetPushEntry = Readonly<{
     close: () => void;
     dismiss?: () => void;
     render: (renderProps: PopoverRenderProps) => React.ReactNode;
+    focusReturnRef?: FocusReturnRef;
 }>;
+
+type PushedLevel = PhoneSheetPushEntry & Readonly<{ opener: FocusReturnRef }>;
 
 /** What the sheet's chrome draws for the top pushed view (identity changes only when these do). */
 export type PhoneSheetPushChrome = Pick<PhoneSheetPushEntry, 'key' | 'title' | 'subtitle' | 'footer'>;
@@ -34,14 +38,14 @@ export type PhoneSheetPushStack = Readonly<{
     subscribe: (listener: () => void) => () => void;
     getChrome: () => PhoneSheetPushChrome | null;
     getVersion: () => number;
-    getEntries: () => readonly PhoneSheetPushEntry[];
+    getEntries: () => readonly PushedLevel[];
 }>;
 
 /** One stack per phone sheet: pushed views in the order they opened, the last one shown. */
 export function createPhoneSheetPushStack(): PhoneSheetPushStack {
-    const entries = new Map<string, PhoneSheetPushEntry>();
+    const entries = new Map<string, PushedLevel>();
     const listeners = new Set<() => void>();
-    let list: readonly PhoneSheetPushEntry[] = [];
+    let list: readonly PushedLevel[] = [];
     let chrome: PhoneSheetPushChrome | null = null;
     let version = 0;
     const publish = () => {
@@ -55,7 +59,9 @@ export function createPhoneSheetPushStack(): PhoneSheetPushStack {
     };
     return {
         set: (entry) => {
-            entries.set(entry.key, entry);
+            const previous = entries.get(entry.key);
+            const opener = previous ? previous.opener : capturePushedOpener(entry.focusReturnRef);
+            entries.set(entry.key, { ...entry, opener });
             publish();
         },
         remove: (key) => {
@@ -75,6 +81,35 @@ export function createPhoneSheetPushStack(): PhoneSheetPushStack {
     };
 }
 
+/** Capture while the row underneath the new level can still receive focus. */
+function capturePushedOpener(anchor: FocusReturnRef): FocusReturnRef {
+    if (Platform.OS !== 'web' || typeof document === 'undefined') return undefined;
+    const focused = readDocumentFocusReturnTarget(document);
+    const target = anchor?.current;
+    // A row's geometry anchor can be a sibling of its keyboard stop.
+    return focused instanceof HTMLElement && (!(target instanceof HTMLElement) || (target.parentElement ?? target).contains(focused))
+        ? { current: focused, fallback: target }
+        : { current: target, fallback: anchor?.fallback };
+}
+
+function usePushedLevels(stack: PhoneSheetPushStack): readonly PushedLevel[] {
+    React.useSyncExternalStore(stack.subscribe, stack.getVersion, stack.getVersion);
+    const levels = stack.getEntries();
+    const previousLevels = React.useRef(levels);
+    React.useLayoutEffect(() => {
+        const previous = previousLevels.current;
+        previousLevels.current = levels;
+        const leaving = previous[previous.length - 1];
+        const shown = levels[levels.length - 1];
+        // Restore only on Back to an existing layer. This commit has revealed the row again.
+        if (leaving && !levels.some(level => level.key === leaving.key)
+            && (!shown || previous.some(level => level.key === shown.key))) {
+            restoreFocusToBestTarget(leaving.opener);
+        }
+    }, [levels]);
+    return levels;
+}
+
 export const PhoneSheetPushContext = React.createContext<PhoneSheetPushStack | null>(null);
 
 const SHEET_ROOT_KEY = 'phone-sheet-root';
@@ -91,10 +126,10 @@ export function PhoneSheetPushBody(props: Readonly<{
     children: React.ReactNode;
 }>) {
     const { stack } = props;
-    React.useSyncExternalStore(stack.subscribe, stack.getVersion, stack.getVersion);
+    const levels = usePushedLevels(stack);
     const layers = [
         { key: SHEET_ROOT_KEY, children: props.children },
-        ...stack.getEntries().map((entry) => ({
+        ...levels.map((entry) => ({
             key: entry.key,
             children: entry.render({ ...props.renderProps, requestClose: entry.close }),
         })),
@@ -141,8 +176,7 @@ export function AnchoredPhonePushHost(props: Readonly<{
     children: React.ReactNode;
 }>) {
     const { stack } = props;
-    React.useSyncExternalStore(stack.subscribe, stack.getVersion, stack.getVersion);
-    const entries = stack.getEntries();
+    const entries = usePushedLevels(stack);
     const top = entries[entries.length - 1];
     return (
         <PhoneSheetPushContext.Provider value={stack}>
@@ -186,6 +220,7 @@ export function usePhoneSheetPush(input: Readonly<{
     footer?: React.ReactNode;
     onRequestClose?: () => void;
     onRequestDismiss?: () => void;
+    focusReturnRef?: FocusReturnRef;
     render: (renderProps: PopoverRenderProps) => React.ReactNode;
 }>): void {
     const key = React.useId();
@@ -207,6 +242,7 @@ export function usePhoneSheetPush(input: Readonly<{
             footer: input.footer,
             close,
             dismiss: input.onRequestDismiss,
+            focusReturnRef: input.focusReturnRef,
             render: input.render,
         });
     });

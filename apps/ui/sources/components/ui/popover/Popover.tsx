@@ -44,7 +44,7 @@ import { getFallbackBoundaryRect, measureDomRectInWindow, measureInWindow, measu
 import { PopoverAnchorPointContext, type PopoverAnchorPoint } from './popoverAnchorPoint';
 import { useReportOpenMenuRect } from '../overlays/openMenuRects';
 import { useWebPopoverContentMeasure } from './useWebPopoverContentMeasure';
-import { focusWithoutScrolling, useWebOpeningFocus, type FocusableForOpen } from './useWebOpeningFocus';
+import { focusWithoutScrolling, usePhonePopoverOpeningFocus, useWebOpeningFocus, type FocusableForOpen } from './useWebOpeningFocus';
 import { resolvePortalRelativeAnchorRect } from './resolvePortalRelativeAnchor';
 import { PopoverBackdrop } from './backdrop';
 import { HOVER_CARD_PORTAL_Z_INDEX, POPOVER_PORTAL_Z_INDEX, tryRenderWebPortal, useNativeOverlayPortalNode } from './portal';
@@ -612,7 +612,11 @@ const RETAIN_WITHOUT_SHELL = { retireWithoutShell: false } as const;
 
 function PushedPhonePopover(props: PopoverShellProps & Readonly<{ stack: PhoneSheetPushStack }>) {
     const { renderBody } = props;
-    const render = React.useCallback((renderProps: PopoverRenderProps) => renderBody({ renderProps, isolation: 'none' }), [renderBody]);
+    const openingBodyRef = usePhonePopoverOpeningFocus(props.open, props.autoFocusOnOpen, props.initialFocusRef);
+    const render = React.useCallback((renderProps: PopoverRenderProps) => {
+        const body = renderBody({ renderProps, isolation: 'none' });
+        return Platform.OS === 'web' ? <div ref={openingBodyRef} style={BODY_HOST_STYLE}>{body}</div> : body;
+    }, [renderBody, openingBodyRef]);
     usePhoneSheetPush({
         stack: props.stack,
         open: props.open,
@@ -621,6 +625,7 @@ function PushedPhonePopover(props: PopoverShellProps & Readonly<{ stack: PhoneSh
         footer: props.sheetFooter,
         onRequestClose: props.onRequestClose,
         onRequestDismiss: props.onRequestDismiss,
+        focusReturnRef: resolveFocusReturnRef(props),
         render,
     });
     React.useEffect(() => {
@@ -630,6 +635,7 @@ function PushedPhonePopover(props: PopoverShellProps & Readonly<{ stack: PhoneSh
 }
 
 function PhonePopoverSheet(props: PopoverShellProps) {
+    const openingBodyRef = usePhonePopoverOpeningFocus(props.open, props.autoFocusOnOpen, props.initialFocusRef);
     const onPresenceChange = useEventCallback((present: boolean) => {
         if (!present) props.onPresentationAbsent();
     });
@@ -666,6 +672,14 @@ function PhonePopoverSheet(props: PopoverShellProps) {
         (pushStack.getDismissHandler() ?? props.onRequestDismiss ?? props.onRequestClose)?.();
     });
     const pushed = React.useSyncExternalStore(pushStack.subscribe, pushStack.getChrome, pushStack.getChrome);
+    const sheetRenderProps: PopoverRenderProps = {
+        placement: 'bottom',
+        maxWidth: Math.max(0, windowWidth - insets.left - insets.right),
+        maxHeight,
+        presentation: 'sheet',
+        requestClose: closeSheet,
+    };
+    const body = props.renderBody({ renderProps: sheetRenderProps, isolation: 'dialog' });
     const content = <BaseModal
         visible={props.open}
         onExited={props.onExited}
@@ -703,23 +717,10 @@ function PhonePopoverSheet(props: PopoverShellProps) {
             bodyStyle={{ flexGrow: heldHeight === undefined ? 0 : 1, paddingLeft: insets.left, paddingRight: insets.right }}
         >
             <FloatingOverlaySheetContext.Provider value={true}>
-                <PhoneSheetPushBody stack={pushStack} renderProps={{
-                    placement: 'bottom',
-                    maxWidth: Math.max(0, windowWidth - insets.left - insets.right),
-                    maxHeight,
-                    presentation: 'sheet',
-                    requestClose: closeSheet,
-                }}>
-                    {props.renderBody({
-                        renderProps: {
-                            placement: 'bottom',
-                            maxWidth: Math.max(0, windowWidth - insets.left - insets.right),
-                            maxHeight,
-                            presentation: 'sheet',
-                            requestClose: closeSheet,
-                        },
-                        isolation: 'dialog',
-                    })}
+                <PhoneSheetPushBody stack={pushStack} renderProps={sheetRenderProps}>
+                    {Platform.OS === 'web'
+                        ? <div ref={openingBodyRef} style={BODY_HOST_STYLE}>{body}</div>
+                        : body}
                 </PhoneSheetPushBody>
             </FloatingOverlaySheetContext.Provider>
         </ModalCardFrame>

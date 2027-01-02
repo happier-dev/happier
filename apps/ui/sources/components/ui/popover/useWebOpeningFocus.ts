@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { Platform } from 'react-native';
+import { isHappierFocusVisible } from '@happier-dev/plugin-ui/presentation';
 
 const WEB_OPENING_FOCUS_SELECTOR = [
     'button:not([disabled])',
@@ -98,4 +99,27 @@ export function useWebOpeningFocus(openingKey: string | true | null, options: Re
         // Rendered options and focus adapters may change while this intent is
         // pending or cancelled. Only a new opening intent may arm it again.
     }, [openingKey]);
+}
+
+/** Phone presentations transfer focus into the body after a keyboard opening. */
+export function usePhonePopoverOpeningFocus(
+    open: boolean,
+    autoFocusOnOpen: boolean | undefined,
+    initialFocusRef: React.RefObject<FocusableForOpen | null> | undefined,
+): React.RefObject<HTMLDivElement | null> {
+    const bodyRef = React.useRef<HTMLDivElement>(null);
+    const keyboardOpening = React.useMemo(
+        () => Platform.OS === 'web' && open && autoFocusOnOpen === true && isHappierFocusVisible(),
+        [open, autoFocusOnOpen],
+    );
+    useWebOpeningFocus(keyboardOpening ? true : null, {
+        getContentDomElement: () => bodyRef.current,
+        focusInitialTarget: () => {
+            const target = initialFocusRef?.current;
+            if (typeof target?.focus !== 'function') return false;
+            focusWithoutScrolling(target);
+            return true;
+        },
+    });
+    return bodyRef;
 }
