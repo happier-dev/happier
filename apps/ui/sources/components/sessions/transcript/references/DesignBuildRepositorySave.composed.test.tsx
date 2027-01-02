@@ -81,7 +81,7 @@ const failedViews = [
 
 
 it.each(['save', 'widened', 'other-checkout', 'other-design', 'cancel', 'denied', 'refused', 'offline', 'agent', 'agent-codex', 'restricted-codex', 'unexpected-claude',
-    'agent-partial', 'agent-partial-codex', 'agent-none', 'save-partial', 'save-partial-decision-refused', 'save-none', 'save-none-receipt-mismatch', 'save-none-receipt-mismatch-access-error', 'unexpected-codex', 'session-checkout', 'session-checkout-widened', 'posix-backslash', 'withdrawn-warm', 'withdrawn-cold', 'home-503', 'home-429',
+    'agent-partial', 'agent-partial-codex', 'agent-none', 'save-partial', 'save-partial-decision-refused', 'save-none', 'save-none-receipt-mismatch', 'save-none-receipt-mismatch-access-error', 'unexpected-codex', 'session-checkout', 'session-checkout-widened', 'posix-backslash', 'withdrawn-warm', 'withdrawn-cold', 'guest-restricted-to-full', 'guest-unknown-restricted', 'guest-unknown-restricted-manage', 'restricted-owner-manager', 'withdrawn-at-mint', 'home-503', 'home-429',
     'reference-second-fails', 'reference-source-changed', 'reference-capture-failed', 'reference-first-fails', 'reference-all-fail',
     'reference-viewport-unavailable', 'reference-mode-unavailable', 'reference-unknown-draw-error', 'reference-unusable-picture',
     'reference-not-shared', 'reference-restricted',
@@ -91,6 +91,13 @@ it.each(['save', 'widened', 'other-checkout', 'other-design', 'cancel', 'denied'
     'handles a repository Build press for %s', async mode => {
     const withdrawal = mode === 'withdrawn-warm' || mode === 'withdrawn-cold';
     let shareWithdrawn = false;
+    const restrictedToFull = mode === 'guest-restricted-to-full';
+    const unknownRestricted = mode === 'guest-unknown-restricted' || mode === 'guest-unknown-restricted-manage';
+    const restrictedOwnerOrManager = mode === 'restricted-owner-manager';
+    const withdrawnAtMint = mode === 'withdrawn-at-mint';
+    const guest = restrictedToFull || unknownRestricted || withdrawnAtMint;
+    const custodian = { accountId: 'studio-owner', displayName: 'Studio owner' };
+    const restrictedCopy = 'You have Restricted access to this computer. To work with designs in its folders, ask Studio owner for Full access.';
     const multipleReferences = mode.startsWith('reference-');
     const resend = mode.startsWith('reference-resend-') || mode === 'resend-whole';
     const callerFailure = mode === 'reference-resend-combined' || mode === 'reference-resend-accepted';
@@ -161,7 +168,11 @@ it.each(['save', 'widened', 'other-checkout', 'other-design', 'cancel', 'denied'
     home.answer(serverId, `GET /v2/sessions/${sessionId}`, { body: createPlainSessionByIdResponseFixture(session) });
     const metadata = createMachineMetadataFixture({ displayName: 'Studio' });
     const repoMachine = createHydratedPlainMachineFixture({ id: repoMachineId, accountId,
-        machine: { metadata, active: mode !== 'offline', activeAt: Date.now() } });
+        machine: { metadata, active: mode !== 'offline', activeAt: Date.now(),
+            ...(guest ? { access: { custodian, role: 'use', resourceMode: 'plain', accessState: 'ready' } } : {}),
+            ...(restrictedToFull || restrictedOwnerOrManager ? { accessClass: 'restricted' } : {}),
+            ...(withdrawnAtMint ? { accessClass: 'full' } : {}),
+        } });
     const sessionMachine = store.getState().machines[transfer.scope.machineId];
     if (!sessionMachine) throw new Error('Missing Session computer');
     const serverIdentityId = account.serverIdentityId;
@@ -252,7 +263,8 @@ it.each(['save', 'widened', 'other-checkout', 'other-design', 'cancel', 'denied'
     const repositoryBoundary = await answerExternalActionAccountForHome(home, serverId, {
         machineId: repoMachineId, tokenEpoch: 0, actionId: ACTION_INVOKE_ACTION_ID_V1, requesterInvocation: 'optional',
         machine: { metadata, active: mode !== 'offline', activeAt: Date.now() },
-        ...(withdrawal ? { custodian: { accountId: 'studio-owner', displayName: 'Studio owner' }, accessClass: 'full' as const } : {}),
+        ...(withdrawal || guest ? { custodian, accessClass: unknownRestricted ? 'restricted' as const : 'full' as const } : {}),
+        ...(guest ? { sharedMachineRole: 'use' } : {}),
         execute(input, context) {
             expect(context.target).toEqual({ kind: 'machine', machineId: repoMachineId });
             expect(context.authorization?.binding.accountId).toBe(accountId);
@@ -306,6 +318,12 @@ it.each(['save', 'widened', 'other-checkout', 'other-design', 'cancel', 'denied'
             : mode === 'refused' ? { errorCode: 'access_denied', error: 'Path is outside the admitted checkout', effectAttempted: false }
             : mode === 'denied' ? { errorCode: 'source_unavailable', error: 'Open this Project on the Machine with this checkout.', effectAttempted: false } : null,
     });
+    if (unknownRestricted) {
+        home.answer(serverId, `POST /v1/actions/${ACTION_INVOKE_ACTION_ID_V1}/execution-authorization`,
+            { status: 403, body: { error: 'credential_scope_denied', ...(mode === 'guest-unknown-restricted-manage' ? {
+                failureCause: { phase: 'execution_authorization', errorClass: 'Error', httpStatus: null, errorCode: 'machine_manage_required' },
+            } : {}) } });
+    }
     for (const resource of ['/v1/machines', '/v1/machines?includeRevoked=true']) {
         home.answer(serverId, resource, { select: () => ({ body: shareWithdrawn ? machineRows : [...machineRows, repositoryBoundary.machine] }) });
     }
@@ -483,6 +501,30 @@ it.each(['save', 'widened', 'other-checkout', 'other-design', 'cancel', 'denied'
     }
     await vi.waitFor(() => expect(screen.findByTestId(saveButton)).toBeTruthy());
     expect(saysFailed()).toBe(false);
+    if (restrictedToFull) {
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain(restrictedCopy));
+        expect(screen.findByTestId(saveButton)?.props.disabled).toBe(true);
+        const requests = home.requestsFor(`/v1/actions/${ACTION_INVOKE_ACTION_ID_V1}/execution-authorization`).length;
+        await act(async () => screen.pressByTestId(saveButton));
+        expect(confirm).not.toHaveBeenCalled();
+        expect(dispatch).not.toHaveBeenCalled();
+        expect(home.requestsFor(`/v1/actions/${ACTION_INVOKE_ACTION_ID_V1}/execution-authorization`)).toHaveLength(requests);
+        await act(async () => publishMachineInventoryForTest(account.accountLifetime.scope, [sessionMachine, { ...repoMachine, accessClass: 'full' }]));
+        await vi.waitFor(() => expect(screen.findByTestId(saveButton)?.props.disabled).toBe(false));
+        expect(screen.getTextContent()).not.toContain(restrictedCopy);
+        return;
+    }
+    if (restrictedOwnerOrManager) {
+        expect(screen.findByTestId(saveButton)?.props.disabled).toBe(false);
+        expect(screen.getTextContent()).not.toContain('You have Restricted access to this computer.');
+        await act(async () => publishMachineInventoryForTest(account.accountLifetime.scope, [sessionMachine, {
+            ...repoMachine, access: { custodian, role: 'manage', resourceMode: 'plain', accessState: 'ready' },
+        }]));
+        expect(screen.findByTestId(saveButton)?.props.disabled).toBe(false);
+        expect(screen.getTextContent()).not.toContain('You have Restricted access to this computer.');
+        return;
+    }
+    if (unknownRestricted) expect(screen.findByTestId(saveButton)?.props.disabled).toBe(false);
     await act(async () => screen.pressByTestId(saveButton));
     if (status) {
         await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('artifacts.browser.designBuild.saveFailed')));
@@ -571,12 +613,41 @@ it.each(['save', 'widened', 'other-checkout', 'other-design', 'cancel', 'denied'
             home.answer(serverId, `GET ${resource}`, { status: 404, body: { error: 'not_found' } });
         }
     }
+    if (withdrawnAtMint) {
+        home.answer(serverId, `POST ${actionPath}/execution-authorization`, { select: () => {
+            shareWithdrawn = true;
+            return { status: 403, body: { error: 'credential_scope_denied' } };
+        } });
+    }
     let outcome: Awaited<ReturnType<typeof action.runDesignPreviewAction>> | undefined;
     await act(async () => {
         answer.resolve(mode !== 'cancel' && !ownCheckout);
         outcome = await dispatch.mock.results[0]?.value;
     });
     const nested = await dispatch.mock.results[dispatch.mock.calls.findIndex(call => call[1] === 'screenshot')]?.value;
+    if (withdrawnAtMint) {
+        expect(home.requestsFor(`${actionPath}/execution-authorization`)).toHaveLength(authorizations + 1);
+        expect(nested).toMatchObject({ ok: false, code: 'credential_scope_denied', effectAttempted: false });
+        expect(nested).not.toMatchObject({ failureCause: { nativeErrorReason: 'restricted_machine' } });
+        expect(outcome).toMatchObject({ ok: false, code: 'artifact_design_build_reference_unavailable',
+            details: { reason: 'credential_scope_denied' } });
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('artifacts.browser.designBuild.designNotDrawn')));
+        expect(screen.getTextContent()).not.toContain('You have Restricted access to this computer.');
+        expect(screenshot).not.toHaveBeenCalled();
+        expect(uploads).toHaveLength(0);
+        return;
+    }
+    if (unknownRestricted) {
+        expect(home.requestsFor(`${actionPath}/execution-authorization`)).toHaveLength(authorizations + 1);
+        const failure = { ok: false, code: 'access_denied', message: restrictedCopy, effectAttempted: false,
+            failureCause: { nativeErrorReason: 'restricted_machine', httpStatus: 403 } };
+        expect(nested).toMatchObject(failure);
+        expect(outcome).toMatchObject(failure);
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain(restrictedCopy));
+        expect(screenshot).not.toHaveBeenCalled();
+        expect(uploads).toHaveLength(0);
+        return;
+    }
     if (withdrawal) {
         if (mode === 'withdrawn-warm') {
             expect(describeAtHome).not.toHaveBeenCalled();

@@ -15,6 +15,7 @@ import { PluginProjectedActionV2Schema, PluginProjectionV2Schema } from '@happie
 import { PROJECT_ACCOUNT_ROWS_ROUTE_V1, ProjectAccountRowMutationRequestV1Schema, buildProjectAccountRowPhysicalKeyV1, type ProjectAccountRowV1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { createAccountEncryptionCurrentnessFixtureForCredentials } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { createMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { recordAccountStoredContentServerRequirements } from '@/sync/http/accountStoredContentCompatibility';
@@ -113,7 +114,9 @@ describe("the Designs in an encrypted person's own Project on another person's c
     async function answerOverMachineRpc() {
         const occurrenceId = 'design-there';
         const executionOrigin = { serverIdentityId, materializationRef: { machineId, materializationId: occurrenceId, pluginId: manifest.id } };
-        const declarations = manifest.contributes.actions.filter(action => action.execution.target === 'daemon');
+        const declarations = (manifest.contributes.actions ?? []).filter(({ execution }) =>
+            execution !== null && typeof execution === 'object' && 'target' in execution && execution.target === 'daemon',
+        );
         const projection = PluginProjectionV2Schema.parse({ v: 2, generation: 1, familiesById: {},
             installedPackagesById: { [manifest.id]: { id: manifest.id, displayName: 'Design', version: manifest.version, enabled: true,
                 source: { kind: 'local', locator: '/plugins/design' }, occurrenceId, executionOrigin, declaresContributionPoints: false } },
@@ -168,6 +171,38 @@ describe("the Designs in an encrypted person's own Project on another person's c
         expect(answer).toMatchObject(listed);
         expect(arrived).toMatchObject([{ localId: DESIGN_ACTION_IDS.repoList, caller: { kind: 'plugin', pluginId: manifest.id },
             workspaceRefs: [{ id: workspaceId, machineId, rootPath: '/home/owner/project' }] }]);
+    });
+
+    it('refuses to list, open and save repository designs locally on a Restricted computer', async () => {
+        await publishMachineInventoryForTest(account.accountLifetime.scope, [createMachineFixture({
+            id: machineId, isShared: true, accessClass: 'restricted',
+            access: { role: 'use', accessState: 'ready', resourceMode: 'e2ee',
+                custodian: { accountId: 'custodian', displayName: 'Owner' } },
+        })]);
+        homes.answer(serverId, `/v1/account/plugin-storage/${encodeURIComponent(manifest.id)}`, { body: { status: 'absent' } });
+        const page = await openDesignTab();
+        const { machineRpcWithServerScope } = await import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc');
+        const machineRequests = vi.mocked(machineRpcWithServerScope).mock.calls.length;
+        const mintPath = bindExternalActionExecutionAuthorizationHttpPathV1(ACTION_INVOKE_ACTION_ID_V1);
+        const homeMints = homes.requestsFor(mintPath).length;
+        const machineReads = homes.requestsFor(`/v1/machines/${machineId}`).length;
+        const basis = { manifestHash: 'a'.repeat(64), files: {} };
+        const operations = [
+            [DESIGN_ACTION_IDS.listRepo, { workspaceId, machineId }],
+            [DESIGN_ACTION_IDS.read, { ref, includeAssets: 'scene' }],
+            [DESIGN_ACTION_IDS.update, { ref, repoSaveBasis: basis, title: 'Renamed' }],
+        ] as const;
+        for (const [localId, input] of operations) {
+            await expect(page.executeAction({ pluginId: manifest.id, localId }, input)).rejects.toMatchObject({
+                code: 'access_denied',
+                data: { message: 'You have Restricted access to this computer. To work with designs in its folders, ask Owner for Full access.',
+                    failureCause: { nativeErrorReason: 'restricted_machine' } },
+            });
+        }
+        expect(machineRpcWithServerScope).toHaveBeenCalledTimes(machineRequests);
+        expect(homes.requestsFor(mintPath)).toHaveLength(homeMints);
+        expect(homes.requestsFor(`/v1/machines/${machineId}`)).toHaveLength(machineReads);
+        expect(arrived).toEqual([]);
     });
 
     it('says that the person needs Can manage', async () => {

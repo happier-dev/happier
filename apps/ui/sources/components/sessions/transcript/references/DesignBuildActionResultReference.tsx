@@ -2,6 +2,7 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { isPluginError } from '@happier-dev/plugin-sdk';
+import { DESIGN_SCREENSHOT_ACTION_REF_V1 } from '@happier-dev/protocol/artifacts/artifactDesignBuildActionIdsV1';
 import { ARTIFACT_VIEW_ONLY_V1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { isJsonObject } from '@happier-dev/protocol/json/strictJsonValue';
 import { PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE } from '@happier-dev/protocol/plugins/actions/invocation';
@@ -24,7 +25,9 @@ import { Text } from '@/components/ui/text/Text';
 import { decodeBase64 } from '@/encryption/base64';
 import { useServerCredentialAccountScopeBinding, type ServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
-import { useArtifact } from '@/sync/domains/state/storage';
+import { isDesignRepositoryMachineAccessRefusal, readContributedActionMachineAccess } from '@/sync/domains/machines/readContributedActionMachineAccess';
+import { useArtifact, useServerScopedMachine } from '@/sync/domains/state/storage';
+import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { isSessionAccessOwner } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
 import { useSessionSelector } from '@/sync/store/hooks';
 import { t } from '@/text';
@@ -70,7 +73,11 @@ function WaitingBuild({ reference, contentDemand, serverId }: Readonly<{
         binding={binding} input={input} contentDemand={contentDemand} />;
 }
 
-function buildSaveFailureCopy({ code, details }: Extract<PluginSurfaceActionDispatchOutcome, { ok: false }>) {
+function buildSaveFailureCopy(outcome: Extract<PluginSurfaceActionDispatchOutcome, { ok: false }>) {
+    const { code, details, failureCause } = outcome;
+    if (isDesignRepositoryMachineAccessRefusal(failureCause)) {
+        return resolveActionExecutionFailureMessage(outcome, t('artifacts.browser.designBuild.saveFailed')) ?? undefined;
+    }
     if (code === 'file_not_found') return t('artifacts.browser.designBuild.builtPictureGone');
     if (code === 'artifact_design_build_reference_elsewhere') return t('artifacts.browser.designBuild.designElsewhere');
     if (code === 'artifact_design_build_reference_unavailable') {
@@ -84,12 +91,19 @@ function AdmittedWaitingBuild({ binding, input, contentDemand }: Readonly<{
     binding: ServerCredentialAccountScopeBinding; input: WaitingDesignBuildSave['input']; contentDemand: boolean;
 }>) {
     const [access, setAccess] = React.useState<{ saved?: Reference } | { code: string }>();
-    const [failure, setFailure] = React.useState<string>();
+    const [failure, setFailure] = React.useState<string | { restricted: string }>();
     const press = React.useRef<AbortController | null>(null);
     const [saving, setSaving] = React.useState(false);
     const design = input.designArtifactRef;
     const { artifactId } = design;
     const { sessionId, requestId } = input;
+    const repoMachineId = input.selection.kind === 'repo' && input.views.some(view => view.built && !view.reference)
+        ? input.selection.ref.machineId : null;
+    const repositoryAccess = useServerScopedMachine(binding.scope.serverId, repoMachineId, machine => {
+        const access = readContributedActionMachineAccess(DESIGN_SCREENSHOT_ACTION_REF_V1, machine, binding.scope.accountId);
+        return typeof access === 'object' ? access.message : machine?.accessClass === 'full' ? false : undefined;
+    }, false);
+    const restricted = repositoryAccess || undefined;
     const readSavedNumber = React.useCallback(async (signal: AbortSignal) => {
         const result = await readDesignBuildSaveAdmission(binding.scope, artifactId, { sessionId, requestId }, signal, { waitForAccountReadiness: true });
         return 'savedBuildNumber' in result ? result.savedBuildNumber : undefined;
@@ -108,7 +122,7 @@ function AdmittedWaitingBuild({ binding, input, contentDemand }: Readonly<{
     React.useEffect(() => () => press.current?.abort(), [binding]);
 
     const save = async () => {
-        if (press.current || !binding.isCurrent()) return;
+        if (restricted || press.current || !binding.isCurrent()) return;
         const attempt = new AbortController();
         press.current = attempt;
         setSaving(true);
@@ -122,7 +136,10 @@ function AdmittedWaitingBuild({ binding, input, contentDemand }: Readonly<{
                 return;
             }
             if (!outcome.ok) {
-                if (outcome.code !== PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE) setFailure(buildSaveFailureCopy(outcome));
+                if (outcome.code !== PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE) {
+                    const message = buildSaveFailureCopy(outcome);
+                    setFailure(message && isDesignRepositoryMachineAccessRefusal(outcome.failureCause) ? { restricted: message } : message);
+                }
                 return;
             }
             const result = DesignBuildSaveResultV1Schema.safeParse(outcome.result);
@@ -145,12 +162,12 @@ function AdmittedWaitingBuild({ binding, input, contentDemand }: Readonly<{
     }
     if (access?.saved) return <BuildPair reference={access.saved} contentDemand={contentDemand} />;
     if (!input.views.some(view => view.built)) return <View style={styles.row}><View style={styles.card}><NotLookedAt design={design} /></View></View>;
-    return <WaitingPair design={design} ready={access !== undefined} saving={saving} failure={failure} onSave={() => void save()} />;
+    return <WaitingPair design={design} ready={access !== undefined} saving={saving} restricted={restricted} failure={typeof failure === 'string' ? failure : repositoryAccess === false ? undefined : failure?.restricted} onSave={() => void save()} />;
 }
 
 /** Built, but the agent's computer may not save it. The card keeps the saved card's place, and its owner saves with one press. */
-function WaitingPair({ design, ready, saving, failure, onSave }: Readonly<{
-    design: Design; ready: boolean; saving: boolean; failure?: string; onSave: () => void;
+function WaitingPair({ design, ready, saving, restricted, failure, onSave }: Readonly<{
+    design: Design; ready: boolean; saving: boolean; restricted?: string; failure?: string; onSave: () => void;
 }>) {
     const { open, refusal } = useDesignStudioOpener(design, 'transcript.design-build.open');
     // The agent named this design, so the person reads where it goes.
@@ -164,9 +181,9 @@ function WaitingPair({ design, ready, saving, failure, onSave }: Readonly<{
             {ready ? <View style={styles.save}>
                 <View style={styles.saveSays}>
                     {title ? <Text variant="body" emphasis="semiBold" numberOfLines={1}>{title}</Text> : null}
-                    <Text variant="meta" style={styles.refusal} accessibilityLiveRegion="polite">{failure ?? t('artifacts.browser.designBuild.agentCannotSave')}</Text>
+                    <Text variant="meta" style={styles.refusal} accessibilityLiveRegion="polite">{restricted ?? failure ?? t('artifacts.browser.designBuild.agentCannotSave')}</Text>
                 </View>
-                <RoundButton size="small" title={t('common.save')} loading={saving} disabled={saving} onPress={onSave} testID="transcript-design-build-save" />
+                <RoundButton size="small" title={t('common.save')} loading={saving} disabled={saving || !!restricted} onPress={onSave} testID="transcript-design-build-save" />
             </View> : null}
         </View>
         {refusal ? <Text variant="meta" style={styles.refusal} accessibilityLiveRegion="polite">{refusal}</Text> : null}

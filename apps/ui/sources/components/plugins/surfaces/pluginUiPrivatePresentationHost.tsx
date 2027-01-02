@@ -35,7 +35,10 @@ import { usePluginUiPeopleDirectory } from './usePluginUiPeopleDirectory';
 import { usePluginUiChangedFilesDisplay } from './usePluginUiChangedFilesDisplay';
 import { isUiAccountActionForeignMachine } from '@/sync/ops/actions/accountActionDeps';
 import { storage, useServerScopedMachine } from '@/sync/domains/state/storage';
-import { subscribeServerScopedMachineReadableTransitions } from '@/sync/domains/machines/resolveServerScopedMachine';
+import { resolveServerScopedMachine, subscribeServerScopedMachineTargets } from '@/sync/domains/machines/resolveServerScopedMachine';
+import { readMachineInventoryRowReadiness } from '@/sync/domains/machines/resolveServerScopedMachines';
+import { readContributedActionMachineAccess } from '@/sync/domains/machines/readContributedActionMachineAccess';
+import { DESIGN_REPO_LIST_LOCAL_IDS_V1, DESIGN_SCREENSHOT_ACTION_REF_V1 } from '@happier-dev/protocol/artifacts/artifactDesignBuildActionIdsV1';
 import { useMachineRoleOff } from '@/components/machines/security/useMachineRoleOff';
 import { useHomeChannelApps } from '@/components/plugins/homeChannelApps/useHomeChannelApps';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
@@ -1067,10 +1070,26 @@ export function createPluginUiPrivatePresentationHost(
                         return Boolean(folder) && filename === manifest && tail.length === 0;
                     })) onChange();
                 });
-                const stopMachine = subscribeServerScopedMachineReadableTransitions(storage.getState,
-                    [{ serverId: checkout.serverId, machineId: checkout.machineId }], () => {
-                        if (isCurrent()) onChange();
-                    });
+                const target = { serverId: checkout.serverId, machineId: checkout.machineId };
+                const designPluginId = options?.pluginId === DESIGN_SCREENSHOT_ACTION_REF_V1.pluginId ? options.pluginId : undefined;
+                const readAvailability = () => {
+                    const machine = resolveServerScopedMachine(storage.getState(), target.serverId, target.machineId);
+                    const access = designPluginId
+                        ? readContributedActionMachineAccess({ pluginId: designPluginId, localId: DESIGN_REPO_LIST_LOCAL_IDS_V1.onCheckout },
+                            machine, scope.accountId) : undefined;
+                    return { readable: machine !== null && readMachineInventoryRowReadiness(machine) === 'available',
+                        restriction: typeof access === 'object' ? access.message : undefined,
+                        full: designPluginId !== undefined && machine?.accessClass === 'full' };
+                };
+                let previous = readAvailability();
+                const stopMachine = subscribeServerScopedMachineTargets(storage.getState, [target], () => {
+                    if (!isCurrent()) return;
+                    const next = readAvailability();
+                    const changed = (next.readable && !previous.readable) || next.restriction !== previous.restriction
+                        || (next.full && !previous.full);
+                    previous = next;
+                    if (changed) onChange();
+                });
                 const stop = () => { stopDirectories(); stopWrites(); stopMachine(); };
                 const retirement = lifetime.onRetire(stop);
                 return () => { stop(); retirement.dispose(); };

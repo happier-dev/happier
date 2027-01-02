@@ -25,6 +25,7 @@ import { MANAGED_LIFECYCLE_PENDING } from '@happier-dev/protocol/machines/manage
 import { readManagedWakeFailureCopyKind } from '@happier-dev/protocol/machines/managed/managedWakeFailureCopy';
 import { MACHINE_MANAGE_REQUIRED } from '@happier-dev/protocol/machines/machineAccessV1';
 import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { isDesignRepositoryMachineAccessRefusal } from '@/sync/domains/machines/readContributedActionMachineAccess';
 import { RESTRICTED_MACHINE_REASON } from '@happier-dev/protocol/sessions/creation/requesterCustodyAccessV1';
 import type { PendingActivationHoldReasonV1 } from '@happier-dev/protocol/sessions/pending/pendingActivationAuthorizationV1';
 import { INPUT_STOPPED_BEFORE_READ, PROVIDER_REJECTED_BEFORE_ACCEPTANCE } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
@@ -592,6 +593,9 @@ function readFailureMessage(value: unknown, options?: FailureMessageOptions): st
     // A bare machine token in the message slot ("outcome_unknown") is a code, not the author's words: the typed code says it.
     // The host writes the general sentence of a failed read itself; its cause can say more.
     const authored = message && message !== code && code !== 'plugin_ui_action_read_failed' && !MACHINE_CODE_TOKEN.test(message) ? message : null;
+    if (options?.detailsAudience !== 'recipient' && isDesignRepositoryMachineAccessRefusal(
+        readActionFailureCauseV1(pluginError ? value.data.failureCause : record.failureCause),
+    )) return authored ?? t('errors.designRepositoryRestricted');
     // The host refused this one, in English and by the setting's ID; the setting that fixes it is offered beside it.
     const secretMissing = code === 'plugin_secret_missing' && remediation?.kind === 'openSettings' ? t('pluginRuntime.secretMissing') : null;
     const reason = readPluginFailureText(code, authored, options) ?? secretMissing ?? authored ?? readFailureFallbackMessage(record, options);

@@ -4,14 +4,14 @@ import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 
 import { DESIGN_ACTION_IDS } from '../../actions/designActionIds.js';
 import { DESIGN_REPO_DIRECTORY, DESIGN_REPO_MANIFEST, DesignRepoListResultSchema, type DesignRepoListResult, type DesignRepoRef } from '../../actions/designRepoContracts.js';
-import { designActionFailureWords, designCheckoutOfflineMessage, failureText, isDesignCheckoutOffline, readableDesignMessage } from '../designMessages.js';
+import { designActionFailureWords, designCheckoutOfflineMessage, failureText, isDesignCheckoutOffline, isRestrictedDesignCheckout, readableDesignMessage } from '../designMessages.js';
 import type { DesignStudioProject } from '../designStudioRoutes.js';
 import { say } from '../designText.js';
 import { ProjectDesignGroup } from './ProjectDesignGroup.js';
 
 type RepoWork = DesignRepoListResult['works'][number];
 const OFFLINE = Symbol();
-type Catalog = Readonly<{ rows: readonly RepoWork[]; error?: string | null | typeof OFFLINE }>;
+type Catalog = Readonly<{ rows: readonly RepoWork[]; error?: string | null | typeof OFFLINE; restricted?: true }>;
 const EMPTY: readonly RepoWork[] = [];
 const repoWorkKey = (work: RepoWork) => work.ref.path;
 
@@ -62,12 +62,15 @@ export function ProjectRepositoryDesigns({ hostApi, checkout, onOpen }: Readonly
           return designActionFailureWords(hostApi, cause, signal);
         }, controller.signal) || null;
         if (controller.signal.aborted) return;
-        setCatalog((previous) => previous?.error === message ? previous : { rows: previous?.rows ?? EMPTY, error: message });
+        const restricted = isRestrictedDesignCheckout(error) ? true : undefined;
+        setCatalog((previous) => previous?.error === message && previous.restricted === restricted ? previous
+          : { rows: previous?.rows ?? EMPTY, error: message, ...(restricted ? { restricted } : {}) });
       });
     return () => controller.abort();
   }, [active, attempt, hostApi, machineId, workspaceId]);
 
   const lastPath = catalog?.rows.at(-1)?.ref.path;
+  const restricted = catalog?.restricted === true;
   const renderWork = useCallback((work: RepoWork) => {
     const where = work.ref.path;
     const divided = where !== lastPath;
@@ -76,7 +79,7 @@ export function ProjectRepositoryDesigns({ hostApi, checkout, onOpen }: Readonly
       <Item title={say('plugins.design.failure.design_repo_file_invalid', 'This design file in the repository can’t be read.')}
         subtitle={where} identifier="subtitle" showDivider={divided}>{place}</Item>
     ) : (
-      <Item accessibilityLabel={work.title} icon={<Icon name="edit" />} showDivider={divided} showChevron onPress={() => onOpen(work.ref)}>
+      <Item accessibilityLabel={work.title} icon={<Icon name="edit" />} showDivider={divided} showChevron={!restricted} onPress={restricted ? undefined : () => onOpen(work.ref)}>
         <Stack gap="none">
           <Row gap="small" align="center">
             <Text variant="label" value={work.title} />
@@ -87,7 +90,7 @@ export function ProjectRepositoryDesigns({ hostApi, checkout, onOpen }: Readonly
         </Stack>
       </Item>
     );
-  }, [lastPath, machineName, onOpen]);
+  }, [lastPath, machineName, onOpen, restricted]);
 
   return (
     <ProjectDesignGroup title={say('plugins.design.ui.inRepositoryGroup', 'In repository')} {...(catalog?.rows.length ? { count: catalog.rows.length } : {})}>
@@ -101,7 +104,7 @@ export function ProjectRepositoryDesigns({ hostApi, checkout, onOpen }: Readonly
       ) : null}
       {catalog?.error !== undefined ? (
         <ErrorState layout="line" title={say('plugins.design.ui.repositoryDesignsCouldNotBe', 'Repository designs could not be listed')}
-          description={catalog.error === OFFLINE ? designCheckoutOfflineMessage(machineName) : catalog.error ?? undefined} onRetry={refresh} />
+          description={catalog.error === OFFLINE ? designCheckoutOfflineMessage(machineName) : catalog.error ?? undefined} onRetry={restricted ? undefined : refresh} />
       ) : catalog === undefined ? (
         <LoadingState layout="line" title={say('plugins.design.ui.loadingRepositoryDesigns', 'Loading repository designs')} />
       ) : catalog.rows.length === 0 ? (

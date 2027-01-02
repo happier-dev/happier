@@ -50,6 +50,7 @@ import { CONNECTED_SERVICES_QUOTA_RESET_ACTION_ID_V1 } from '@happier-dev/protoc
 import { isActionAccountScopeChangedError, isActionEffectResult } from '@/sync/domains/scope/actionAccountScopeError';
 import { isRetainedSessionTranscriptActionIdV1, projectRestrictedReviewEngineDiscoveryV1, readForeignRetainedSessionTranscriptTargetV1, readSessionTargetForInstalledControllerCodecV1 } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
 import { isOwnSessionReviewCountActionV1 } from '@happier-dev/protocol/actions/contributedActionMachineAdmissionV1';
+import { readContributedActionMachineAccess } from '@/sync/domains/machines/readContributedActionMachineAccess';
 import { ActionInvokeInputSchema } from '@happier-dev/protocol/actions/actionInvokeInput';
 import { isMachineTerminalStreamActionIdV1, isSessionShellTargetV1 } from '@happier-dev/protocol/actions/specs/machineTerminalActionIdsV1';
 import { readRequesterProviderMachineActionRoleV1 } from '@happier-dev/protocol/providers/providerActionsV1';
@@ -219,7 +220,7 @@ import { projectConnectedServiceBindingsToQualifiedPurposeBindingSnapshot } from
 import { createUiTeamDirectMaterialClient } from '@/sync/ops/connectedAccounts/teamDirectMaterial';
 import { createPickedAccountStartReads } from '@/sync/ops/connectedAccounts/pickedAccountStartReads';
 import { MACHINE_ACTION_BOOTSTRAP_PROJECTION_V1 } from '@happier-dev/protocol/machines/machineReadBatchV1';
-import { MACHINE_OFFLINE_AVAILABILITY_DIAGNOSTIC, MachineTargetV1Schema, readMachineAvailabilityDiagnosticV1, type MachineAccessRefusalCodeV1 } from '@happier-dev/protocol/machines/machineAccessV1';
+import { MACHINE_MANAGE_REQUIRED, MACHINE_OFFLINE_AVAILABILITY_DIAGNOSTIC, MachineTargetV1Schema, readMachineAvailabilityDiagnosticV1, type MachineAccessRefusalCodeV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { readSessionProjectFilesCopySourceOperandV1 } from '@happier-dev/protocol/sessions/creation/sessionProjectFilesOpenV1';
 import { WORKFLOW_PROJECT_FILES_COPY_SOURCE_OFFLINE_V1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 import { prepareUiManagedWorkflowPlacement } from '@/sync/api/machines/managedPresetAcquireOrigin';
@@ -3135,6 +3136,17 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
             if (!refusal.success || 'requestId' in refusal.data && refusal.data.requestId !== undefined
                 && refusal.data.requestId !== envelope.requestId) return failure('admission_unavailable');
             const projected = projectExternalActionHttpFailureV1(refusal.data);
+            if (mint.status === 403 && projected.errorCode === 'credential_scope_denied'
+                && (!projected.failureCause || projected.failureCause.errorCode === MACHINE_MANAGE_REQUIRED)
+                && binding.actionId === ACTION_INVOKE_ACTION_ID_V1
+                && binding.target.kind === 'machine' && binding.target.machineId === receivingMachineId) {
+                const action = ActionInvokeInputSchema.safeParse(input);
+                const machineAccess = action.success && readContributedActionMachineAccess(action.data.action, admitted?.machine, account.accountId);
+                if (typeof machineAccess === 'object') {
+                    return { ...projected, errorCode: machineAccess.code, error: machineAccess.message, effectAttempted: false,
+                        failureCause: machineAccess.failureCause && { ...machineAccess.failureCause, httpStatus: mint.status } };
+                }
+            }
             if (params.deploymentReview && projected.errorCode === 'credential_scope_denied'
                 && readRecord(projected.details).deploymentReview === 'stale') {
                 return { ...failure('approval_stale'), effectAttempted: false };

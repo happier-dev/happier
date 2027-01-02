@@ -8864,6 +8864,8 @@ export const zhHans: TranslationStructure = {
       machineOperationUnsupported: "所选机器不支持此操作。请选择其他机器。",
       restrictedMachineOperationUnsupportedNamed: ({ machine }: { machine: string }) => `受限机器上不支持此操作。此操作需要你的账户密钥，但 ${machine} 不会收到它。`,
       restrictedMachineOperationUnsupported: "这台机器上不支持此操作。它是受限机器。",
+      designRepositoryRestrictedNamed: ({ owner }: { owner: string }) => `你对这台电脑只有受限访问权限。要使用其文件夹中的设计，请向 ${owner} 申请完全访问权限。`,
+      designRepositoryRestricted: "你对这台电脑只有受限访问权限。要使用其文件夹中的设计，请向其所有者申请完全访问权限。",
       signupDisabled: "此 Home 不开放新账户。请使用已有账户登录，向 Home 所有者索取邀请，或运行你自己的 Home。",
       signupNotOpenYet: "这里尚未开放新账户。你现在就可以运行自己的 Home。",
       accountDisabled: ({ home }: { home: string }) => `此账户在 ${home} 上已被停用，或正在删除。如果只是停用，Home 管理员可以重新启用。`,

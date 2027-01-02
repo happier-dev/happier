@@ -71,7 +71,7 @@ import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/ser
 import { captureLazyActionAccountContext, withActionAccountRequestSignal } from '@/sync/ops/actions/actionAccountContext';
 import { createApprovalArtifactAccess } from '@/sync/ops/actions/approvalReading';
 import { buildActionExecuteResultFromRecordedApprovalExecution } from '@happier-dev/protocol/actions/executor/approvalResults';
-import { readContributedActionMachineAdmissionV1 } from '@happier-dev/protocol/actions/contributedActionMachineAdmissionV1';
+import { readContributedActionMachineAccess } from '@/sync/domains/machines/readContributedActionMachineAccess';
 import { isUiAccountActionForeignMachine } from '@/sync/ops/actions/accountActionDeps';
 import { readHttpRequestHeaderRevisions, readsRequestPluginData } from '@/sync/api/plugins/data/requestPluginData';
 import { readProjectRequestRowsScopeV1 } from '@happier-dev/protocol/projects/projectRequestRowsV1';
@@ -1222,9 +1222,15 @@ export async function machinePluginStructuredMessageActionExecute(
         const environmentDatabase = isEnvironmentDatabaseAdmissionV1(admission);
         // The raw Machine RPC asks for Manage. A guest's Action that its owner opens to Machine Use goes through Home's
         // signed admission, which reads that declaration; whoever manages the Machine keeps the direct RPC, unless the work needs their own data (below).
-        const machineUseAction = !!machineRequest && !!mounted && !!action && !selectedRead
-            && readContributedActionMachineAdmissionV1(action) !== undefined && !canManageMachine(resolveServerScopedMachine(storage.getState(),
-                resolveMachineRpcTargetServerId(opts.accountLifetime?.scope.serverId ?? opts.serverId), machineId));
+        const machine = machineRequest && mounted && action && !selectedRead
+            ? resolveServerScopedMachine(storage.getState(),
+                resolveMachineRpcTargetServerId(opts.accountLifetime?.scope.serverId ?? opts.serverId), machineId) : null;
+        const machineAccess = machineRequest && mounted && action && !selectedRead
+            ? readContributedActionMachineAccess(action, machine, opts.accountLifetime?.scope.accountId) : undefined;
+        if (typeof machineAccess === 'object') {
+            return { supported: true, result: { ok: false, ...machineAccess, actionHandlerInvocation: 'notStarted' } };
+        }
+        const machineUseAction = machineAccess === 'use' && !canManageMachine(machine);
         // Their computer needs this person's own Project folders or selected data in the sealed request.
         const requestedWork = action && { kind: 'actions' as const, contribution: action, input: actionInput?.input ?? null };
         const carriesPersonData = !!machineRequest && !!mounted && !!requestedWork && !selectedRead && !!opts.accountLifetime

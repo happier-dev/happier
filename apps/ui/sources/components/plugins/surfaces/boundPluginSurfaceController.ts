@@ -1,7 +1,7 @@
 import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import * as React from 'react';
 import { PluginError } from '@happier-dev/plugin-sdk';
-import { readContributedActionMachineAdmissionV1 } from '@happier-dev/protocol/actions/contributedActionMachineAdmissionV1';
+import { readContributedActionMachineAccess } from '@/sync/domains/machines/readContributedActionMachineAccess';
 import { projectDeploymentReadAdmissionV1, isEnvironmentDatabaseAdmissionV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
 import { DATABASE_CAPTURE_RESOURCE_REF_V1, DATABASE_PLUGIN_ID_V1 } from '@happier-dev/database-protocol';
 import { projectTelemetryCaptureTrendDemandV1, readAllRetainedWorkbenchQueriesTarget } from '@happier-dev/protocol/daemon/machineServiceLogsResource';
@@ -1331,16 +1331,21 @@ export function createBoundPluginSurfaceController(input: Readonly<{
     // contract. Narrow live effects through the existing Host API availability
     // seam instead of constructing a reduced facade that de-admits the page.
     // Navigation/context remain useful without lending retained data authority.
-    const canManageActions = (): boolean => {
+    const readActionMachineTarget = () => {
         const facts = readActionInputFacts();
-        const target = facts.machineId ? facts : resolveDaemonBinding(facts);
-        return !target?.machineId || canManageMachine(resolveServerScopedMachine(storage.getState(), target.serverId, target.machineId));
+        return facts.machineId ? facts : resolveDaemonBinding(facts);
+    };
+    const readActionMachine = (target = readActionMachineTarget()) =>
+        target?.machineId ? resolveServerScopedMachine(storage.getState(), target.serverId, target.machineId) : null;
+    const canManageActions = (): boolean => {
+        const target = readActionMachineTarget();
+        return !target?.machineId || canManageMachine(readActionMachine(target));
     };
     // Home carries a database Action on an Environment database (P3 M7) and each Action whose owner declares
     // Machine Use. The mount reads those same two decisions; other Actions on that Machine keep the Manage affordance.
     // Work in the person's own Account never runs there, so the Machine's role says nothing about it. A page that
     // another person's computer supplied gets none of that.
-    const isAdmittedWithoutManage = (method: 'executeAction' | 'admitAction', payload: unknown): boolean => {
+    const readAdmissionWithoutManage = (method: 'executeAction' | 'admitAction', payload: unknown) => {
         const isExecution = method === 'executeAction';
         const parsed = PluginUiExecuteActionRequestV1Schema.safeParse(payload);
         if (!parsed.success) return false;
@@ -1350,9 +1355,14 @@ export function createBoundPluginSurfaceController(input: Readonly<{
         const action = typeof parsed.data.action === 'string'
             ? { pluginId: input.facts.pluginId, localId: parsed.data.action } : parsed.data.action;
         if (!foreign && isOwnAccountWork(action, parsed.data.input, () => resolveCurrentContributedAction(action))) return true;
-        return isExecution && (readContributedActionMachineAdmissionV1(action) !== undefined
-            || isEnvironmentDatabaseAdmissionV1(projectDeploymentReadAdmissionV1(ACTION_INVOKE_ACTION_ID_V1,
-                { action, input: parsed.data.input })));
+        if (!isExecution) return false;
+        const access = readContributedActionMachineAccess(action, readActionMachine(), accountLifetime?.scope.accountId);
+        return access ?? isEnvironmentDatabaseAdmissionV1(projectDeploymentReadAdmissionV1(ACTION_INVOKE_ACTION_ID_V1,
+            { action, input: parsed.data.input }));
+    };
+    const isAdmittedWithoutManage = (method: 'executeAction' | 'admitAction', payload: unknown): boolean => {
+        const admission = readAdmissionWithoutManage(method, payload);
+        return admission === true || admission === 'use';
     };
     const isMethodAvailable = (method: PluginUiHostMethodV1, payload?: unknown): boolean => {
         // Control registration carries presentation only. The control owner checks the prepared invocation.
@@ -2042,6 +2052,10 @@ export function createBoundPluginSurfaceController(input: Readonly<{
         ...(interactionRequester ? { interactionRequester } : {}),
         isMethodAvailable,
         resolveUnavailableError: (error, request) => {
+            if (request.method === 'executeAction' && error.diagnostics.includes('host_api_method_unavailable:executeAction')) {
+                const access = readAdmissionWithoutManage(request.method, request.payload);
+                if (typeof access === 'object') return { ...error, ...access, actionHandlerInvocation: 'notStarted' };
+            }
             const notice = describeMachineNotice(error.diagnostics, request);
             const sentence = notice?.sentence;
             if (sentence && !machineNoticeLent) {

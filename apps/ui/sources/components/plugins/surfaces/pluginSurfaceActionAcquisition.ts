@@ -7,6 +7,9 @@ import { isEnvironmentDatabaseAdmissionV1, projectDeploymentReadAdmissionV1 } fr
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import type { PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
 import { loadDaemonMergedProjectionCacheEntry } from '@/agents/backendCatalog/loadDaemonMergedProjectionInputs';
+import { readContributedActionMachineAccess } from '@/sync/domains/machines/readContributedActionMachineAccess';
+import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
+import { getStorage } from '@/sync/domains/state/storageStore';
 import { readPluginAccountAvailability } from '@/sync/domains/plugins/availability/projection';
 import { settlePluginAccountExecution, type PluginAccountExecutionAdmission } from '@/sync/domains/plugins/availability/reader';
 import { withActionAccountRequestSignal } from '@/sync/ops/actions/actionAccountContext';
@@ -158,6 +161,10 @@ async function acquireProjectedMachineAction(input: DispatchPluginSurfaceActionI
     identity: PluginContributionIdentityV1, machine: PluginSurfaceContributedActionBinding,
     accountLifetime: PluginSurfaceContributedActionBinding['accountLifetime'],
 ): Promise<DispatchPluginSurfaceActionInput | ReturnType<typeof preInvocationFailure> | null> {
+    const machineAccess = readContributedActionMachineAccess(identity,
+        resolveServerScopedMachine(getStorage().getState(), machine.serverId ?? accountLifetime?.scope.serverId, machine.machineId),
+        accountLifetime?.scope.accountId);
+    if (typeof machineAccess === 'object') return preInvocationFailure(machineAccess.code, machineAccess.code, machineAccess);
     // Reuse this plugin's Actions at the current revision. The daemon still
     // checks the expected occurrence before execution.
     const loaded = await loadDaemonMergedProjectionCacheEntry({ machineId: machine.machineId, serverId: machine.serverId,

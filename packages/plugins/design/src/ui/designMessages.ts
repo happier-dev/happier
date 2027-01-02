@@ -29,6 +29,11 @@ export function isDesignCheckoutOffline(cause: unknown): boolean {
         cause.code === 'source_unavailable' ? cause.data.failureCause?.errorCode : cause.code);
 }
 
+export function isRestrictedDesignCheckout(error: unknown): boolean {
+    const cause = isPluginError(error) ? error.data.failureCause : undefined;
+    return !!cause && 'nativeErrorReason' in cause && cause.nativeErrorReason === 'restricted_machine';
+}
+
 export function designCheckoutOfflineMessage(machineName?: string): string {
     return machineName
         ? say('plugins.design.ui.checkoutMachineOfflineNamed', '{machineName} is offline.', { machineName })

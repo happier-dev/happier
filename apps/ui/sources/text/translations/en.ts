@@ -9449,6 +9449,8 @@ const enErrors = {
   machineOperationUnsupported: "The selected machine doesn’t support this action. Choose another machine.",
   restrictedMachineOperationUnsupportedNamed: ({ machine }: { machine: string }) => `Not available on a Restricted Machine. ${machine} doesn't get your Account key, which this needs.`,
   restrictedMachineOperationUnsupported: "Not available on this Machine. It's Restricted.",
+  designRepositoryRestrictedNamed: ({ owner }: { owner: string }) => `You have Restricted access to this computer. To work with designs in its folders, ask ${owner} for Full access.`,
+  designRepositoryRestricted: "You have Restricted access to this computer. To work with designs in its folders, ask its owner for Full access.",
   signupDisabled: "New Accounts aren’t open on this Home. Sign in with an Account you have, ask its owner for an invitation, or run your own Home.",
   signupNotOpenYet: "New Accounts aren’t open here yet. You can run your own Home today.",
   accountDisabled: ({ home }: { home: string }) =>

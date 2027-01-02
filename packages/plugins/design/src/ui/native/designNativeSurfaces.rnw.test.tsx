@@ -2539,6 +2539,8 @@ describe('Project Design tab (native)', () => {
     };
     let change: (() => void) | undefined;
     let unreadable = true;
+    let restricted = false;
+    const restrictedCopy = 'You have Restricted access to this computer. To work with designs in its folders, ask its owner for Full access.';
     const second = { ...ref, path: '.happier/designs/review/work.json' };
     const presentationHost = {
       renderMarkdown: () => null,
@@ -2555,8 +2557,14 @@ describe('Project Design tab (native)', () => {
         {renderProject(context)}
       </PluginUiHostPresentationScope>
     ), respond({
-      [DESIGN_ACTION_IDS.listRepo]: () => ({ works: [{ ref, title: 'Launch checkout' },
-        unreadable ? { ref: second, errorCode: 'design_repo_file_invalid' } : { ref: second, title: 'Launch review' }] }),
+      [DESIGN_ACTION_IDS.listRepo]: () => {
+        if (restricted) throw new PluginError({ code: 'access_denied', message: restrictedCopy, failureCause: {
+          phase: 'design.repository.machine_access', errorClass: 'RpcError', errorCode: 'access_denied',
+          nativeErrorReason: 'restricted_machine', httpStatus: null,
+        } });
+        return { works: [{ ref, title: 'Launch checkout' },
+          unreadable ? { ref: second, errorCode: 'design_repo_file_invalid' } : { ref: second, title: 'Launch review' }] };
+      },
     }), { target });
 
     expect(view.text()).toContain('Account Works');
@@ -2587,6 +2595,23 @@ describe('Project Design tab (native)', () => {
     expect(view.text()).not.toMatch(/design file in the repository can.t be read/i);
     expect(view.text()).toContain('Launch checkout');
     expect(view.calls.filter((call) => call.id === DESIGN_ACTION_IDS.listRepo)).toHaveLength(2);
+    expect(view.calls.filter((call) => call.id === 'artifact.list')).toEqual(accountReads);
+
+    const launchButton = () => [...document.querySelectorAll('button, [role="button"]')]
+      .find(row => row.textContent?.includes('Launch checkout'));
+    restricted = true;
+    await act(async () => change?.());
+    await view.settle();
+    expect(view.text()).toContain(restrictedCopy);
+    expect(view.text()).toContain('Launch checkout');
+    expect(view.text()).toContain('Account Works');
+    expect(launchButton()).toBeUndefined();
+
+    restricted = false;
+    await act(async () => change?.());
+    await view.settle();
+    expect(view.text()).not.toContain(restrictedCopy);
+    expect(launchButton()).toBeDefined();
     expect(view.calls.filter((call) => call.id === 'artifact.list')).toEqual(accountReads);
   });
 

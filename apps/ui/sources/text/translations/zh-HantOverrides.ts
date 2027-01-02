@@ -8006,6 +8006,8 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         machineOperationUnsupported: "所選機器不支援此操作。請選擇其他機器。",
         restrictedMachineOperationUnsupportedNamed: ({ machine }: { machine: string }) => `受限機器上不支援此操作。此操作需要你的帳戶金鑰，但 ${machine} 不會收到它。`,
         restrictedMachineOperationUnsupported: "這台機器上不支援此操作。它是受限機器。",
+        designRepositoryRestrictedNamed: ({ owner }: { owner: string }) => `你對這台電腦只有受限存取權限。要使用其資料夾中的設計，請向 ${owner} 申請完整存取權限。`,
+        designRepositoryRestricted: "你對這台電腦只有受限存取權限。要使用其資料夾中的設計，請向其擁有者申請完整存取權限。",
         signupDisabled: "此 Home 不開放新帳號。請使用現有帳號登入，向 Home 擁有者索取邀請，或執行你自己的 Home。",
         signupNotOpenYet: "這裡尚未開放新帳號。你現在就可以執行自己的 Home。",
         accountDisabled: ({ home }: { home: string }) => `此帳戶在 ${home} 上已停用，或正在刪除。如果只是停用，Home 管理員可以重新啟用。`,

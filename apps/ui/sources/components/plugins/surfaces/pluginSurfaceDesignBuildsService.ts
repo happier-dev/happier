@@ -40,6 +40,9 @@ import { createSessionFilePreviewSource } from '@/sync/domains/sessionFilePrevie
 
 import { renderLocallyMountedDesign } from './mountedRenderReceiver';
 
+import { isDesignRepositoryMachineAccessRefusal, readContributedActionMachineAccess } from '@/sync/domains/machines/readContributedActionMachineAccess';
+import { DESIGN_SCREENSHOT_ACTION_REF_V1 } from '@happier-dev/protocol/artifacts/artifactDesignBuildActionIdsV1';
+
 type AudienceApproval = ReturnType<typeof ReviewedArtifactDesignBuildAudienceV1Schema.parse>;
 type DesignBuilds = NonNullable<PluginAccountActionContext['services']['designBuilds']>;
 type DesignAddress = Parameters<DesignBuilds['read']>[0];
@@ -50,6 +53,7 @@ const unavailable = () => new PluginError({ code: 'artifact_content_unavailable'
 function referenceUnavailable(error: unknown) {
     const code = 'artifact_design_build_reference_unavailable';
     const refusal = isPluginError(error) ? error : undefined;
+    if (refusal && isDesignRepositoryMachineAccessRefusal(refusal.data.failureCause)) return refusal;
     return new PluginError({ code, details: { reason: refusal?.code ?? code },
         effectAttempted: false, failureCause: refusal?.data.failureCause });
 }
@@ -268,6 +272,9 @@ export function createPluginSurfaceDesignBuildsService(
         let repositoryMessage: string | undefined;
         const repositoryFiles = new Set<string>();
         if (repo) {
+            const access = readContributedActionMachineAccess(DESIGN_SCREENSHOT_ACTION_REF_V1,
+                resolveServerScopedMachine(state, scope.serverId, repo.machineId), scope.accountId);
+            if (typeof access === 'object') throw new PluginError(access);
             const elsewhere = () => new PluginError({ code: 'artifact_design_build_reference_elsewhere', effectAttempted: false });
             if (!sessionMachine) throw elsewhere();
             // Home provides the checkout path for review. Screenshot owns checkout admission and revision matching.
@@ -336,6 +343,9 @@ export function createPluginSurfaceDesignBuildsService(
                     : { ok: true as const, result: local };
                 if (!outcome.ok) {
                     const { code, failureCause } = outcome;
+                    if (isDesignRepositoryMachineAccessRefusal(failureCause)) {
+                        throw new PluginError({ code, message: outcome.message, failureCause, effectAttempted: false, retryable: false });
+                    }
                     if (code === 'access_denied' && failureCause?.phase === 'rpc.admission.machine') {
                         throw new PluginError({ code: 'access-denied', failureCause });
                     }

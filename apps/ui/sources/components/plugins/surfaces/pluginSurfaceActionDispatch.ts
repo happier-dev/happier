@@ -31,6 +31,7 @@ import { pluginSourceCustodyV1Equal, type PluginSourceCustodyV1 } from '@happier
 import { arePluginMachineExecutionOriginsEqual, getPluginMachineExecutionOriginRef } from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
 import { projectActionFailureCauseV1, withActionAutomationNoticesV1, type ActionExecuteFailure, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActionExecutorContext, ActionExecutorDeps, ActionPrepareResult } from '@happier-dev/protocol/actions/executor/types';
+import { isDesignRepositoryMachineAccessRefusal, readContributedActionMachineAccess } from '@/sync/domains/machines/readContributedActionMachineAccess';
 import { createPluginActionCallerContext, PLUGIN_ACTION_CALLER_AUTHORITY } from './pluginActionCallerContext';
 import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/sessionSpawnNewActionIdV1';
 import { INTERNAL_TASK_TRANSITION_ACTION_ID_V1, TRIAGE_TASKS_COPY_JOB_ACTION_LOCAL_ID_V1 } from '@happier-dev/protocol/actions/internalTaskActionIdsV1';
@@ -1901,7 +1902,8 @@ async function prepareContributedActionInvocation(
                 if (outcome.ok) return withActionAutomationNoticesV1({ ok: true, result: outcome.result }, outcome.automationNotices);
                 const errorCode = outcome.reason === 'plugin_ui_action_outcome_unknown'
                     ? PLUGIN_ACTION_OUTCOME_UNKNOWN_CODE : outcome.reason;
-                return withActionAutomationNoticesV1({ ok: false, errorCode, error: errorCode,
+                return withActionAutomationNoticesV1({ ok: false, errorCode,
+                    error: isDesignRepositoryMachineAccessRefusal(outcome.failureCause) ? outcome.message ?? errorCode : errorCode,
                     ...(outcome.details === undefined ? {} : { details: outcome.details }),
                     ...(outcome.effectAttempted === undefined ? {} : { effectAttempted: outcome.effectAttempted }),
                     ...(outcome.failureCause ? { failureCause: outcome.failureCause } : {}) }, outcome.automationNotices);
@@ -2429,6 +2431,12 @@ async function executeClientContributedAction(
                                 code: 'plugin_action_execution_placement_unavailable',
                                 message: 'A selected Machine requires a contributed daemon Action',
                             });
+                            const machineAccess = readContributedActionMachineAccess(nestedIdentity,
+                                resolveServerScopedMachine(getStorage().getState(), accountLifetime.scope.serverId, machineId),
+                                accountLifetime.scope.accountId);
+                            if (typeof machineAccess === 'object') {
+                                throw createPluginActionHandlerNotStartedError(machineAccess);
+                            }
                             const environmentIssues = isEnvironmentIssuesReadAdmissionV1(
                                 projectDeploymentReadAdmissionV1('action.invoke', { action: nestedIdentity, input: value }));
                             if (!environmentIssues && nestedInput.machineAvailability === 'current') {
@@ -3456,6 +3464,9 @@ async function executeContributedAction(
         const serverId = lifetime?.scope.serverId ?? context.serverId;
         const accountId = lifetime?.scope.accountId ?? context.expectedAccountId ?? context.runtimeAccountId;
         if (!serverId || !accountId) return clientActionFailure('plugin_surface_account_action_unavailable');
+        const machineAccess = readContributedActionMachineAccess(identity,
+            resolveServerScopedMachine(getStorage().getState(), serverId, selectedTarget.machineId), accountId);
+        if (typeof machineAccess === 'object') return preInvocationFailure(machineAccess.code, machineAccess.code, machineAccess);
         try {
             const accountScope = { serverId, accountId };
             // A Review's decision is complete; only an unreviewed own-page press asks whose Account it is.

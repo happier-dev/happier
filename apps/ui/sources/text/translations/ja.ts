@@ -9456,6 +9456,8 @@ localTailscale: {
       machineOperationUnsupported: "選択したマシンではこの操作に対応していません。別のマシンを選んでください。",
       restrictedMachineOperationUnsupportedNamed: ({ machine }: { machine: string }) => `制限付きマシンでは利用できません。この操作にはアカウントキーが必要ですが、${machine} には渡されません。`,
       restrictedMachineOperationUnsupported: "このマシンでは利用できません。制限付きマシンです。",
+      designRepositoryRestrictedNamed: ({ owner }: { owner: string }) => `このコンピューターへのアクセスは制限付きです。フォルダー内のデザインを扱うには、${owner} さんにフルアクセスを依頼してください。`,
+      designRepositoryRestricted: "このコンピューターへのアクセスは制限付きです。フォルダー内のデザインを扱うには、所有者にフルアクセスを依頼してください。",
       signupDisabled: "この Home では新しいアカウントを作成できません。お持ちのアカウントでサインインするか、Home の所有者に招待を依頼するか、自分の Home を運用してください。",
       signupNotOpenYet: "ここではまだ新しいアカウントを作成できません。自分の Home は今日から運用できます。",
       accountDisabled: ({ home }: { home: string }) => `このアカウントは ${home} で無効になっているか、削除中です。無効の場合は、Home の管理者が再度有効にできます。`,

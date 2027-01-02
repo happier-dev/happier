@@ -131,7 +131,7 @@ import { importDesignFigmaFile } from './designFigmaImport.js';
 import { designFeedbackDraftKey, designMarkupDraftKey, settleDesignProposalAskSubmission, writeDesignProposalAskSubmission, type DesignProposalAskSubmission } from './editor/designMarkupDrafts.js';
 import { createDesignWaitingEdits, designWaitingText, type DesignWaitingEdit } from './editor/designWaitingEdits.js';
 import { sameDesignRevision } from './designDisplayedRevision.js';
-import { designBuildRecord, designCheckoutOfflineMessage, designMarkupApprovalInbox, errorMessage, failureText, isDesignCheckoutOffline, isDesignCommentOutcomeUnknown, isDesignNetworkFailure, refusalText, presentDesignActionFailure, presentDesignHandoff, readDesignHandoff, type DesignHandoff } from './designMessages.js';
+import { designBuildRecord, designCheckoutOfflineMessage, designMarkupApprovalInbox, errorMessage, failureText, isDesignCheckoutOffline, isDesignCommentOutcomeUnknown, isDesignNetworkFailure, isRestrictedDesignCheckout, refusalText, presentDesignActionFailure, presentDesignHandoff, readDesignHandoff, type DesignHandoff } from './designMessages.js';
 import { DESIGN_REFINEMENT_ATTACHMENT_ID } from '../actions/designAttachmentIds.js';
 import { followDesignHandoffApproval, observeDesignMarkupApproval, sendDesignMarkup, type WaitForDesignMarkupApproval } from './editor/designMarkupHandoff.js';
 import { designCanvasNodeRef, postDesignComment, prepareDesignComment, tellDesignAgent } from './designFeedback.js';
@@ -4216,7 +4216,8 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     } catch (cause) {
       const message = await checkoutRefreshFailureMessage(cause);
       if (!root || input.signal.aborted) return;
-      if (!repo.failure && isPluginError(cause) && (cause.code === 'source_unavailable' || isDesignCheckoutOffline(cause))) {
+      if (!repo.failure && isPluginError(cause) && (cause.code === 'source_unavailable' || isDesignCheckoutOffline(cause)
+        || isRestrictedDesignCheckout(cause))) {
         repo.failure = { cause, message };
       }
       if (retry?.writes.length) showSaveRetry(retry, message);
