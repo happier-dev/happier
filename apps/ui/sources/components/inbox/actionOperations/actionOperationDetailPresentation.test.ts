@@ -164,7 +164,7 @@ describe('action operation detail presentation', () => {
                         { profileId: 'spent-account', reason: 'quota_exhausted' },
                     ] } } },
         }), 'available');
-        expect(detail.failure?.reason).toBe('No fallback account is available: 1 is used up');
+        expect(detail.failure?.reason).toBe('This pool needs a usable account: 1 is used up');
         expect(detail.failure?.technicalLines).toContainEqual(expect.objectContaining({ value: 'pool-request' }));
     });
 
