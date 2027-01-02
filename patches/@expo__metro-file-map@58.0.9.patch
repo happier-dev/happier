@@ -1,0 +1,33 @@
+diff --git a/build/watchers/FallbackWatcher.js b/build/watchers/FallbackWatcher.js
+index 9eaa3ce..ed2096f 100644
+--- a/build/watchers/FallbackWatcher.js
++++ b/build/watchers/FallbackWatcher.js
+@@ -196,6 +196,11 @@ class FallbackWatcher extends _AbstractWatcher.AbstractWatcher {
+                     this.#reconcileWatchedDirectory(dir, watcher).catch((error)=>this.emitError(error));
+                     return;
+                 }
++                // Linux and macOS: a removed directory names itself.
++                if (event === 'rename' && dir !== this.root && filename === _path().default.basename(dir)) {
++                    this.#rewatchReplacedDirectory(dir, watcher).catch((error)=>this.emitError(error));
++                    return;
++                }
+                 this.#normalizeChange(dir, event, filename);
+             });
+         } catch (error) {
+@@ -252,6 +257,16 @@ class FallbackWatcher extends _AbstractWatcher.AbstractWatcher {
+         await this.#processChange(_path().default.dirname(dir), 'rename', _path().default.basename(dir));
+     }
+     /**
++   * The path of a removed directory can already hold a new one, which the watch
++   * on the removed one never reports. Its subdirectories report themselves.
++   */ async #rewatchReplacedDirectory(dir, watcher) {
++        if (this.#watched[dir] !== watcher) {
++            return;
++        }
++        await this.#stopWatching(dir);
++        await this.#processChange(_path().default.dirname(dir), 'rename', _path().default.basename(dir));
++    }
++    /**
+    * End watching.
+    */ async stopWatching() {
+         await super.stopWatching();

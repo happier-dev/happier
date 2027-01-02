@@ -240,6 +240,43 @@ test('fallback watcher retains package edits after an install replaces directori
 });
 
 
+// Observed 2027-01-02: after a dependency refresh the App answered 500, because a file its package got
+// a moment later was unknown to Metro.
+test('fallback watcher sees a file added later to a package folder that an install removed and made again', { timeout: 60_000 }, async context => {
+  const { EventEmitter, on } = require('node:events');
+  const { mkdirSync, rmSync, writeFileSync } = require('node:fs');
+  const FallbackWatcher = require(join(dirname(require.resolve('@expo/metro-file-map/package.json')), 'build/watchers/FallbackWatcher.js')).default;
+  const root = await mkdtemp(join(tmpdir(), 'metro-remade-package-'));
+  const folder = join(root, 'markdown', 'lib', 'web');
+  await mkdir(folder, { recursive: true });
+  const watcher = new FallbackWatcher(root, { globs: ['**/*.js'], dot: true });
+  const events = new EventEmitter();
+  const off = watcher.onFileEvent(change => events.emit('file', change));
+  const errors = [];
+  watcher.onError(error => errors.push(error));
+  const reported = async path => {
+    for await (const [change] of on(events, 'file', { signal: context.signal })) {
+      if (change.event === 'touch' && change.relativePath === path) return;
+    }
+  };
+  try {
+    await watcher.startWatching();
+    const installed = reported(join('markdown', 'lib', 'web', 'index.js'));
+    // Without a pause, as it is for a Metro that is busy meanwhile.
+    rmSync(join(root, 'markdown'), { recursive: true });
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(join(folder, 'index.js'), '');
+    await installed;
+    const patched = reported(join('markdown', 'lib', 'web', 'added.js'));
+    writeFileSync(join(folder, 'added.js'), '');
+    await patched;
+    assert.deepEqual(errors, []);
+  } finally {
+    off(); await watcher.stopWatching();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test('finite CI exports close without starting a live Plugin UI inventory producer', async () => {
   const previousCi = process.env.CI;
   const previousInventory = process.env.HAPPIER_UI_PLUGIN_ARTIFACT_INVENTORY;

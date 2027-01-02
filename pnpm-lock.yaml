@@ -249,6 +249,7 @@ patchedDependencies:
   '@elevenlabs/client@1.18.0': 5be51d7d24380180cbd1717d8a1edf9ca671646bdbcec45b0141bb8428e9bfd6
   '@expo/cli@58.1.24': 810877aec35ad0de2bead601cac289983f73681496fb506aae98e7ddcc87ca50
   '@expo/metro-config@58.0.26': 1630a934eba6cdb5abc845cf67039b23d2557d262e1d29446daa661f61e40365
+  '@expo/metro-file-map@58.0.9': 85f90c3475b4a810e6736e75f1c3e8f3b87680cab09c29628211be13e62684f1
   '@legendapp/list@3.3.3': 006600a16e9176efe55377e6084379a5aa53d3000aa78d5bb375b6ba0e8a0096
   '@more-tech/react-native-libsodium@1.5.6': 3049d2f313754b32665ca438e2a020d3e5ce8590edf7455f28315e8dee0841f1
   '@noble/curves@1.9.7': 3e9678fdca0a3dae2e9dbeb569fd5543390ade094c719a85a56736acedd70c63
@@ -21457,7 +21458,7 @@ snapshots:
       '@expo/log-box-utils': 58.0.2
       '@expo/metro': 58.1.0(supports-color@8.1.1)
       '@expo/metro-config': 58.0.26(patch_hash=1630a934eba6cdb5abc845cf67039b23d2557d262e1d29446daa661f61e40365)(@babel/core@7.29.17(supports-color@8.1.1))(@expo/metro-runtime@58.0.19)(expo-router@58.0.35)(expo-widgets@58.0.32)(expo@58.1.2)(react-native-worklets@0.13.0(patch_hash=3926ac8e60bdba52b090777b9423c45801e87c8467b7e7af9246c6820e766af5)(@babel/core@7.29.17(supports-color@8.1.1))(react-native@0.88.2(patch_hash=ec478f7e7ac012a63d36e3a7aea07429445f622c4350b017d3efb5628e8d97b8)(@types/react@19.3.3)(react@19.3.0)(supports-color@8.1.1))(react@19.3.0)(supports-color@8.1.1))(supports-color@8.1.1)(typescript@5.9.3)
-      '@expo/metro-file-map': 58.0.9(supports-color@8.1.1)(typescript@5.9.3)
+      '@expo/metro-file-map': 58.0.9(patch_hash=85f90c3475b4a810e6736e75f1c3e8f3b87680cab09c29628211be13e62684f1)(supports-color@8.1.1)(typescript@5.9.3)
       '@expo/osascript': 2.8.1
       '@expo/package-manager': 1.14.2
       '@expo/platforms': 58.0.1
@@ -21709,7 +21710,7 @@ snapshots:
       - typescript
       - utf-8-validate
 
-  '@expo/metro-file-map@58.0.9(supports-color@8.1.1)(typescript@5.9.3)':
+  '@expo/metro-file-map@58.0.9(patch_hash=85f90c3475b4a810e6736e75f1c3e8f3b87680cab09c29628211be13e62684f1)(supports-color@8.1.1)(typescript@5.9.3)':
     dependencies:
       2g: 1.0.1(typescript@5.9.3)
       debug: 4.4.3(supports-color@8.1.1)

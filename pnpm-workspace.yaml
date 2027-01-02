@@ -176,6 +176,7 @@ patchedDependencies:
   "@prisma/client@7.10.1": patches/@prisma__client@7.10.1.patch
   "@expo/cli@58.1.24": patches/@expo__cli@58.1.24.patch
   "@expo/metro-config@58.0.26": patches/@expo__metro-config@58.0.26.patch
+  "@expo/metro-file-map@58.0.9": patches/@expo__metro-file-map@58.0.9.patch
   "@legendapp/list@3.3.3": patches/@legendapp__list@3.3.3.patch
   "@more-tech/react-native-libsodium@1.5.6": patches/@more-tech__react-native-libsodium@1.5.6.patch
   "@betteroffice/xlsx@0.8.0": patches/@betteroffice__xlsx@0.8.0.patch
