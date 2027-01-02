@@ -6,7 +6,6 @@ import { logger } from '@/ui/logger';
 import type { FilesystemEffectFailureDetailsV1 } from '@happier-dev/protocol/actions/filesystemActionFamily';
 import type { CapabilitiesDetectRequest } from '@/capabilities/types';
 import { readAgentPreflightInventoryRequest } from '@/capabilities/probes/resolveModelProbeRuntimeTarget';
-import { readHostReviewedChildReceivingAdmissionV1 } from '@happier-dev/protocol/actions/actionExecutor';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { readDeploymentArchiveRpcEffectV1 } from '@happier-dev/protocol/deployments/deploymentArchiveRpcV1';
 import { readWorkspaceSourcePlacement, runWithWorkspaceSourceDemand, selectWorkspaceSource,
@@ -169,6 +168,12 @@ export function createFilesystemEffectAdmission(params: Readonly<{
     }); } catch { /* Diagnostics cannot replace the original typed refusal. */ }
     return { ...unavailable, details: { reason } };
   };
+  const readReceivingAdmission = async (reviewedChild: RpcHandlerContext['reviewedChildActionContext']) => {
+    if (!reviewedChild) return null;
+    const { readHostReviewedChildReceivingAdmissionV1 } = await import('@happier-dev/protocol/actions/executor/deploymentRoleChild');
+    return readHostReviewedChildReceivingAdmissionV1(reviewedChild);
+  };
+
   const resolveRequester = async (input: Readonly<{ rpcContext?: RpcHandlerContext; actionContext?: RpcActionExecutorContext;
     requesterExecution?: 'agent' }>): Promise<FilesystemEffectRequester> => {
     if (input.actionContext) input = { ...input,
@@ -177,7 +182,7 @@ export function createFilesystemEffectAdmission(params: Readonly<{
     const context = input.rpcContext ?? input.actionContext;
     context?.signal?.throwIfAborted();
     const reviewedChild = input.rpcContext?.reviewedChildActionContext;
-    const receivingAdmission = readHostReviewedChildReceivingAdmissionV1(reviewedChild);
+    const receivingAdmission = await readReceivingAdmission(reviewedChild);
     // Session creation and readiness on the receiver keep the original root and
     // the receiving Machine's admission. The source Session still runs elsewhere.
     const hostHomeServerIdentityId = receivingAdmission
@@ -319,7 +324,7 @@ export function createFilesystemEffectAdmission(params: Readonly<{
         if (identity.kind === 'unknown') return projectFailure(refuse('requester_identity_unavailable', {
           branch: 'identity', cause: identity.reason,
           reviewedChild: Boolean(context.reviewedChildActionContext),
-          receivingAdmission: readHostReviewedChildReceivingAdmissionV1(context.reviewedChildActionContext) !== null,
+          receivingAdmission: await readReceivingAdmission(context.reviewedChildActionContext) !== null,
           callerAuthorization: Boolean(context.callerInputAuthorization), machineAdmission: Boolean(context.machineAdmission),
           sessionBootstrap: Boolean(context.requesterSessionBootstrap), sessionOrigin: Boolean(readSessionActionOrigin(context)),
         }));
