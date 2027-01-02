@@ -47,6 +47,7 @@ import { SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/s
 import { MANAGED_PRESET_ACQUIRE_ROUTING_PATH_V1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { ApprovalExecutionV2Schema, ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import { resolveApprovalExecutor } from '@happier-dev/protocol/approvals/resolveApprovalExecutor';
 import { ActionAutomationIndexV1Schema, AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/automations/automationActionTriggerV1';
 import { emptyPromptLibraryRecordV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
@@ -245,6 +246,8 @@ type AcquireCase = Readonly<{
   teamPresetStart?: true;
   /** The Team preset's new computer is made and joined, so the start goes on there. */
   computerJoins?: true;
+  /** What the Home's record of the member's answer says by the time the new computer reads it. */
+  approvalAtNewComputer?: (approval: Record<string, unknown>) => Record<string, unknown>;
   /** The member's Ask for new computers stands in the calling Session's approval profile, not in their settings. */
   asksInProfile?: true;
   /** Start under the same dispatcher in a new folder of the owner's computer or the member's own, with or without a copy of a folder on the member's computer. */
@@ -484,6 +487,16 @@ async function runMemberAcquire(acquire: AcquireCase) {
   /** Home signs the new computer's start from the start it continues, and relays it there. */
   const startOnNewComputer = async (sent: unknown) => {
     guestStarts.push(sent);
+    const changeApproval = acquire.approvalAtNewComputer;
+    if (changeApproval) for (const artifact of artifacts.values()) {
+      if (artifact.ownerAccountId !== 'requester' || artifact.id === 'asks-for-computers') continue;
+      const open = (value: unknown) => JSON.parse(Buffer.from(String(value), 'base64').toString('utf8'));
+      const store = (value: unknown) => Buffer.from(JSON.stringify(value)).toString('base64');
+      const body = open(artifact.body), header = open(artifact.header);
+      const changed = changeApproval(JSON.parse(body.v.body));
+      Object.assign(artifact, { body: store({ ...body, v: { ...body.v, body: JSON.stringify(changed) } }),
+        header: store({ ...header, v: { ...header.v, ...buildApprovalRequestArtifactHeaderV1(ApprovalRequestV2Schema.parse(changed)) } }) });
+    }
     const body = ExternalActionExecutionAuthorizationRequestV1Schema.parse(JSON.parse(JSON.stringify(sent)));
     const root = mints.at(-1);
     const receivingManager = guestManager;
@@ -1754,6 +1767,22 @@ it.each([
   // The Agent was settled on the person's own computer: the calling Session's own, or the one the start names.
   expect(run.guestStarts[0]).toMatchObject({ envelope: { input: { agentTarget: { kind: 'agent', identity: { localId: agent } } } } });
   expect(run.spawned.map(spawn => spawn.accountId), JSON.stringify([decided, run.homeRelayResults])).toEqual(['requester']);
+  // The asking Session stays its lead, one level above it.
+  expect(run.spawned[0]!.request).toMatchObject({ workDepth: 1, manager: { sessionId: run.h.sessionId } });
+  expect(run.approvals('requester')).toHaveLength(1);
+}, 180_000);
+
+it.each([
+  ["another person's approval", (approval: Record<string, unknown>) => ({ ...approval,
+    executionOriginV1: JSON.parse(JSON.stringify(approval.executionOriginV1).replaceAll('"requester"', '"someone-else"')) })],
+  ['an approval that already ran', (approval: Record<string, unknown>) => ({ ...approval, status: 'executed',
+    execution: { executedAtMs: 2, ok: true, requestId: 'request-team-preset' } })],
+] as const)("the new computer of the owner's delegated Team preset starts nothing on %s", async (_name, approvalAtNewComputer) => {
+  const run = await runMemberAcquire({ ...TEAM_PRESET_START, computerJoins: true, memberPolicy: 'ask', approvalAtNewComputer });
+  const decided = await run.approve(run.approvals('requester')[0]?.id);
+  expect(run.guestStarts, JSON.stringify(decided)).toHaveLength(1);
+  expect(JSON.stringify(decided)).toContain('approval_stale');
+  expect(run.spawned).toEqual([]);
   expect(run.approvals('requester')).toHaveLength(1);
 }, 180_000);
 

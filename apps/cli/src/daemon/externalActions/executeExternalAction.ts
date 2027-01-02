@@ -1996,6 +1996,9 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
   const spawnAsk = spawnPolicy?.approvedAsk;
   if (actionId.data === SESSION_SPAWN_NEW_ACTION_ID_V1 && spawnAsk?.actionId === actionId.data
     && admittedAuthorization?.binding.accountEncryptionMode === 'plain' && !scopedStart
+    // A Team Preset's computer holds no sign-in of the requester. The start brings its depth with it, and the
+    // new computer checks the answer at the Home before it starts anything.
+    && !delegatedPresetStart
     && admittedAuthorization.binding.accountId !== admittedAuthorization.binding.custodianAccountId) {
     const binding = admittedAuthorization.binding;
     const requester = readRequesterAccountActionContext(admittedAuthorization);
