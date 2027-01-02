@@ -5,7 +5,6 @@ import { decryptStoredSessionPayload, openSessionEncryptionContextFromCredential
 import { fetchSessionByIdCompat } from '@/session/transport/http/sessionsHttp';
 import { createProtectedFirstInputHomeHarness } from '@/testkit/backends/protectedFirstInputHome.composed.testkit';
 
-import { eventRouter } from '../../../../server/sources/app/events/eventRouter';
 import { withCodexEngine } from './codex';
 import { openSession } from './host';
 
@@ -18,24 +17,11 @@ async function readHome({ token, sessionId }: StoredSession) {
 }
 
 async function pickReadOnly(stored: StoredSession) {
-  const { accountId, credentials, sessionId } = stored;
-  const updates = vi.spyOn(eventRouter, 'emitUpdate');
-  try {
-    const picked = await setSessionPermissionMode({
-      credentials, idOrPrefix: sessionId, expectedSessionId: sessionId, permissionMode: 'read-only',
-    });
-    if (!picked.ok) throw new Error(`The Home refused the permission mode: ${JSON.stringify(picked)}`);
-    const update = await vi.waitFor(() => {
-      const wake = updates.mock.calls.find(([event]) => event.userId === accountId
-        && event.payload.body.t === 'update-session' && event.payload.body.id === sessionId
-        && event.payload.body.metadata?.version === picked.version)?.[0].payload;
-      if (!wake) throw new Error('Expected the Home to publish the new metadata revision');
-      return wake;
-    });
-    stored.deliverSessionUpdate(update);
-  } finally {
-    updates.mockRestore();
-  }
+  const { credentials, sessionId } = stored;
+  const picked = await setSessionPermissionMode({
+    credentials, idOrPrefix: sessionId, expectedSessionId: sessionId, permissionMode: 'read-only',
+  });
+  if (!picked.ok) throw new Error(`The Home refused the permission mode: ${JSON.stringify(picked)}`);
 }
 
 async function readHomeAgentState(stored: StoredSession) {
@@ -56,8 +42,9 @@ async function withHeldCodexSession<T>(
     const stored = await home.createSession(firstInput, { encrypted: true, enqueueViaAccountHttp: true, metadata: {
       path: engine.cwd, flavor: 'codex', permissionMode: 'yolo', permissionModeUpdatedAt: 1,
     } });
+    const unsubscribe = stored.subscribeToHomeSessionUpdates();
     try {
-      const session = await openSession({ ...engine, nativePendingPresentOwner: true }, null,
+      const session = await openSession({ ...engine, nativePendingPresentOwner: true, prepareWorkspaceWritesPolicy: true }, null,
         undefined, undefined, stored, 'yolo');
       try {
         await vi.waitFor(() => expect(engine.vendor.permissionRequests('turn/start')).toEqual([
@@ -68,6 +55,7 @@ async function withHeldCodexSession<T>(
         await session.dispose();
       }
     } finally {
+      unsubscribe();
       await stored.close();
     }
   } finally {
@@ -81,6 +69,10 @@ it('keeps the ordinary turn rights in the Home after the owner steers with Read 
     const nextInput = 'Add a test';
     await pickReadOnly(stored);
     await vi.waitFor(() => expect(session.readMetadata()?.permissionMode).toBe('read-only'));
+
+    await vi.waitFor(async () => expect(await readHomeAgentState(stored)).toMatchObject({
+      activeTurnPermissionV1: { permissionMode: 'yolo' },
+    }));
 
     const inputId = await stored.enqueueOwnerInput(nextInput);
     await stored.sendOwnerInputNow(inputId);

@@ -665,6 +665,20 @@ export async function createProtectedFirstInputHomeHarness({ artifactPublication
                 expect(response.statusCode, response.body).toBe(200);
             }
             return { get client() { return client; }, accountId: account.id, sessionId, machineId, localId, token, credentials: machineCredentials, metadata, packets,
+                subscribeToHomeSessionUpdates() {
+                    // The Home decides what to emit to this authenticated runner. Only the wire is in-process.
+                    const recipient = createAuthenticatedFakeSocket({ id: randomUUID(), data: {
+                        userId: account.id, sessionId, clientType: 'session-scoped', authTokenAuthenticationEvidence: [],
+                        accountStoredContentCompatibility: evaluateAccountStoredContentSocketCompatibility(
+                            buildAccountStoredContentCompatibilitySocketAuthV1(CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION),
+                        ).evaluation,
+                    }, emit: vi.fn((event: string, payload: unknown) => socket.trigger(event, payload)) });
+                    type Connection = Parameters<typeof eventRouter.addConnection>[1];
+                    const connection = { connectionType: 'session-scoped', sessionId, userId: account.id,
+                        socket: recipient as unknown as Connection['socket'] } satisfies Connection;
+                    eventRouter.addConnection(account.id, connection);
+                    return () => eventRouter.removeConnection(account.id, connection);
+                },
                 deliverSessionUpdate(update: ReturnType<typeof buildPendingChangedUpdate>) {
                     socket.trigger('update', update);
                 },

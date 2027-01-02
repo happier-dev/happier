@@ -5240,7 +5240,8 @@ export function createCodexAppServerRuntime(
       const nextPermissionPolicy = nextPermissionMode
         ? resolveCodexTerminalPermissionPolicy(nextPermissionMode, nextWorkspaceWrites, params.toolRestriction?.unlistedTools, params.initialNativeSandbox)
         : null;
-      const workspaceWritesChanged = nextWorkspaceWrites !== currentWorkspaceWrites;
+      // An absent Role ceiling leaves workspace writes unrestricted, just like 'allow'.
+      const workspaceWritesChanged = (nextWorkspaceWrites ?? 'allow') !== (currentWorkspaceWrites ?? 'allow');
       if (workspaceWritesChanged && (pendingTurn !== null || realtimeConversation.isActive())) {
         const nextPolicyKey = serializeCodexAppServerPolicy(resolveCurrentPolicy(nextPermissionPolicy));
         // A queued permission intent does not describe the active turn's sandbox.

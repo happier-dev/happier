@@ -96,6 +96,39 @@ function holdOwnerMetadataPatch(matches: (ciphertext: string) => boolean = () =>
     return { arrived: arrived.promise, release: () => release.resolve(), responses };
 }
 
+it('refuses a same-turn Claude edit after the Home publishes Read only', () => withClaudeEngine(async engine => {
+    const home = await createProtectedFirstInputHomeHarness();
+    try {
+        const fixture = await home.createSession('Revise the draft', { encrypted: true, enqueueViaAccountHttp: true,
+            metadata: { path: engine.cwd, flavor: 'claude', permissionMode: 'yolo', permissionModeUpdatedAt: 1 } });
+        const unsubscribe = fixture.subscribeToHomeSessionUpdates();
+        try {
+            const session = await openSession({ ...engine, nativePendingPresentOwner: true, prepareWorkspaceWritesPolicy: true },
+                null, undefined, undefined, fixture, 'yolo');
+            try {
+                const { vendor } = engine;
+                await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1));
+                expect(vendor.readEffectivePermissionMode()).toBe('bypassPermissions');
+                await choosePermission(fixture, await readHome(fixture), 'read-only');
+                await vi.waitFor(() => expect(session.readMetadata()?.permissionMode).toBe('read-only'));
+
+                let edited = false;
+                await vendor.runWithNativePermissionMode(edit, async () => { edited = true; });
+                expect(edited).toBe(false);
+                expect(vendor.prompts).toHaveLength(1);
+                await vendor.finishTurn();
+            } finally {
+                await session.dispose();
+            }
+        } finally {
+            unsubscribe();
+            await fixture.close();
+        }
+    } finally {
+        await home.close();
+    }
+}), 30_000);
+
 it.each([
     { answer: 'Start', mode: 'default' },
     { answer: 'question', mode: 'default' },

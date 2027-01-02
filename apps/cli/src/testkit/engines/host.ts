@@ -125,6 +125,8 @@ import { createKeyedStreamedTranscriptBridge } from '@/api/session/createKeyedSt
 import { ProviderEnforcedPermissionHandler } from '@/agent/permissions/providerEnforced/handler';
 import { MessageBuffer } from '@/ui/ink/messageBuffer';
 import { logger } from '@/ui/logger';
+import { readSessionWorkspaceWritesV1 } from '@happier-dev/protocol/prompts/roles/resolveRoleSelectionV1';
+import { createWorkspaceWritesPolicyPreparation } from '@/session/roles/workspaceWritesPolicyPreparation';
 import type { createProtectedFirstInputHomeHarness } from '@/testkit/backends/protectedFirstInputHome.composed.testkit';
 import type { CloudEngine, CloudVendor, SimulatedEngine } from './types';
 
@@ -525,6 +527,7 @@ export async function openSession(
     onAgentState?(state: AgentState): void;
     onTurnMutation?(mutation: SessionTurnMutationV1): void;
     beforeInputMetadataRefresh?(): Promise<void>;
+    prepareWorkspaceWritesPolicy?: true;
     managedSession?: boolean;
     nativePendingPresentOwner?: true;
     callerInputConstraints?: UserMessage['callerInputConstraints'];
@@ -797,7 +800,9 @@ export async function openSession(
     session, transcriptSession: createCurrentSessionTranscriptPort(() => session as never), messageBuffer: {}, mcpServers: engine.mcpServers ?? {},
     ...(providerHandoff ? { providerBindingLaunchHandoff: providerHandoff } : {}),
     permissionHandler, getPermissionMode: () => permissionHandler.getPermissionMode(),
-    ...(engine.workspaceWrites ? { getWorkspaceWrites: () => engine.workspaceWrites } : {}),
+    ...(engine.prepareWorkspaceWritesPolicy
+      ? { getWorkspaceWrites: () => readSessionWorkspaceWritesV1(session.getMetadataSnapshot()) }
+      : engine.workspaceWrites ? { getWorkspaceWrites: () => engine.workspaceWrites } : {}),
     setThinking: () => undefined, readCredentials: async () => credentials, memoryRecallGuidanceEnabled: false, resolveFreshSessionSystemPrompt,
   } as never).finally(() => {
     if (previousGetImplementation) restoreHistoryHome?.mockImplementation(previousGetImplementation);
@@ -908,6 +913,9 @@ export async function openSession(
     checkpointToolSource: { protocol: 'native', agent: { pluginId, localId: agent.id } },
     runPermissionModePromptLoopFn: runPermissionModePromptLoop,
   });
+  const prepareWorkspaceWrites = createWorkspaceWritesPolicyPreparation({
+    update: workspaceWrites => operations.updateSessionRuntimeConfig({ workspaceWrites }),
+  });
   let termination: ReturnType<typeof registerRunnerTerminationHandlers> | undefined;
   const running = runSessionLoopLifecycle({ ...base, opts: { ...base.opts, credentials,
     ...(engine.notifyDaemonTurnLifecycle ? { startedBy: 'daemon' } : {}),
@@ -916,6 +924,12 @@ export async function openSession(
     inputConsumer,
     readConnectedServiceReplacement: homeSession?.readConnectedServiceReplacement,
     resolveFreshSessionSystemPrompt, runtimeDirectory: engine.cwd, initialResumeId: resume ?? '',
+    ...(engine.prepareWorkspaceWritesPolicy ? {
+      async prepareSessionRolePromptPolicy() {
+        const prepared = await prepareWorkspaceWrites(readSessionWorkspaceWritesV1(session.getMetadataSnapshot()));
+        if (!prepared.ok) throw new Error(prepared.errorCode);
+      },
+    } : {}),
     setAbortRequestedCallback: callback => { stopTurn = callback; },
     config: { ...base.config, publishHostRuntimeEvent: event => {
       identity.observeRuntimeEvent(event);
