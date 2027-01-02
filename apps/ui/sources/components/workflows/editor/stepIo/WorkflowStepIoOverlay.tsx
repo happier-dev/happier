@@ -97,7 +97,7 @@ import {
   type WorkflowStepIoRoom,
 } from './workflowStepIoLayout';
 import {
-  rememberWorkflowStepIoPaneEdge,
+  rememberWorkflowStepIoPaneSize,
   rememberWorkflowStepIoPaneWidth,
   rememberWorkflowStepIoPaneWidths,
   useWorkflowStepIoPaneWidths,
@@ -782,17 +782,19 @@ export function WorkflowStepIoFrame(props: Readonly<{
   const fit = fitWorkflowStepIoPane({ size: remembered, room: room ?? { widthPx: 0, heightPx: null }, gutterPx: gutter });
   const roomWidth = room?.widthPx ?? null;
   const fittedWidth = (roomWidth ?? 0) - fit.left - fit.right;
+  // A narrower editor fits both edges anew, so a released one is kept together with where the other stands.
+  const rememberEdges = (edges: Readonly<{ left: number; right: number }>) => {
+    const own = (px: number) => px <= gutter ? null : Math.round(px);
+    rememberWorkflowStepIoPaneSize({ left: own(edges.left), right: own(edges.right) });
+  };
   const edge = (side: 'left' | 'right') => ({
     axis: 'x' as const,
     resizeEdge: side === 'left' ? 'start' as const : 'end' as const,
     sizePx: fittedWidth,
     minSizePx: Math.min(WORKFLOW_STEP_IO_CENTER_MIN_PX, fittedWidth),
     maxSizePx: fittedWidth + fit[side] - gutter,
-    onCommitSizePx: (width: number) => {
-      const px = fit[side] + fittedWidth - width;
-      rememberWorkflowStepIoPaneEdge(side, px <= gutter ? null : px);
-    },
-    onResetRequest: () => rememberWorkflowStepIoPaneEdge(side, null),
+    onCommitSizePx: (width: number) => rememberEdges({ ...fit, [side]: fit[side] + fittedWidth - width }),
+    onResetRequest: () => rememberEdges({ ...fit, [side]: gutter }),
   });
   const leftEdge = useResizableSize(edge('left'));
   const rightEdge = useResizableSize(edge('right'));
@@ -1054,8 +1056,8 @@ export function WorkflowStepIoFrame(props: Readonly<{
           heightPx={fit.height ?? 0}
           minHeightPx={fit.minHeight}
           maxHeightPx={fit.maxHeight}
-          onCommitHeightPx={(px) => rememberWorkflowStepIoPaneEdge('height', px)}
-          onResetRequest={() => rememberWorkflowStepIoPaneEdge('height', null)}
+          onCommitHeightPx={(px) => rememberWorkflowStepIoPaneSize({ height: Math.round(px) })}
+          onResetRequest={() => rememberWorkflowStepIoPaneSize({ height: null })}
         >
           <FloatingOverlay
             surfaceChrome="modal"

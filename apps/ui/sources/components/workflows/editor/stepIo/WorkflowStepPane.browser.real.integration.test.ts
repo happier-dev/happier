@@ -169,6 +169,32 @@ describe('an open step over the lower part of the editor', () => {
         });
     });
 
+    it('keeps a side edge where it is released in an editor that got narrower', async () => {
+        await withEditor({ width: 1440, height: 900 }, async page => {
+            await openStep(page, 'gather');
+            const at = async () => { const { left, right } = await box(page.getByTestId(PANE)); return { left, right }; };
+            const left = page.getByTestId(`${PANE}-resize-left`);
+            await drag(page, left, { x: 300 });
+            await drag(page, page.getByTestId(`${PANE}-resize-right`), { x: -300 });
+            const wide = await at();
+
+            // Both edges give way in the narrow window, and come back with the room: nobody dragged them.
+            await page.setViewportSize({ width: 1024, height: 900 });
+            await expect.poll(async () => (await at()).left).toBeLessThan(wide.left);
+            await page.setViewportSize({ width: 1440, height: 900 });
+            await expect.poll(at).toEqual(wide);
+
+            await page.setViewportSize({ width: 1024, height: 900 });
+            await expect.poll(async () => (await at()).left).toBeLessThan(wide.left);
+            const narrow = await at();
+            await drag(page, left, { x: -80 });
+            await expect.poll(at).toEqual({ left: narrow.left - 80, right: narrow.right });
+            await open(page);
+            await openStep(page, 'gather');
+            expect(await at()).toEqual({ left: narrow.left - 80, right: narrow.right });
+        });
+    });
+
     it('keeps an unfinished edit through a resize and Expand', async () => {
         await withEditor({ width: 1440, height: 900 }, async page => {
             await openStep(page, 'gather');

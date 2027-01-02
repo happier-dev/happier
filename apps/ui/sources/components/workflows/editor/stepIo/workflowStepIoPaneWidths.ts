@@ -82,9 +82,9 @@ export function rememberWorkflowStepIoPaneWidths(widths: WorkflowStepIoPaneWidth
   remember({ input: Math.round(widths.input), output: Math.round(widths.output) });
 }
 
-/** Records the pane's height or one side edge (`null` returns it to its default) once per gesture. */
-export function rememberWorkflowStepIoPaneEdge(edge: keyof WorkflowStepIoPaneSize, px: number | null): void {
-  remember({ [edge]: px === null ? null : Math.round(px) });
+/** Records the pane's height, or both side edges as drawn (`null` returns one to its default), once per gesture. */
+export function rememberWorkflowStepIoPaneSize(size: Pick<WorkflowStepIoPaneSize, 'height'> | Pick<WorkflowStepIoPaneSize, 'left' | 'right'>): void {
+  remember(size);
 }
 
 function remember(change: Partial<Remembered>): void {
