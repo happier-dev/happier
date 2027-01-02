@@ -9,6 +9,7 @@ fail() { printf '%s\n' "$*" >&2; exit 1; }
 usage() {
   printf '%s\n' "Usage: $0 start --owner=LANE [--target=NAME] [--only=home|app] [--home=URL|--app=URL] LABEL" \
     "       App-only start accepts --home-stack=STACK to follow that Home's loaded source cut" \
+    "       HAPPIER_QA_SEAT_SLICE selects an existing active user slice for seat units on the target" \
     "       $0 [app|home] [--target=NAME] [--owner=LANE] LABEL FULL_COMMIT PEER_ORIGIN" \
     "       home also accepts --with-ui and peer origin self" \
     "       Home seats accept --home-env=HAPPIER_FEATURE_NAME=VALUE or --home-env=HAPPIER_PUBLIC_SERVER_URL=URL" \
@@ -91,6 +92,10 @@ remote() {
     printf -v program 'HAPPIER_QA_CHECKOUT_PATHNAMES=%s\nHAPPIER_QA_SEAT_CONSUMERS=%s\n%s' \
       "$(shell_quote "$(<"$here/../utils/proc/process_pathnames.mjs")")" \
       "$(shell_quote "$(<"$here/app-seat-consumers.mjs")")" "$worker"
+  fi
+  if [[ $1 == start ]]; then
+    printf -v program 'HAPPIER_QA_SEAT_SLICE=%s\n%s' \
+      "$(shell_quote "${HAPPIER_QA_SEAT_SLICE-}")" "$program"
   fi
   if [[ $1 == start || $1 == refresh ]]; then
     local operation_env=

@@ -687,7 +687,7 @@ test('a failed seat install passes the worker store and retires its partial chec
   assert.match(readFileSync(join(fixture.state, 'demo', 'install.log'), 'utf8'), /fixture-install-failed/);
 });
 
-test('a refresh moves the running seat in place; a seat that is down starts again with its ports and flags', { skip: process.platform !== 'linux' }, async t => {
+test('refresh keeps a seat’s ports, flags, and private slice when it restarts', { skip: process.platform !== 'linux' }, async t => {
   const reservations = new URL('../stack/port_reservation.mjs', import.meta.url).href;
   const stackCommand = `
     import { appendFileSync, mkdirSync } from 'node:fs';
@@ -711,6 +711,7 @@ test('a refresh moves the running seat in place; a seat that is down starts agai
   });
   Object.assign(fixture.env, {
     TEST_STACK_CALLS: join(fixture.root, 'stack-calls'),
+    TEST_INSTALL_ARGS: join(fixture.root, 'install-args'),
     TEST_SERVICE_ARGS: join(fixture.root, 'service-args'),
     TEST_STOPS: join(fixture.root, 'stops'),
     TEST_DOWN: join(fixture.root, 'down'),
@@ -718,17 +719,26 @@ test('a refresh moves the running seat in place; a seat that is down starts agai
     TEST_LISTENER_PID: String(process.pid),
   });
   fixture.mock({
-    systemctl: 'case "$2" in is-active) [ ! -e "$TEST_DOWN" ];; show) cut -d: -f3 "/proc/$TEST_LISTENER_PID/cgroup";; stop) echo "$3" >> "$TEST_STOPS";; reset-failed) rm -f "$TEST_FAILED";; esac',
+    systemctl: 'case "$2:$4" in is-active:pqa-demo.slice) exit 0;; is-active:pqa-missing.slice) exit 3;; is-active:*) [ ! -e "$TEST_DOWN" ];; show:*) cut -d: -f3 "/proc/$TEST_LISTENER_PID/cgroup";; stop:*) echo "$3" >> "$TEST_STOPS";; reset-failed:*) rm -f "$TEST_FAILED";; esac',
     pnpm: 'printf "12.14.0\n"',
-    'systemd-run': 'case "$*" in *--wait*) ;; *) [ ! -e "$TEST_FAILED" ] || { echo "Unit was already loaded" >&2; exit 1; }; rm -f "$TEST_DOWN"; printf "%s\n" "$@" > "$TEST_SERVICE_ARGS";; esac',
+    'systemd-run': 'case "$*" in *--wait*) printf "%s\n" "$2" >> "$TEST_INSTALL_ARGS";; *) [ ! -e "$TEST_FAILED" ] || { echo "Unit was already loaded" >&2; exit 1; }; rm -f "$TEST_DOWN"; printf "%s\n" "$@" > "$TEST_SERVICE_ARGS";; esac',
     ss: 'case "$*" in *"( sport"*) ;; *) echo "pid=$TEST_LISTENER_PID";; esac',
     sudo: 'case "$*" in *"status --json") echo "{}";; esac',
     curl: 'echo packager-status:running',
   });
+  fixture.env.HAPPIER_QA_SEAT_SLICE = 'pqa-missing.slice';
+  const unavailable = fixture.start('both', 'demo');
+  assert.notEqual(unavailable.status, 0);
+  assert.match(unavailable.stderr, /Requested QA seat slice is not active: pqa-missing\.slice/);
+  assert.equal(existsSync(fixture.env.TEST_INSTALL_ARGS), false);
+  assert.equal(existsSync(join(fixture.state, 'demo')), false);
+  fixture.env.HAPPIER_QA_SEAT_SLICE = 'pqa-demo.slice';
   const started = fixture.start('both', 'demo', 'HAPPIER_PUBLIC_SERVER_URL=https://public.test:10000');
+  delete fixture.env.HAPPIER_QA_SEAT_SLICE;
   assert.equal(started.status, 0, started.stderr);
   const seat = join(fixture.state, 'demo');
   const startedService = readFileSync(fixture.env.TEST_SERVICE_ARGS, 'utf8');
+  assert.match(startedService, /^--slice=pqa-demo\.slice$/m);
   assert.ok(startedService.includes('--server-public-url=https://public.test:10000\n'));
   const startedPorts = readFileSync(join(seat, 'ports'), 'utf8');
   const source = join(fixture.root, 'source');
@@ -821,6 +831,7 @@ test('a refresh moves the running seat in place; a seat that is down starts agai
   assert.equal(resumed.status, 0, resumed.stderr);
   assert.equal(readFileSync(fixture.env.TEST_SERVICE_ARGS, 'utf8'), startedService);
   assert.equal(readFileSync(join(seat, 'ports'), 'utf8'), startedPorts);
+  assert.equal(readFileSync(fixture.env.TEST_INSTALL_ARGS, 'utf8'), '--slice=pqa-demo.slice\n'.repeat(3));
 });
 
 test('QA seats advertise the published App ingress to Expo and preserve the Home public origin', { skip: process.platform !== 'linux' }, t => {
@@ -928,6 +939,9 @@ test('one command starts a paired bed at the revision acquired by the worker and
       '    [ "$host" = nl1 ] || exit 86',
       `    bash -c '
         node() {
+          if [ -n "$TEST_SLICE_ASSIGNMENT" ]; then
+            case "$7" in *"$TEST_SLICE_ASSIGNMENT"*) ;; *) exit 88;; esac
+          fi
           printf "HSTACK_SEAT_GENERATED_CUT\\n"
           read -r picked && [ "$picked" = "$TEST_EXPECTED_CUT" ] || exit 89
           if [ "$picked" = current ]; then picked=$TEST_REVISION; fi
@@ -983,7 +997,11 @@ test('one command starts a paired bed at the revision acquired by the worker and
     TEST_REVISION: revision, TEST_EXPECTED_CUT: generated, TEST_BUNDLE_HOME: 'https://nl1.test:9480', TEST_GIT: execFileSync('which', ['git'], { encoding: 'utf8' }).trim(),
   };
   const flow = (...args) => spawnSync('bash', [launcher, ...args, '--owner=lane-a'], { cwd: root, env, encoding: 'utf8' });
+  env.HAPPIER_QA_SEAT_SLICE = 'pqa-demo.slice';
+  env.TEST_SLICE_ASSIGNMENT = "HAPPIER_QA_SEAT_SLICE='pqa-demo.slice'";
   const start = flow('start', 'demo');
+  delete env.HAPPIER_QA_SEAT_SLICE;
+  delete env.TEST_SLICE_ASSIGNMENT;
   assert.equal(start.status, 0, start.stderr || start.stdout);
   assert.match(start.stdout, /HOME https:\/\/nl1\.test:9480/);
   assert.match(start.stdout, /APP https:\/\/nl1\.test:9481/);

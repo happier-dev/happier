@@ -3,7 +3,13 @@
 set -euo pipefail
 
 fail() { printf '%s\n' "$*" >&2; exit 1; }
-seat_slice=happier-qa.slice
+default_seat_slice=happier-qa.slice
+
+require_seat_slice() {
+  [[ $1 != "$default_seat_slice" ]] || return 0
+  [[ $1 =~ ^[a-z0-9]+(-[a-z0-9]+)*\.slice$ ]] || fail 'Pass a named QA systemd slice'
+  systemctl --user is-active --quiet "$1" || fail "Requested QA seat slice is not active: $1"
+}
 
 seat_unit() {
   local role=metro
@@ -566,7 +572,11 @@ reload_seat() {
 }
 
 restart_seat() {
-  local checkout_guard
+  local checkout_guard seat_slice=$default_seat_slice
+  if [[ -f "$seat/slice" ]]; then
+    IFS= read -r seat_slice < "$seat/slice"
+    require_seat_slice "$seat_slice"
+  fi
   if systemctl --user is-active --quiet "$unit"; then
     systemctl --user stop "$unit" || fail "Could not stop $unit"
   fi
@@ -662,6 +672,8 @@ start_seat() {
   local -a launch_args=("${@:1:9}")
   local target_home=$1 owner=$2 mode=$3 label=$4 revision=$5 base=${10} acquired_ref=
   local repo="$target_home/app-seats/source.git" seat="$target_home/app-seats/$label" cleanup_args
+  local seat_slice=${HAPPIER_QA_SEAT_SLICE:-$default_seat_slice}
+  require_seat_slice "$seat_slice"
   if [[ $revision == current && $base == current ]]; then
     # Resolve on the controller after the worker's existing startup grant.
     printf 'HSTACK_SEAT_GENERATED_CUT\n'
@@ -691,6 +703,7 @@ start_seat() {
   trap 'exit 129' HUP
   trap 'exit 130' INT
   trap 'exit 143' TERM
+  if [[ $seat_slice != "$default_seat_slice" ]]; then printf '%s\n' "$seat_slice" > "$seat/slice"; fi
   if ! git -C "$repo" cat-file -e "$revision^{commit}" 2>/dev/null; then
     fetch_base "$target_home" "$base"
     if [[ $base != "$revision" ]]; then cat > "$seat/source.bundle"; fi
