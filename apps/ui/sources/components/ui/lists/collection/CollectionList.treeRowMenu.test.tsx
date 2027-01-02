@@ -1,4 +1,6 @@
 import * as React from 'react';
+import { act } from 'react-test-renderer';
+import { StyleSheet } from 'react-native';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 
@@ -15,6 +17,7 @@ afterEach(standardCleanup);
 
 const { CollectionNavigationRow } = await import('./CollectionList');
 const { CollectionRowMenu } = await import('./CollectionRowMenu');
+const { Item } = await import('@/components/ui/lists/Item');
 
 function treeRow(key: string, webTabIndex: 0 | -1) {
   return (
@@ -51,5 +54,27 @@ describe('a tree row and its ⋯ in the keyboard order (web)', () => {
     // Every other row's ⋯ stays out of the tab order; arrows reach those rows, and their ⋯ once they hold the stop.
     expect(menuTabIndex('b')).toBe(-1);
     expect(menuTabIndex('c')).toBe(-1);
+  });
+});
+
+describe('the ⋯ under a precise pointer (web)', () => {
+  const drawn = (screen: Awaited<ReturnType<typeof renderScreen>>) => {
+    for (let node = screen.findByTestId('menu'); node; node = node.parent)
+      if (StyleSheet.flatten(node.props.style)?.opacity === 0) return false;
+    return true;
+  };
+  const menu = <CollectionRowMenu testID="menu" renderMenu={() => null} />;
+
+  it('waits for the pointer in a row, which reports it', async () => {
+    const screen = await renderScreen(
+      <Item testID="row" title="Project" onPress={() => {}} rightElementOutsidePressable rightElement={menu} />,
+    );
+    expect(drawn(screen)).toBe(false);
+    await act(async () => { screen.findByTestId('row')!.props.onHoverIn(); });
+    expect(drawn(screen)).toBe(true);
+  });
+
+  it('stands at rest on a card, where no row ever reports the pointer', async () => {
+    expect(drawn(await renderScreen(menu))).toBe(true);
   });
 });

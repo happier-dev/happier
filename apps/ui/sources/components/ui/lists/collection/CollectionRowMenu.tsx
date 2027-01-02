@@ -6,7 +6,7 @@ import { t } from '@/text';
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { RowActionRevealSlot } from '@/components/ui/lists/RowActionRevealSlot';
 import { useCoarsePrimaryPointer } from '@/components/sessions/transcript/messageActions/rowActionRevealHost';
-import { useItemRowHovered } from '@/components/ui/lists/ItemRowHover';
+import { useItemRowHoverSignal } from '@/components/ui/lists/ItemRowHover';
 import { useItemRowAccessibleName } from '@/components/ui/lists/ItemRowAccessibleName';
 
 /** The ⋯'s drawn size: the width an engaged column row's menu stands over at its end. */
@@ -40,7 +40,8 @@ function stopPressEventPropagation(event: unknown): void {
 
 /**
  * A column row's ⋯ (the Projects and Services trees): quiet until the row is engaged (lab TREE shows no menu at
- * rest) and focusable while hidden; touch screens always show it. As a column row's `rowMenu` on a pointer screen
+ * rest) and focusable while hidden; touch screens always show it, and so does a card, for which no row reports the
+ * pointer. As a column row's `rowMenu` on a pointer screen
  * it takes no width and stands over the row's end while engaged; elsewhere it keeps its place. The menu itself is mounted only
  * while open, so a closed row costs just its trigger: no item list, no icons, no dropdown hooks.
  */
@@ -58,7 +59,8 @@ export const CollectionRowMenu = React.memo(function CollectionRowMenu(
   const [open, setOpen] = React.useState(false);
   const [focused, setFocused] = React.useState(false);
   const anchorRef = React.useRef<View>(null);
-  const rowHovered = useItemRowHovered();
+  // On a card no row reports the pointer, so the ⋯ stands there at rest, as under a finger.
+  const rowHovered = useItemRowHoverSignal() ?? true;
   // Over a row's end, the row decides when the ⋯ shows (and fades its title under it); the menu holds it while open.
   const engagement = React.useContext(CollectionRowMenuEngagementContext);
   const hold = engagement?.hold;
