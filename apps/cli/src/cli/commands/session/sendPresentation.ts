@@ -150,6 +150,8 @@ export const SESSION_SEND_PRESENTATION: ActionCliPresentation = {
         ? 'Your message was not sent. Use Resume conversation in the App, when offered, to continue with a message. You can also start a new Run.'
         : cause === 'execution_run_not_running'
         ? 'Your message was not sent. This Run can no longer resume. Start a new Run. For a Review, ask for a follow-up.'
+        : readRecord(result.failureCause).nativeErrorCode === 'steering_unavailable'
+        ? 'Your message was not sent. This Agent takes no message while it works. Send it without "Steer now", or wait until the Agent is done.'
         : cause === 'access_removed'
         ? 'Your access to this machine was withdrawn, so your message was not sent. Continue in a new session on a machine you can use.'
         : code === 'session_input_target_unavailable' && cause === 'target_unavailable'

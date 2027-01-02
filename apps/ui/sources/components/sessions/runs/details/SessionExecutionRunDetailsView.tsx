@@ -267,6 +267,14 @@ function readNonEmptyString(value: unknown): string | null {
     return typeof value === 'string' && value.trim().length > 0 ? value.trim() : null;
 }
 
+/** A stopped Run's own record of its end. No tool ran for it, and the page already says that it was stopped. */
+function isExecutionRunStopReceipt(result: unknown, run: ExecutionRunPublicState): boolean {
+    if (!result || typeof result !== 'object') return false;
+    const receipt = result as Readonly<Record<string, unknown>>;
+    return receipt.status === 'cancelled' && receipt.summary === 'Cancelled'
+        && receipt.runId === run.runId && receipt.callId === run.callId;
+}
+
 function resolveExecutionRunTranscriptToolId(params: Readonly<{
     run?: ExecutionRunPublicState | null;
     latestToolResult?: unknown;
@@ -1347,7 +1355,8 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
                 : resolveActionExecutionErrorMessage(result, t('errors.failedToSendMessage')));
         }
         submission.onOutboundHandoff();
-        if (props.sessionId !== null) void load();
+        // The accepted message starts a turn: read the Run again, so its state is never the one from before the Send.
+        void load();
     }, [actionScopeIsCurrent, composingResumeInput, executeAction, runOperation, load, sendWithResume, props.runId, props.sessionId, props.workspace, runAddressKey, busyRun, requestedRunAction, submitDirectlyToRun]);
     const submitScmConversationMessage = React.useCallback(async (submission: ParticipantComposerPreparedSubmission) => {
         if (state.status !== 'loaded' || state.run.intent !== 'scm_diff_summary' || !pendingOutboxScope) throw new Error(t('common.unavailable'));
@@ -1465,6 +1474,7 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
     const latestResult = latestToolResultProjection?.result;
     const latestResultText = typeof latestResult === 'string' ? latestResult.trim() : null;
     const latestResultSaysNothingNew = latestResult === null || latestResultText === ''
+        || state.status === 'loaded' && isExecutionRunStopReceipt(latestResult, state.run)
         || latestResultText !== null && showsConversation && findLast(runTranscriptMessages, message => message.kind === 'agent-text'
             && message.isThinking !== true && resolveTranscriptMessageDisplayText(message, { ownerAccountId: undefined }).text?.trim() === latestResultText) !== undefined;
 

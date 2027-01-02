@@ -2778,6 +2778,19 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
             if (!tab) throw new Error('The start opened no draft');
             return tab;
         }
+        async function openDraft(tab: DetailsTabState) {
+            const scope = { kind: 'project' as const, workspaceRefId: 'workspace_1', serverId, machineId: 'machine_1', rootPath: '/repo', activeRootPath: '/repo' };
+            const opened = vi.fn<(resource: unknown) => void>();
+            const surfaceInput = { tab, scope, region: 'details' as const, active: true,
+                descriptor: { surfaceId: 'session:session_1:details:run-draft', resourceKey: tab.key, scope, region: 'details' as const, status: 'available' as const },
+                callbacks: { replaceTab: (_key: string, next: { resource?: unknown }) => opened(next.resource) } };
+            const renderer = sessionRunSurfaces.createSessionDetailsSurfaceRenderers({
+                scopeId: 'session:session_1', sessionId: 'session_1', serverId, openFileTab: vi.fn(),
+                getStartEditingFileHandler: () => vi.fn(), sessionScreenTestIdsEnabled: false, closeDetailsTab: vi.fn(),
+            }).find(candidate => candidate.canRender(surfaceInput));
+            screen = await renderScreen(<>{renderer?.render(surfaceInput)}</>);
+            return opened;
+        }
         const asDelegate = (launcher: SessionAgentLauncher) => launcher.openRun('delegate');
 
         it.each([
@@ -2787,21 +2800,12 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
             getStorage().setState(state => ({ sessions: { session_1: { ...state.sessions.session_1!,
                 metadata: { ...state.sessions.session_1!.metadata!, path: '/repo/invoices' } } } }));
             const tab = await pressStart(press, restricted);
-            const scope = { kind: 'project' as const, workspaceRefId: 'workspace_1', serverId, machineId: 'machine_1', rootPath: '/repo', activeRootPath: '/repo' };
-            const opened = vi.fn();
-            const surfaceInput = { tab, scope, region: 'details' as const, active: true,
-                descriptor: { surfaceId: 'session:session_1:details:run-draft', resourceKey: tab.key, scope, region: 'details' as const, status: 'available' as const },
-                callbacks: { replaceTab: (_key: string, next: { resource?: unknown }) => opened(next.resource) } };
-            const renderer = sessionRunSurfaces.createSessionDetailsSurfaceRenderers({
-                scopeId: 'session:session_1', sessionId: 'session_1', serverId, openFileTab: vi.fn(),
-                getStartEditingFileHandler: () => vi.fn(), sessionScreenTestIdsEnabled: false, closeDetailsTab: vi.fn(),
-            }).find(candidate => candidate.canRender(surfaceInput));
-            screen = await renderScreen(<>{renderer?.render(surfaceInput)}</>);
+            const opened = await openDraft(tab);
             await send('Check the invoices');
             await waitFor(() => expect(opened).toHaveBeenCalled());
             expect(emittedStarts).toEqual([expect.objectContaining({ sessionId: null, cwd: '/repo/invoices', instructions: 'Check the invoices' })]);
             expect(detachedStartRequestIds).toHaveLength(1);
-            const run = opened.mock.calls[0]![0];
+            const run = opened.mock.calls[0]![0] as Readonly<{ sessionId: null; runId: string; workspace: Readonly<{ machineId: string; cwd: string }> }>;
             expect(run).toMatchObject({ kind: 'executionRun', runId: 'run_1', sessionId: null, workspace: { machineId: 'machine_1', cwd: '/repo/invoices' } });
 
             expect(await createDefaultActionExecutor().execute('execution.run.send', { sessionId: run.sessionId, runId: run.runId, message: 'And the credit notes' }, {
@@ -2809,6 +2813,32 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
                 externalActionTarget: { kind: 'machine', machineId: run.workspace.machineId },
             })).toMatchObject({ ok: true });
             expect(detachedInputs).toEqual([{ machineId: 'machine_1', input: expect.objectContaining({ sessionId: null, runId: 'run_1', message: 'And the credit notes' }) }]);
+        });
+
+        it.each(['claude', 'codex'])('asks the Agent of the Session (%s) first', async flavor => {
+            getStorage().setState(state => ({ sessions: { session_1: { ...state.sessions.session_1!,
+                metadata: { ...state.sessions.session_1!.metadata!, flavor } } } }));
+            await openDraft(await pressStart(asDelegate, restricted));
+            await send('Check the invoices');
+            await waitFor(() => expect(emittedStarts).toHaveLength(1));
+            expect(startedTargetKey(emittedStarts[0]!)).toBe(canonicalTargetKey(flavor));
+        });
+
+        it('speaks of a task for a task, and of a side conversation for a side conversation', async () => {
+            const words = async (press: (launcher: SessionAgentLauncher) => void) => {
+                const tab = await pressStart(press, restricted);
+                await openDraft(tab);
+                const text = screen.getTextContent();
+                await screen.unmount();
+                return { tab: tab.title, text };
+            };
+            const task = await words(asDelegate);
+            expect(task.tab).toBe(t('executionRuns.newRun.intents.delegate'));
+            expect(task.text).toContain(t('runPage.launcher.titles.delegate'));
+            expect(task.text).not.toContain(t('agentStart.titles.conversation'));
+            const conversation = await words(launcher => launcher.openConversation());
+            expect(conversation.text).toContain(t('agentStart.titles.conversation'));
+            expect(conversation.text).not.toContain(t('runPage.launcher.titles.delegate'));
         });
 
         it.each([

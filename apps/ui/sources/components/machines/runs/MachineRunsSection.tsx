@@ -218,6 +218,7 @@ export const MachineRunsSection = React.memo(function MachineRunsSection(props: 
                                     run={run}
                                     sessionId={sessionId}
                                     serverId={machineServerId}
+                                    lifetime={stopExecution.binding}
                                     machineId={machineId}
                                     subtitle={formatDaemonRunProcessFacts(run)}
                                     onPress={() => openRunDetails({ sessionId, serverId: machineServerId, machineId, runId: run.runId })}

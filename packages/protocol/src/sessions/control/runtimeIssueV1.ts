@@ -144,7 +144,7 @@ export function readAgentStartupFailureCode(value: unknown): AgentStartupFailure
 export const REQUESTER_SESSION_RUNTIME_REFUSAL_PREVIEWS = {
   requester_session_runtime_owner_unavailable: 'The requester Session runtime owner is unavailable.',
   requester_machine_admission_unavailable: 'The requester Machine admission is unavailable.',
-  requester_session_custody_unavailable: 'The requester Session credential custody is unavailable.',
+  requester_session_custody_unavailable: "Your access to this Session couldn't be restored on this computer. Resume the Session in the app, then try again.",
   requester_session_bootstrap_mismatch: 'The recovered requester Session binding does not match this request.',
   requester_session_bootstrap_not_current: 'The recovered requester Session authority is no longer current.',
   connected_account_not_lent: 'Runs of this Session can only use the AI accounts lent to it.',

@@ -20472,7 +20472,7 @@ const de: typeof en = {
 
 const notify = { de: { attention: 'Benachrichtige mich, wenn ich gebraucht werde', cancel: 'Benachrichtigung abbrechen', failed: 'Benachrichtigung konnte nicht aktualisiert werden. Versuche es erneut.', turnFinished: 'Der Durchgang dieser Session ist beendet.', needsYou: 'Diese Session braucht dich.', settings: 'Benachrichtigungseinstellungen' } };
 
-const runNotify = { de: { run: 'Benachrichtige mich, wenn dies endet', runFinished: 'Dieser Lauf ist beendet.', runNeedsYou: 'Dieser Lauf braucht dich.', setup: 'Benachrichtigungen einrichten', walkthroughUpdate: "Es gibt Neuigkeiten zu deinem Rundgang.", commitPlanUpdate: "Es gibt Neuigkeiten zu deinen Commit-Vorschlägen." } };
+const runNotify = { de: { run: 'Benachrichtige mich, wenn dies endet', runFinished: 'Dieser Lauf ist beendet.', runNeedsYou: 'Dieser Lauf braucht dich.', loadFailed: 'Deine Benachrichtigungen für diesen Lauf konnten nicht geladen werden.', setup: 'Benachrichtigungen einrichten', walkthroughUpdate: "Es gibt Neuigkeiten zu deinem Rundgang.", commitPlanUpdate: "Es gibt Neuigkeiten zu deinen Commit-Vorschlägen." } };
 
 const sessionWorkTranslations = { de: { ...de, notify: { ...notify.de, ...runNotify.de } } };
 

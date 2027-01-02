@@ -20414,7 +20414,7 @@ const ja: typeof en = {
 
 const notify = { ja: { attention: '対応が必要になったら通知', cancel: '通知をキャンセル', failed: '通知を更新できませんでした。もう一度お試しください。', turnFinished: 'このセッションのターンが終了しました。', needsYou: 'このセッションで対応が必要です。', settings: '通知設定' } };
 
-const runNotify = { ja: { run: '終了したら通知', runFinished: 'この実行が終了しました。', runNeedsYou: 'この実行で対応が必要です。', setup: '通知を設定', walkthroughUpdate: "ウォークスルーに更新があります。", commitPlanUpdate: "コミット案に更新があります。" } };
+const runNotify = { ja: { run: '終了したら通知', runFinished: 'この実行が終了しました。', runNeedsYou: 'この実行で対応が必要です。', loadFailed: 'この実行の通知を読み込めませんでした。', setup: '通知を設定', walkthroughUpdate: "ウォークスルーに更新があります。", commitPlanUpdate: "コミット案に更新があります。" } };
 
 const sessionWorkTranslations = { ja: { ...ja, notify: { ...notify.ja, ...runNotify.ja } } };
 

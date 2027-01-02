@@ -925,6 +925,18 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
         });
         expect(home.requests.filter(request => request.method === 'POST' && request.path.includes('/pending'))).toEqual([]);
     });
+    it('shows a background Run at work as soon as it took the next message', async () => {
+        runState = liveRun({ turnInFlight: false });
+        await mount({ sessionId: null, workspace: { machineId: 'm1' } });
+        await loaded();
+        expect(info().run.turnInFlight).toBe(false);
+        sendReply = async () => { runState = liveRun({ turnInFlight: true }); return { ok: true }; };
+        const input = screen.findAllByTestId('new-session-composer-input').find(node => typeof node.props.onChangeText === 'function')!;
+        await act(async () => { input.props.onChangeText('And the credit notes'); });
+        await screen.pressByTestIdAsync('new-session-composer-send');
+        // No push from the computer arrives in this case: the answer to the send is the signal.
+        await vi.waitFor(() => expect(info().run.turnInFlight).toBe(true));
+    });
     it.each([
         { busy: false, pickerChoice: null, delivery: 'prompt' },
         { busy: true, pickerChoice: null, delivery: 'prompt' },
@@ -1877,6 +1889,16 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
             await mount(); await loaded();
             await vi.waitFor(() => expect(screen.findByType(ChainTranscriptList).props.messages).toHaveLength(1));
             expect(box()).toHaveLength(1);
+        });
+        it.each([
+            { name: 'says nothing for a stopped Run that used no tool', summary: 'Cancelled', boxes: 0 },
+            { name: 'keeps what a stopped Run had to say', summary: 'Two of three files were checked.', boxes: 1 },
+        ])('$name', async ({ summary, boxes }) => {
+            runState = createRun({ status: 'cancelled', finishedAtMs: 2 });
+            latestToolResult = { status: 'cancelled', summary, runId: 'run_1', callId: 'toolu_1', sidechainId: 'toolu_1',
+                backendTarget: runState.backendTarget, intent: runState.intent, startedAtMs: 1, finishedAtMs: 2 };
+            await mount({ sessionId: null, workspace: { machineId: 'm1' } }); await loaded();
+            expect(box()).toHaveLength(boxes);
         });
         it('keeps the answer of a Run whose page shows no conversation', async () => {
             runState = liveRun({ intent: 'agent', turnInFlight: false });

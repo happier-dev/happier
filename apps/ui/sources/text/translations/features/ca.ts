@@ -20469,7 +20469,7 @@ const ca: typeof en = {
 
 const notify = { ca: { attention: 'Avisa’m quan em necessiti', cancel: 'Cancel·la l’avís', failed: 'No s’ha pogut actualitzar l’avís. Torna-ho a provar.', turnFinished: 'El torn d’aquesta sessió ha acabat.', needsYou: 'Aquesta sessió et necessita.', settings: 'Configuració de notificacions' } };
 
-const runNotify = { ca: { run: 'Avisa’m quan acabi', runFinished: 'Aquesta execució ha acabat.', runNeedsYou: 'Aquesta execució et necessita.', setup: 'Configura les notificacions', walkthroughUpdate: "Hi ha novetats al teu recorregut.", commitPlanUpdate: "Hi ha novetats a les teves propostes de commit." } };
+const runNotify = { ca: { run: 'Avisa’m quan acabi', runFinished: 'Aquesta execució ha acabat.', runNeedsYou: 'Aquesta execució et necessita.', loadFailed: 'No s’han pogut carregar les teves notificacions d’aquesta execució.', setup: 'Configura les notificacions', walkthroughUpdate: "Hi ha novetats al teu recorregut.", commitPlanUpdate: "Hi ha novetats a les teves propostes de commit." } };
 
 const sessionWorkTranslations = { ca: { ...ca, notify: { ...notify.ca, ...runNotify.ca } } };
 

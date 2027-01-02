@@ -24,8 +24,12 @@ import { useExecutionRunSourceLabel } from './useExecutionRunSourceLabel';
 import { useProviderSettingsForServer } from '@/providers/hooks/useProviderSettings';
 import { useRunSetupWait } from './useRunSetupWait';
 import { useSessionViewWriteKnownDenied } from '@/components/sessions/shell/sessionViewStableSession';
+import { useExecutionRunHeaders } from '@/hooks/session/useExecutionRunHeaders';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import type { ExecutionRunHeaderReference } from '@/sync/runtime/executionRuns/executionRunHeaderReads';
 import { useMachinePresenceSummary } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
 
+const NO_HEADERS: readonly ExecutionRunHeaderReference[] = [];
 
 export type ExecutionRunRowRun =
     Pick<ExecutionRunPublicState, 'runId' | 'intent' | 'status' | 'display'>
@@ -145,15 +149,39 @@ function SessionExecutionRunRow({ sessionId, serverId, ...row }: React.Component
     return <ExecutionRunRow {...row} serverId={serverId} rightAccessory={writeDenied ? null : row.rightAccessory} />;
 }
 
-export function WindowedExecutionRunRow({ index, addressKey, sessionId, ...row }: React.ComponentProps<typeof ExecutionRunRow> & Readonly<{
+type WindowedRow = React.ComponentProps<typeof ExecutionRunRow> & Readonly<{
+    sessionId: string | null;
+    /** The Home and Account this list was read with; the row reads its Run's own title through it. */
+    lifetime?: ServerAccountScopeLifetime | null;
+}>;
+
+/**
+ * A computer's list of processes names no work: the Run's own title is read from its one header owner, once, while the
+ * row is near the viewport. Until then, and when the person cannot read the Run, its kind of work or Agent names it.
+ */
+function TitledExecutionRunRow({ sessionId, lifetime, ...row }: WindowedRow) {
+    const { run, machineId, serverId } = row;
+    const source = React.useMemo(() => run.display?.title?.trim() || run.display?.participantLabel?.trim() ? null
+        : sessionId !== null ? { kind: 'execution_run' as const, runId: run.runId, sessionId }
+        : machineId ? { kind: 'execution_run' as const, runId: run.runId, machineId } : null,
+    [machineId, run.display, run.runId, sessionId]);
+    const [read, setRead] = React.useState(false);
+    const { owner, revision } = useExecutionRunHeaders(source ? lifetime ?? null : null,
+        source ? [{ source, demanded: !read, refreshKey: '' }] : NO_HEADERS);
+    const header = React.useMemo(() => source ? owner?.read(source).run : undefined, [owner, revision, source]);
+    React.useEffect(() => { if (header) setRead(true); }, [header]);
+    const named = React.useMemo(() => header?.display ? { ...run, display: header.display } : run, [header, run]);
+    return row.rightAccessory && sessionId !== null && serverId
+        ? <SessionExecutionRunRow {...row} run={named} sessionId={sessionId} serverId={serverId} />
+        : <ExecutionRunRow {...row} run={named} />;
+}
+
+export function WindowedExecutionRunRow({ index, addressKey, ...row }: WindowedRow & Readonly<{
     index: number;
     addressKey: string;
-    sessionId: string | null;
 }>) {
     return <NearViewportWindow id={addressKey} testID="execution-run-window" pinned={row.selected === true}
         estimatedTop={index * ITEM_COMPACT_MIN_HEIGHT_PX} estimatedHeight={ITEM_COMPACT_MIN_HEIGHT_PX}>
-        {row.rightAccessory && sessionId !== null && row.serverId
-            ? <SessionExecutionRunRow {...row} sessionId={sessionId} serverId={row.serverId} />
-            : <ExecutionRunRow {...row} />}
+        <TitledExecutionRunRow {...row} />
     </NearViewportWindow>;
 }

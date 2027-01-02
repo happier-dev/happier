@@ -94,14 +94,14 @@ export type AgentStartDraftTarget = Readonly<{
 
 export function readAgentStartDraftTarget(resource: unknown): AgentStartDraftTarget | null {
     if (!resource || typeof resource !== 'object') return null;
-    const value = resource as { kind?: unknown; mode?: unknown; intent?: unknown; roleId?: unknown; crewRowId?: unknown; source?: unknown; initialInstructions?: unknown;
+    const value = resource as { kind?: unknown; mode?: unknown; intent?: unknown; roleId?: unknown; crewRowId?: unknown; source?: unknown; initialInstructions?: unknown; task?: unknown;
         comparisonReview?: ComparisonReviewDraftInput };
     if (value.kind !== 'executionRunLauncher') return null;
     if (value.mode === 'conversation') {
         const source = DiscussionSelectionSourceV1Schema.safeParse(value.source);
         const draftCorrelationId = source.success ? source.data.draftCorrelationId : undefined;
         return {
-            intent: null,
+            intent: value.task === true ? 'delegate' : null,
             roleId: null,
             discussion: source.success && draftCorrelationId
                 ? { source: { ...source.data, draftCorrelationId }, initialText: typeof value.initialInstructions === 'string' ? value.initialInstructions : '' }

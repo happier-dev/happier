@@ -616,6 +616,25 @@ describe('happier session send truthfulness over the canonical admission status'
     process.exitCode = undefined;
   });
 
+  it('tells a person what to do when the Agent takes no message while it works', async () => {
+    const failureCause = { phase: 'session.message.send', errorClass: 'UnknownThrownValue', errorCode: 'unsupported_action',
+      nativeErrorCode: 'steering_unavailable', httpStatus: null };
+    execute.mockResolvedValue({ ok: true, result: { status: 'rejected', code: 'session_input_invalid', failureCause } });
+    const { handleSessionCommand } = await import('./handleSessionCommand');
+    const text = captureConsoleText();
+    try {
+      await handleSessionCommand(['send', 'sess-1', 'Hello'], credentials);
+    } finally { text.restore(); }
+    expect(text.text()).toContain('Steer now');
+    expect(text.text()).not.toMatch(/session_input_invalid|unsupported_action/u);
+    const output = captureConsoleJsonOutput();
+    try {
+      await handleSessionCommand(['send', 'sess-1', 'Hello', '--json'], credentials);
+      expect(output.json()).toMatchObject({ ok: false, error: { code: 'session_input_invalid', details: { failureCause } } });
+    } finally { output.restore(); }
+    process.exitCode = undefined;
+  });
+
   it('retains the typed withdrawal when an accepted input fails its turn', async () => {
     const runtimeIssueV1 = { v: 1, scope: 'primary_session', status: 'failed', source: 'team_credential',
       code: 'session_team_credential_binding_rejected', occurredAt: 2, failureCause: {

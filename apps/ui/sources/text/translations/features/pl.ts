@@ -20501,7 +20501,7 @@ const pl: typeof en = {
 
 const notify = { pl: { attention: 'Powiadom mnie, gdy będę potrzebny', cancel: 'Anuluj powiadomienie', failed: 'Nie udało się zaktualizować powiadomienia. Spróbuj ponownie.', turnFinished: 'Tura tej sesji się zakończyła.', needsYou: 'Ta sesja potrzebuje Twojej uwagi.', settings: 'Ustawienia powiadomień' } };
 
-const runNotify = { pl: { run: 'Powiadom mnie, gdy się zakończy', runFinished: 'To uruchomienie się zakończyło.', runNeedsYou: 'To uruchomienie wymaga Twojej uwagi.', setup: 'Skonfiguruj powiadomienia', walkthroughUpdate: "Są nowości w Twoim przewodniku.", commitPlanUpdate: "Są nowości w Twoich propozycjach commitów." } };
+const runNotify = { pl: { run: 'Powiadom mnie, gdy się zakończy', runFinished: 'To uruchomienie się zakończyło.', runNeedsYou: 'To uruchomienie wymaga Twojej uwagi.', loadFailed: 'Nie udało się wczytać Twoich powiadomień o tym uruchomieniu.', setup: 'Skonfiguruj powiadomienia', walkthroughUpdate: "Są nowości w Twoim przewodniku.", commitPlanUpdate: "Są nowości w Twoich propozycjach commitów." } };
 
 const sessionWorkTranslations = { pl: { ...pl, notify: { ...notify.pl, ...runNotify.pl } } };
 

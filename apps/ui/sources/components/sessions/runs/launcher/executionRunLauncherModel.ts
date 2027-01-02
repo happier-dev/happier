@@ -134,16 +134,22 @@ export function createComparisonReviewExecutionRunDraftDetailsTab(
 export function createInteractiveExecutionRunDraftDetailsTab(input?: Readonly<{
     initialText?: string;
     detachedWorkspace?: Readonly<{ machineId: string; cwd: string }>;
+    /** The person handed off a task: the same background start, in a task's words and its own tab. */
+    task?: boolean;
+    /** The Agent of the Session this start stands beside; the draft begins with it when it can run there. */
+    preferredAgentTargetKey?: string | null;
 }>): DetailsTab {
     return {
-        key: 'execution-run-conversation-draft',
+        key: input?.task ? 'execution-run-conversation-draft:task' : 'execution-run-conversation-draft',
         kind: 'executionRunLauncher',
-        title: t('session.subagents.panel.newAgentConversation'),
+        title: input?.task ? t('executionRuns.newRun.intents.delegate') : t('session.subagents.panel.newAgentConversation'),
         resource: {
             kind: 'executionRunLauncher',
             mode: 'conversation',
             ...(input?.initialText !== undefined ? { initialInstructions: input.initialText } : {}),
             ...(input?.detachedWorkspace ? { sessionId: null, workspace: input.detachedWorkspace } : {}),
+            ...(input?.task ? { task: true } : {}),
+            ...(input?.preferredAgentTargetKey ? { preferredAgentTargetKey: input.preferredAgentTargetKey } : {}),
         },
     };
 }

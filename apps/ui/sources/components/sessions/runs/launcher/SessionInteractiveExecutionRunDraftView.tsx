@@ -353,6 +353,10 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
      * open beside the Session. Either way nothing exists until the first Send.
      */
     intent?: ExecutionRunIntent | null;
+    /** A conversation the person opened as a handed-off task: it starts the same way and says so in a task's words. */
+    asTask?: boolean;
+    /** The Agent a start without a Session of its own begins with, when it can run there. */
+    preferredAgentTargetKey?: string | null;
     /**
      * A role the start begins with (Second opinion: a review run by `second_opinion`). The person
      * can still change it from the start's Role chip or engine popover.
@@ -379,6 +383,7 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
     const launcherPresentation = React.useMemo(() => allSignals(destinationFocus, layoutPresentation), [destinationFocus, layoutPresentation]);
     const intent = props.intent ?? null;
     const optionsIntent: ExecutionRunIntent = intent ?? 'delegate';
+    const wordsIntent = intent ?? (props.asTask ? 'delegate' as const : null);
     const styles = stylesheet;
     const selectionContext = props.launchOrigin ? props.initialText?.trim() || null : null;
     const composerInitialText = props.launchOrigin ? undefined : props.initialText;
@@ -558,6 +563,7 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
         reviewEngines: reviewEngineInventory?.items,
         acpCatalogSnapshot,
         initialBackendTarget: backendTarget,
+        preferredAgentTargetKey: props.preferredAgentTargetKey,
         inheritedModelSelection,
         inheritedTeamCredentialModel,
         inheritedRoutePresentation,
@@ -1805,8 +1811,8 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
     // The sheet's Start and the pane composer's send are the same start, so they say the same words.
     const submitLabel = selectingReviewInput && props.sessionId === null ? t('common.continue')
         : reviewKind === 'qa' ? t('reviewWalkthrough.start.tryIt.runQa')
-        : intent === 'review' ? t('runPage.launcher.start.review', { count: 1 })
-        : intent ? t(`runPage.launcher.start.${intent}` as const) : t('common.send');
+        : wordsIntent === 'review' ? t('runPage.launcher.start.review', { count: 1 })
+        : wordsIntent ? t(`runPage.launcher.start.${wordsIntent}` as const) : t('common.send');
     // The sheet draws no composer input: step Focus is its one focus input. The composer stays the submission owner,
     // and a step without its own Focus gets the start's default instructions (U8 R2 E1).
     const startFromFooter = useEventCallback(() => {
@@ -1894,7 +1900,7 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
                 canSendMessages={canSendMessages}
                 placeholder={reviewKind === 'qa' ? t('reviewWalkthrough.start.tryIt.whatToCheck') : intent === 'review' ? t('agentStart.placeholders.review') : undefined}
                 // Work with a name starts from a button that says it (lab `review-pane`: Start review); a plain message sends.
-                submitLabel={intent ? submitLabel : undefined}
+                submitLabel={wordsIntent ? submitLabel : undefined}
                 submitAccessibilityLabel={submitLabel}
                 emptyInputText={intent === 'review' ? defaultReviewInstructions : undefined}
                 disabled={!editable}
@@ -1998,12 +2004,12 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
                     marks={leadAgentIds.length > 0 ? leadAgentIds.slice(0, 3).map((agentId) => (
                         <ExecutionRunAgentMark key={agentId} agentId={agentId} size={28} />
                     )) : crewRow ? <SessionCrewRowMark row={crewRow.row} serverId={serverId} sessionAgentId={sessionAgentId} size={28} tile /> : null}
-                    title={props.heading ?? (reviewKind === 'qa' && testersWords ? testersWords.title : intent ? t(`runPage.launcher.titles.${intent}` as const) : t('agentStart.titles.conversation'))}
-                    description={testersWords ? testersWords.description : intent === 'review'
+                    title={props.heading ?? (reviewKind === 'qa' && testersWords ? testersWords.title : wordsIntent ? t(`runPage.launcher.titles.${wordsIntent}` as const) : t('agentStart.titles.conversation'))}
+                    description={testersWords ? testersWords.description : wordsIntent === 'review'
                         ? t('runPage.launcher.descriptions.review', { folder: reviewFolder })
                         : crewRow?.row.job ? crewRow.row.job
-                        : intent
-                        ? t(`runPage.launcher.descriptions.${intent}` as const, { machine: machine.name })
+                        : wordsIntent
+                        ? t(`runPage.launcher.descriptions.${wordsIntent}` as const, { machine: machine.name })
                         : t('agentStart.descriptions.conversation', { machine: machine.name })} />
             )}
             {/* Until a folder is chosen no Machine is being read, so there is nothing to say yet. */}

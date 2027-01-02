@@ -517,6 +517,7 @@ function RunsCollection({ requestedRunId }: Readonly<{ requestedRunId: string | 
                             run={run}
                             sessionId={sessionId}
                             serverId={serverId}
+                            lifetime={machineScopeBindings.get(serverId)}
                             machineId={machineId}
                             selected={run.runId === requestedRunId}
                             subtitle={formatDaemonRunProcessFacts(run)}

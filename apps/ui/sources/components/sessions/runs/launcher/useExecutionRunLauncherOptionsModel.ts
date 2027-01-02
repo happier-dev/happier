@@ -51,6 +51,8 @@ export function useExecutionRunLauncherOptionsModel(rawParams: Readonly<{
     reviewEngines?: readonly ReviewEngineListItem[];
     acpCatalogSnapshot?: AcpCatalogSnapshotV1;
     initialBackendTarget: PersistedBackendTargetRefV2 | null;
+    /** Only the first choice of a start that inherits nothing from a Session; it never claims a parent's model or sign-in. */
+    preferredAgentTargetKey?: string | null;
     fallbackAgentId: string | null;
     machineCapabilitiesState: MachineCapabilitiesCacheState;
     mergedBackendProjectionById?: Readonly<Record<string, MergedBackendProjectionEntry>> | null;
@@ -196,6 +198,8 @@ export function useExecutionRunLauncherOptionsModel(rawParams: Readonly<{
         }
         const initialChoice = initialBackendTargetKey
             ? fresh.find((choice) => choice.targetKey === initialBackendTargetKey)
+            : params.preferredAgentTargetKey
+            ? fresh.find((choice) => backendTargetKeysMatch(choice.targetKey, params.preferredAgentTargetKey!))
             : null;
         const preferred = initialChoice ? valueOf(initialChoice) : fresh[0] ? valueOf(fresh[0]) : undefined;
         const next = preserved.length > 0
@@ -206,7 +210,7 @@ export function useExecutionRunLauncherOptionsModel(rawParams: Readonly<{
         if (selectedValues.length === next.length && selectedValues.every((value, index) => value === next[index])) return;
         params.setActionInput(previous => params.intent === 'review' ? selectReviewLauncherEngines(previous, next, backendChoices)
             : withTargets(previous, next, true));
-    }, [catalogReady, machineAnswered, backendChoices, initialBackendTargetKey, params.intent, params.setActionInput, params.singleTarget, selectedValues, startsCrewRow, targetField?.requireExplicitSelection, withTargets]);
+    }, [catalogReady, machineAnswered, backendChoices, initialBackendTargetKey, params.preferredAgentTargetKey, params.intent, params.setActionInput, params.singleTarget, selectedValues, startsCrewRow, targetField?.requireExplicitSelection, withTargets]);
 
     React.useEffect(() => {
         if (!catalogReady || !machineAnswered || !requestedProfileId) return;

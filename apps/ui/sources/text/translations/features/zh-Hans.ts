@@ -20354,7 +20354,7 @@ const zhHans: typeof en = {
 
 const notify = { zhHans: { attention: '需要我处理时通知我', cancel: '取消通知', failed: '无法更新通知，请重试。', turnFinished: '此会话的本轮已结束。', needsYou: '此会话需要你处理。', settings: '通知设置' } };
 
-const runNotify = { zhHans: { run: '结束时通知我', runFinished: '此运行已结束。', runNeedsYou: '此运行需要你处理。', setup: '设置通知', walkthroughUpdate: "你的导览有更新。", commitPlanUpdate: "你的提交建议有更新。" } };
+const runNotify = { zhHans: { run: '结束时通知我', runFinished: '此运行已结束。', runNeedsYou: '此运行需要你处理。', loadFailed: '无法加载此运行的通知。', setup: '设置通知', walkthroughUpdate: "你的导览有更新。", commitPlanUpdate: "你的提交建议有更新。" } };
 
 const sessionWorkTranslations = { zhHans: { ...zhHans, notify: { ...notify.zhHans, ...runNotify.zhHans } } };
 

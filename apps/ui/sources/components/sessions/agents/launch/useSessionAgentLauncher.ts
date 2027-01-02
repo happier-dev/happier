@@ -23,6 +23,7 @@ import {
 import { resolveExecutionRunAvailableBackends } from '@/sync/domains/executionRuns/resolveExecutionRunAvailableBackends';
 import { isForeignMachineRestricted } from '@/sync/domains/machines/canManageMachine';
 import { resolveMachineTerminalTargetForSessionFromState } from '@/sync/domains/session/resolveMachineTargetForSessionFromState';
+import { resolveSessionActionDefaultBackend, resolveSessionActionDefaultTargetKey } from '@/sync/domains/session/resolveSessionActionDefaultBackend';
 import { getStorage } from '@/sync/domains/state/storage';
 import { getSessionDraftSnapshot, readSessionLauncherDraftPreviewFromDraft } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 import { resolveMachineForActiveServerFromState } from '@/sync/store/domains/machines/resolveMachinesForActiveServerFromState';
@@ -83,6 +84,10 @@ function readBackgroundRunWorkspace(session: Session | null, scope: ServerAccoun
         : { machineId: target.machineId, cwd: target.basePath };
 }
 
+function readSessionAgentTargetKey(session: Session | null): string | null {
+    return resolveSessionActionDefaultTargetKey(resolveSessionActionDefaultBackend({ session }));
+}
+
 /** One command for Agents starts; the Details owner chooses their responsive placement. */
 export function useSessionAgentLauncher(params: Readonly<{
     sessionId: string;
@@ -122,13 +127,15 @@ export function useSessionAgentLauncher(params: Readonly<{
 
     const openConversation = React.useCallback(() => {
         const detachedWorkspace = readBackgroundRunWorkspace(params.session, lifetime?.scope, null);
-        openDetails(createInteractiveExecutionRunDraftDetailsTab(detachedWorkspace ? { detachedWorkspace } : undefined));
+        openDetails(createInteractiveExecutionRunDraftDetailsTab(detachedWorkspace
+            ? { detachedWorkspace, preferredAgentTargetKey: readSessionAgentTargetKey(params.session) } : undefined));
     }, [lifetime?.scope, openDetails, params.session]);
 
     const openRun = React.useCallback<SessionAgentLauncher['openRun']>((intent, preset, seed) => {
         const detachedWorkspace = intent === 'delegate' && !preset && !seed
             ? readBackgroundRunWorkspace(params.session, lifetime?.scope, intent) : null;
-        openDetails(detachedWorkspace ? createInteractiveExecutionRunDraftDetailsTab({ detachedWorkspace })
+        openDetails(detachedWorkspace ? createInteractiveExecutionRunDraftDetailsTab({ detachedWorkspace, task: true,
+            preferredAgentTargetKey: readSessionAgentTargetKey(params.session) })
             : seed ? prepareExecutionRunLauncherDraft(seed) : createExecutionRunLauncherDetailsTab(intent, preset));
     }, [lifetime?.scope, openDetails, params.session]);
 

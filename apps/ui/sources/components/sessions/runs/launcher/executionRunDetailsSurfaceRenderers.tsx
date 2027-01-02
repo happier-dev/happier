@@ -52,11 +52,14 @@ function hasValidScope(value: Record<string, unknown>): boolean {
 function isLauncher(value: unknown): value is RunResourceScope & Readonly<{
     kind: 'executionRunLauncher'; mode?: 'conversation'; intent?: 'review' | 'plan' | 'delegate';
     source?: DiscussionSelectionSourceV1; initialInstructions?: string; roleId?: string; crewRowId?: string; comparisonReview?: ComparisonReviewDraftInput;
+    task?: true; preferredAgentTargetKey?: string;
 }> {
     const item = record(value);
     if (!item || item.kind !== 'executionRunLauncher' || !hasValidScope(item)) return false;
     if (!(item.mode == null || item.mode === 'conversation')) return false;
     if (item.mode === 'conversation' && item.intent != null) return false;
+    if (item.task !== undefined && (item.task !== true || item.mode !== 'conversation')) return false;
+    if (item.preferredAgentTargetKey !== undefined && typeof item.preferredAgentTargetKey !== 'string') return false;
     if (!(item.intent == null || item.intent === 'review' || item.intent === 'plan' || item.intent === 'delegate')) return false;
     if (item.initialInstructions != null && typeof item.initialInstructions !== 'string') return false;
     if (item.roleId != null && (typeof item.roleId !== 'string' || !item.roleId.trim())) return false;
@@ -99,6 +102,7 @@ export function createExecutionRunDetailsSurfaceRenderers(options: Readonly<{
             const draft = <SessionInteractiveExecutionRunDraftView {...scope} serverId={options.serverId} autoFocusComposer
                 intent={resource.mode === 'conversation' ? null : resource.intent ?? 'review'} roleId={resource.roleId ?? null}
                 crewRowId={resource.crewRowId ?? null} heading={resource.roleId || resource.crewRowId ? input.tab.title : null}
+                asTask={resource.task === true} preferredAgentTargetKey={resource.preferredAgentTargetKey}
                 initialText={resource.initialInstructions}
                 comparisonReview={resource.comparisonReview}
                 launchOrigin={resource.source && 'draftCorrelationId' in resource.source

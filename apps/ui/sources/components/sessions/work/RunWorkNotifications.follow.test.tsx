@@ -2,6 +2,7 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { renderScreen, standardCleanup, flushHookEffects, createDeferred } from '@/dev/testkit';
+import { t } from '@/text';
 import { installSessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionOpsNetworkBoundary';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { primeServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
@@ -136,6 +137,28 @@ describe('Run Notify me through personal Follow', () => {
             .map(request => ({ method: request.method, path: new URL(request.url).pathname }))
             .filter(request => request.path.includes('automation')
                 && !(request.method === 'GET' && request.path === AUTOMATION_ACTION_INDEX_HTTP_PATH_V1))).toEqual([]);
+    });
+
+    it.each([
+        { name: 'leaves no trace where the person cannot follow the Run', status: 404, error: 'source_not_found', failed: false },
+        { name: 'says what could not be loaded and offers Retry', status: 503, error: 'source_unavailable', failed: true },
+    ])('$name', async ({ status, error, failed }) => {
+        const source = { kind: 'execution_run', runId: `follow-answer-${status}`, machineId: 'machine-1' } as const;
+        const owner = await setup(source);
+        let answer = () => Response.json({ error }, { status });
+        network.setHttpResponder(async input => new URL(String(input)).pathname === owner.path ? answer() : null);
+        const screen = await renderScreen(<RunWorkNotifications source={source} serverId={owner.home.id} />);
+        await vi.waitFor(() => expect(owner.reads()).toBe(1));
+        await flushHookEffects({ cycles: 3 });
+        if (!failed) {
+            expect(screen.getTextContent()).toBe('');
+            return;
+        }
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('sessionWork.notify.loadFailed')));
+        answer = () => Response.json({ follow: owner.follow() });
+        await screen.pressByTestIdAsync('run-notify-load-failed-action');
+        await vi.waitFor(() => expect(screen.getTextContent()).not.toContain(t('sessionWork.notify.loadFailed')));
+        expect(screen.findByTestId(`notify-run-terminal-switch:${source.runId}`)).not.toBeNull();
     });
 
     it('can cancel a previously armed one-time detached needs-you notice', async () => {

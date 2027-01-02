@@ -11,13 +11,14 @@ import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAcc
 import { isAccountFollowConfigurationChangeRelevant } from '@/components/sessions/follow/sessionFollowAccountChange';
 import { t } from '@/text';
 import { WorkNotificationOperationView } from './WorkNotificationOperation';
-import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
 
 export type { RunWorkNotificationSource } from '@/sync/ops/actions/personalRunFollow';
 export type RunFollowRead = Readonly<{
-    status: 'loading' | 'ready' | 'failed';
+    /** `none`: this Run is no follow source for this person, so there is no notification to offer. */
+    status: 'loading' | 'ready' | 'failed' | 'none';
     once: readonly PersonalRunFollowOnceV1[];
     persistentAttention?: boolean;
     pendingIntent: string | null;
@@ -113,6 +114,11 @@ function RunWorkNotificationsForAccount(props: React.ComponentProps<typeof RunWo
                     if (controller.signal.aborted || !lifetime.isCurrent()) return;
                     if (busy.current) { refreshAfterWrite.current = true; return; }
                     if (readEdit !== latestEdit.current) { dirty = true; continue; }
+                    if (!result.ok && result.errorCode === 'source_not_found') {
+                        setFollow(null);
+                        setStatus('none');
+                        continue;
+                    }
                     if (!result.ok) throw createActionExecuteFailureError(result);
                     setFollow(result.follow);
                     setStatus('ready');
@@ -161,10 +167,12 @@ function RunWorkNotificationsForAccount(props: React.ComponentProps<typeof RunWo
             }
         }
     };
+    if (status === 'none') return null;
     return <>
         <RunWorkNotifyOperation source={source} selectedOutput={props.selectedOutput} sheet={props.sheet} read={{ status, once, persistentAttention, pendingIntent, errorIntent, change }} />
-        {status === 'failed' ? <RoundButton display="inverted" size="small" style={{ minHeight: 44 }}
-            title={t('common.retry')} onPress={() => setAttempt(value => value + 1)} /> : null}
+        {status === 'failed' ? <SurfaceStateCard testID="run-notify-load-failed" size="line" kind="warning"
+            title={t('sessionWork.notify.loadFailed')}
+            action={{ label: t('common.retry'), onPress: () => setAttempt(value => value + 1) }} /> : null}
     </>;
 }
 

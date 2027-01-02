@@ -479,6 +479,27 @@ describe('Runs screen', () => {
         expect(machineStopRpc).not.toHaveBeenCalled();
     });
 
+    it('names background Runs by their tasks, and one that cannot be read by its Agent', async () => {
+        const runs = ['run-a', 'run-b', 'run-c'].map(runId => createExecutionRun({ runId, happySessionId: null, intent: 'agent' }));
+        const titles: Record<string, string> = { 'run-a': 'Check the invoices', 'run-b': 'Sort the photos' };
+        daemonListRpc.mockResolvedValue({ runs });
+        daemonGetRpc.mockImplementation(async (_machineId, runId) => titles[runId]
+            ? ExecutionRunGetResponseSchema.parse({ run: { ...runs.find(run => run.runId === runId)!, permissionMode: 'read_only',
+                backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, display: { title: titles[runId] } } })
+            : { ok: false, errorCode: 'execution_run_not_found', error: 'Not found' });
+
+        const screen = await renderRunsScreen();
+        await waitForHomeGovernance(() => {
+            const text = screen.getTextContent();
+            expect(text).toContain('Check the invoices');
+            expect(text).toContain('Sort the photos');
+            expect(text).toContain('Codex');
+        });
+        const reads = daemonGetRpc.mock.calls.length;
+        await flushHookEffects({ cycles: 5 });
+        expect(daemonGetRpc.mock.calls.length).toBe(reads);
+    });
+
     it('stops a running side question as the person who asked', async () => {
         daemonListRpc.mockResolvedValue({ runs: [createExecutionRun({ runId: 'run-question', happySessionId: null, intent: 'side_question' })] });
         const screen = await renderRunsScreen();

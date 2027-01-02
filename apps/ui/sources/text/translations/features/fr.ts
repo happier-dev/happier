@@ -20506,7 +20506,7 @@ const fr: typeof en = {
 
 const notify = { fr: { attention: 'Me prévenir quand mon intervention est nécessaire', cancel: 'Annuler la notification', failed: 'Impossible de modifier la notification. Réessaie.', turnFinished: 'Le tour de cette session est terminé.', needsYou: 'Cette session a besoin de toi.', settings: 'Paramètres des notifications' } };
 
-const runNotify = { fr: { run: 'Me prévenir quand ceci se termine', runFinished: 'Cette exécution est terminée.', runNeedsYou: 'Cette exécution a besoin de toi.', setup: 'Configurer les notifications', walkthroughUpdate: "Ton parcours a du nouveau.", commitPlanUpdate: "Tes propositions de commit ont du nouveau." } };
+const runNotify = { fr: { run: 'Me prévenir quand ceci se termine', runFinished: 'Cette exécution est terminée.', runNeedsYou: 'Cette exécution a besoin de toi.', loadFailed: 'Impossible de charger tes notifications pour cette exécution.', setup: 'Configurer les notifications', walkthroughUpdate: "Ton parcours a du nouveau.", commitPlanUpdate: "Tes propositions de commit ont du nouveau." } };
 
 const sessionWorkTranslations = { fr: { ...fr, notify: { ...notify.fr, ...runNotify.fr } } };
 
