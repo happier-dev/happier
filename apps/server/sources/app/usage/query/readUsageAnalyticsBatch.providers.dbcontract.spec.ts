@@ -1,3 +1,4 @@
+import { assertCountedBreakdownSums } from './countedBreakdown.testkit';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import { UsageAnalyticsQueryRequestSchema } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
@@ -90,6 +91,8 @@ it('reads grouped counted money, clock offsets, evidence, and ordered Insights t
         ]);
     }
 });
+
+it('adds distinct cost parts exactly in one row per group', () => assertCountedBreakdownSums());
 
 if (!mysql) it('queries published messages only for the counted Sessions in each range', () => assertUsageMessageCountReadCost('postgres'));
 

@@ -2,12 +2,12 @@ import { setImmediate } from 'node:timers/promises';
 import { normalizeBundledAgentRoutingId } from '@happier-dev/agents/runtime/identity/routing';
 import { hasUsageTimelineDemand, type UsageAnalyticsContribution, type UsageAnalyticsQueryRequest } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { canonicalUsageModelPriceId } from '@happier-dev/protocol/usage/usageModelPriceCatalog';
-import { multiplyUsageMoney, readUsageMoney, usageMoneyToNumber, withUsageMoney } from '@happier-dev/protocol/usage/usageMoney';
 import { sqlTextSetSubquery, sqlTimestampParam, storageSql } from '@/storage/storageSql';
 import type { Tx } from '@/storage/inTx';
 import { projectJoinedUsageWorkContribution } from '@happier-dev/protocol/usage/usageJoinedContributions';
 import { assertUsageReaderOpen, completeUsageAnalyticsProjection } from '../query/projectUsageAnalyticsDemands';
 import { inUsageAnalyticsSlices } from '../query/usageAnalyticsSlices';
+import { countedBreakdown, mysqlBreakdown, readCountedBreakdown } from './usageCountedBreakdown';
 import { countedAmountSelections, readCountedAmount, usageCountedPicoColumns } from './usageCountedAmounts';
 import { flattenUsageCountedRow, fromUsageCountedContribution, usageCountedAmountColumns,
     usageCountedSourceColumns, type UsageCountedContributionRow, type UsageCountedRow } from './usageCountedRow';
@@ -142,7 +142,6 @@ function groupedProjection(selection: CountedSelection) {
     const grouped = (name: string) => sql.sql`g.${col(name)}`;
     const as = (expr: Sql, name: string) => sql.sql`${expr} AS ${col(name)}`;
     const keys = (size: number) => sql.raw(Array.from({ length: size }, (_, i) => String(i + 1)).join(', '));
-    const breakdown = exactText(sql.sql`CAST(${field('costBreakdown')} AS ${textType})`);
     // A positive raw amount can admit a cost fact and displace the tariff fallback.
     // Preserve that choice before summing amounts with the same nullness.
     const positiveCosts = sql.join(usageCountedPicoColumns.map((name, index) =>
@@ -175,6 +174,7 @@ function groupedProjection(selection: CountedSelection) {
             as(sql.sql`SUM(${read('contributions')})`, 'contributions'),
             as(regroup ? sql.sql`SUM(${grouped('copied')})` : sql.sql`COUNT(*)`, 'copied'),
             as(modelChanges ? sql.sql`SUM(${read('modelChanges')})` : sql.sql`0`, 'modelChanges'),
+            as(countedBreakdown(selection, read('costBreakdown')), 'costBreakdown'),
             ...countedAmountSelections(selection, usageCountedAmountColumns, regroup ? 'regroup' : 'facts', read, transfer),
         ]);
     };
@@ -191,7 +191,17 @@ function groupedProjection(selection: CountedSelection) {
     const dates = (work: boolean) => sql.sql`${as(epoch(grouped('observedAt')), 'observedMs')}, ${as(epoch(grouped('lastAt')), 'lastMs')},
         ${as(work ? epoch(grouped('workLastAt')) : sql.sql`NULL`, 'workLastMs')}`;
     const groupBy = (columns: Array<[string, Sql]>) => sql.join(columns.map(([name, expression]) => as(expression, name)));
-    return { grouped, as, keys, breakdown, positiveCosts, hasSession, bucket, amounts, description, sourceId, from, joinDescription, dates, groupBy };
+    return { grouped, as, keys, positiveCosts, hasSession, bucket, amounts, description, sourceId, from, joinDescription, dates, groupBy };
+}
+
+function finishGroups(selection: CountedSelection, statement: Sql, keys: readonly [string, Sql][], compact = false): Sql {
+    if (!selection.mysql) return statement;
+    return mysqlBreakdown(selection, statement, [
+        ...descriptions, ...usageCountedAmountColumns, 'shape', 'id', 'witness', 'observedMs', 'lastMs', 'workLastMs',
+        'events', 'contributions', 'copied', 'modelChanges',
+        ...keys.map(([name]) => name).filter(name => name === 'hasSession' || name === 'sessionId' || name === 'turnId'),
+        ...(compact ? ['hasMachine'] : []),
+    ], compact);
 }
 
 function toLine(selection: CountedSelection, row: GroupedRow): CountedLine {
@@ -201,7 +211,7 @@ function toLine(selection: CountedSelection, row: GroupedRow): CountedLine {
         const value = string(name);
         return value === null ? null : JSON.parse(value) as T;
     };
-    const costBreakdown = parse<Record<string, number>>('costBreakdown');
+    const costBreakdown = readCountedBreakdown(string('costBreakdown'));
     const observedAt = new Date(Number(row.observedMs));
     const witness = row.witness == null ? undefined : selection.readText(row.witness);
     const input: UsageCountedContributionRow = {
@@ -229,13 +239,6 @@ function toLine(selection: CountedSelection, row: GroupedRow): CountedLine {
     };
     const contribution = fromUsageCountedContribution(input);
     if (!contribution) throw new Error('Expected counted contribution');
-    if (costBreakdown && Number(row.copied) !== 1) {
-        const count = { units: BigInt(row.copied), scale: 0 };
-        const exact = Object.fromEntries(Object.entries(costBreakdown).map(([field, amount]) =>
-            [field, multiplyUsageMoney(readUsageMoney(costBreakdown, field, amount), count)]));
-        contribution.cost.breakdown = withUsageMoney(Object.fromEntries(Object.entries(exact).map(([field, amount]) =>
-            [field, usageMoneyToNumber(amount)])), exact);
-    }
     return { contribution, count: Number(row.copied), hasSession: Boolean(row.hasSession ?? contribution.sessionId),
         modelChanges: Number(row.modelChanges), witness, workLastAtMs: numeric('workLastMs') ?? undefined };
 }
@@ -246,13 +249,13 @@ export async function readCountedUsage(tx: Tx, selection: CountedSelection,
     isReaderClosed?: () => boolean): Promise<CountedSummary> {
     const { sql, col, field, dialect } = selection;
     const projection = groupedProjection(selection);
-    const { grouped, as, keys, breakdown, positiveCosts, amounts, description, sourceId, from, joinDescription, dates, groupBy } = projection;
+    const { grouped, as, keys, positiveCosts, amounts, description, sourceId, from, joinDescription, dates, groupBy } = projection;
     const { time } = demand;
     const timed = time?.width !== undefined;
     const publicTurns = time?.publicTurns === true;
     const compact = timed && !publicTurns;
     const firstKeys: Array<[string, Sql]> = [
-        ['sourceId', sourceId], ['costBreakdown', breakdown], ['positiveCosts', positiveCosts],
+        ['sourceId', sourceId], ['positiveCosts', positiveCosts],
     ];
     if (demand.hasSession && !publicTurns) firstKeys.push(['hasSession', projection.hasSession]);
     if (publicTurns) firstKeys.push(['sessionId', selection.exactText(field('sessionId'))], ['turnId', selection.exactText(field('turnId'))]);
@@ -268,7 +271,7 @@ export async function readCountedUsage(tx: Tx, selection: CountedSelection,
         g.*, ${dates(demand.work)}, ${as(sql.sql`NULL`, 'hasMachine')} FROM ${g} ${joinDescription}`;
     async function* readGroups(): AsyncGenerator<GroupedRow[]> {
         if (!compact) {
-            yield await tx.$queryRaw<GroupedRow[]>(descriptionsFrom(sql.sql`(${first()}) AS g`));
+            yield await tx.$queryRaw<GroupedRow[]>(finishGroups(selection, descriptionsFrom(sql.sql`(${first()}) AS g`), firstKeys));
             return;
         }
         const described = firstKeys.filter(([name]) => name !== 'localBucket').map(([name]) => [name, grouped(name)] as [string, Sql]);
@@ -280,7 +283,7 @@ export async function readCountedUsage(tx: Tx, selection: CountedSelection,
         const chartKeys = descriptions.flatMap((name, index) => chartColumns.has(name) ? [index + 2] : []);
         // Match the description arm's column order. Redundant description fields do not become chart grouping keys.
         const chart = sql.sql`SELECT 1 AS shape, ${sql.join(chartDims)},
-            ${as(sql.sql`NULL`, 'sourceId')}, ${as(grouped('costBreakdown'), 'costBreakdown')},
+            ${as(sql.sql`NULL`, 'sourceId')},
             ${as(grouped('positiveCosts'), 'positiveCosts')},
             ${demand.hasSession ? sql.sql`NULL AS ${col('hasSession')},` : sql.empty}
             ${amounts(true, true, false, false)}, ${as(grouped('localBucket'), 'localBucket')},
@@ -289,7 +292,7 @@ export async function readCountedUsage(tx: Tx, selection: CountedSelection,
             ${as(sql.sql`NULL`, 'workLastMs')},
             ${as(sql.sql`MIN(CASE WHEN ${field('machineId')} IS NULL THEN 0 ELSE 1 END)`, 'hasMachine')}
             FROM ${col('usageGroups')} AS g ${joinDescription}
-            GROUP BY ${sql.raw(chartKeys.join(', '))}, ${grouped('costBreakdown')}, ${grouped('positiveCosts')},
+            GROUP BY ${sql.raw(chartKeys.join(', '))}, ${grouped('positiveCosts')},
                 ${grouped('localBucket')}, ${field('amountMask')}`;
         const materialized = dialect === 'postgres' ? sql.sql`MATERIALIZED` : sql.empty;
         const withGroups = (leaf: Sql) => sql.sql`WITH ${col('usageGroups')} AS ${materialized} (${leaf})`;
@@ -298,7 +301,7 @@ export async function readCountedUsage(tx: Tx, selection: CountedSelection,
             const statement = sql.sql`${withGroups(first())}
                 ${demand.description ? sql.sql`${details} UNION ALL` : sql.empty} ${chart}`;
             if (dialect === 'mysql') {
-                yield await tx.$queryRaw<GroupedRow[]>(statement);
+                yield await tx.$queryRaw<GroupedRow[]>(finishGroups(selection, statement, firstKeys, true));
                 return;
             }
 
@@ -372,19 +375,19 @@ export function compareCountedContributions(left: UsageAnalyticsContribution, ri
 export async function readCountedUsageSessions(tx: Tx, selection: CountedSelection, work: boolean,
     isReaderClosed?: () => boolean): Promise<CountedLine[]> {
     const { sql, field, exactText } = selection;
-    const { keys, breakdown, positiveCosts, amounts, description, sourceId, from, joinDescription, dates, groupBy } = groupedProjection(selection);
+    const { keys, positiveCosts, amounts, description, sourceId, from, joinDescription, dates, groupBy } = groupedProjection(selection);
     const groups: Array<[string, Sql]> = [
-        ['sourceId', sourceId], ['costBreakdown', breakdown], ['positiveCosts', positiveCosts],
+        ['sourceId', sourceId], ['positiveCosts', positiveCosts],
         ['sessionId', exactText(field('sessionId'))],
     ];
     if (work) groups.push(['turnId', exactText(field('turnId'))]);
     const sessionId = field('sessionId');
     const hasSession = selection.mysql ? sql.sql`(${sessionId} IS NOT NULL AND ${field('contributionId')} IS NOT NULL) = 1`
         : sql.sql`${sessionId} IS NOT NULL`;
-    const rows = await tx.$queryRaw<GroupedRow[]>(sql.sql`
+    const rows = await tx.$queryRaw<GroupedRow[]>(finishGroups(selection, sql.sql`
         SELECT 0 AS shape, ${sql.join(description(false))}, g.*, ${dates(work)}
         FROM (SELECT ${groupBy(groups)}, ${amounts(false, true, work, false)} FROM ${from()}
-            AND ${hasSession} GROUP BY ${keys(groups.length)}) AS g ${joinDescription}`);
+            AND ${hasSession} GROUP BY ${keys(groups.length)}) AS g ${joinDescription}`, groups));
     return completeUsageAnalyticsProjection(inUsageAnalyticsSlices(function* (shouldYield) {
         const lines: CountedLine[] = [];
         for (const row of rows) {

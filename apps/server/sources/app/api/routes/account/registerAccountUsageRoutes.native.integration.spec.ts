@@ -160,12 +160,12 @@ describe('native usage HTTP admission', () => {
             const header = response.headers['server-timing'];
             expect(typeof header).toBe('string');
             const phases = Object.fromEntries(String(header).split(', ').map(metric => {
-                expect(metric).toMatch(/^(auth|read|fold|price|project|serialize);dur=\d+(?:\.\d+)?$/);
+                expect(metric).toMatch(/^(auth|read|fold|price|project|serialize|beforeStream);dur=\d+(?:\.\d+)?$/);
                 const [name, duration] = metric.split(';dur=');
                 return [name, Number(duration)];
             }));
             const expectedPhases = ['auth', 'read', 'fold', 'price', 'project'];
-            if (!format.endsWith('ndjson')) expectedPhases.push('serialize');
+            expectedPhases.push(format.endsWith('ndjson') ? 'beforeStream' : 'serialize');
             expect(Object.keys(phases)).toEqual(expectedPhases);
             for (const duration of Object.values(phases)) expect(duration).toBeGreaterThanOrEqual(0);
             expect(phases.fold, 'folding runs when the usage counter writes the counted rows').toBe(0);

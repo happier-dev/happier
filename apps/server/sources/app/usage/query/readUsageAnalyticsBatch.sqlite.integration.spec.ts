@@ -1,3 +1,4 @@
+import { assertCountedBreakdownSums } from './countedBreakdown.testkit';
 import { discoverFirstUsageCountPage, initializeUsageCount } from '../counted/usageCountProgress';
 import { saveNativeUsageSourceCoverage } from '../nativeUsageSourceCoverage';
 import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
@@ -22,6 +23,8 @@ describe('SQLite usage accounting batch capture', () => {
     afterAll(async () => {
         if (harness) await harness.close();
     });
+
+    it('adds distinct cost parts exactly in one row per group', () => assertCountedBreakdownSums());
 
     it('keeps narrow publication reads scoped per range and preserves broad results', () => assertUsageMessageCountReadCost('sqlite'));
 

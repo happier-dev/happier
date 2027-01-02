@@ -10,6 +10,9 @@ export class UsageQueryTiming {
     }
 
     header(options?: Readonly<{ streaming: true }>): string {
-        return Object.entries(this.durations).filter(([phase]) => !options?.streaming || phase !== 'serialize').map(([phase, duration]) => `${phase};dur=${duration.toFixed(3)}`).join(', ');
+        const metrics = Object.entries(this.durations).filter(([phase]) => !options?.streaming || phase !== 'serialize');
+        // Shared reads and projection can overlap. Report the reader's wall clock separately.
+        if (options?.streaming) metrics.push(['beforeStream', performance.now() - this.startedAt]);
+        return metrics.map(([phase, duration]) => `${phase};dur=${duration.toFixed(3)}`).join(', ');
     }
 }

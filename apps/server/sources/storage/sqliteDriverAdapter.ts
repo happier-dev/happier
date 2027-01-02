@@ -16,6 +16,7 @@ import {
 } from "@prisma/driver-adapter-utils";
 import { resolveSqliteDatabaseFilePath } from "@happier-dev/cli-common/firstPartyRuntime/server";
 
+import { sqliteUsageBreakdownFunction, sumSqliteUsageBreakdown } from "./sqliteUsageBreakdown";
 import { AsyncLock } from "../utils/runtime/lock";
 import { resolveNodeSqliteOpenPath } from "./resolveNodeSqliteOpenPath";
 
@@ -96,6 +97,7 @@ async function openSqliteBinding(path: string): Promise<SqliteBindingDatabase> {
         const Database = sqlite.Database as new (path: string, options: { safeIntegers: boolean }) => BunSqliteDatabase;
         const db = new Database(path, { safeIntegers: true });
         db.function(SQLITE_UNICODE_LOWER_FUNCTION, { deterministic: true }, unicodeLower);
+        db.function(sqliteUsageBreakdownFunction, { deterministic: true }, sumSqliteUsageBreakdown);
         return {
             exec: (sql) => db.exec(sql),
             execScript: (script) => db.exec(script),
@@ -115,6 +117,7 @@ async function openSqliteBinding(path: string): Promise<SqliteBindingDatabase> {
     const DatabaseSync = sqlite.DatabaseSync as unknown as new (path: string, options: { readBigInts: boolean }) => NodeSqliteDatabase;
     const db = new DatabaseSync(resolveNodeSqliteOpenPath(path), { readBigInts: true });
     db.function(SQLITE_UNICODE_LOWER_FUNCTION, { deterministic: true }, unicodeLower);
+    db.function(sqliteUsageBreakdownFunction, { deterministic: true }, sumSqliteUsageBreakdown);
     return {
         exec: (sql) => db.exec(sql),
         execScript: (script) => db.exec(script),
