@@ -72,6 +72,8 @@ installRestoreRouteCommonModuleMocks({
     (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({
       router: navigation,
     }).module,
+  modal: async () =>
+    (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({ renderCustomModals: true }).module,
 });
 installDisconnectedServerSocketBoundary();
 
@@ -1331,11 +1333,18 @@ it('opens a named Home from saved Directory custody after a fresh keyed OAuth si
   expect(callbackQuery.get('error')).toBeNull();
   const pendingKey = callbackQuery.get('pending');
   if (!pendingKey) throw new Error('Expected an OAuth return from the Account Service');
-  const exchanged = await accountDirectoryAuthClient.exchangeOAuth({
+  const { ModalProvider } = await import('@/modal');
+  screen = await renderScreen(<ModalProvider />);
+  const exchange = accountDirectoryAuthClient.exchangeOAuth({
     endpointUrl: homeUrl, serverIdentityId: homeId, canonicalServerUrl: homeUrl,
     providerId: 'github', purpose: 'account_directory', credentialTarget: 'account_directory',
     mode: 'keyed', pending, pendingKey,
   });
+  await vi.waitFor(() => {
+    expect(screen!.findByTestId('recovery-key-saved')).not.toBeNull();
+  }, { timeout: integrationTimeout });
+  await screen.pressByTestIdAsync('recovery-key-saved');
+  const exchanged = await exchange;
   expect(exchanged.kind === 'failed' ? exchanged.code : exchanged.kind).toBe('authenticated');
   const directoryTarget = { endpoint: homeUrl, serverIdentityId: homeId };
   const directory = createAccountDirectoryClient(directoryTarget);
@@ -1414,9 +1423,17 @@ it('retries a failed first recipient enrollment before writing trust to a differ
     }
     return await requestRealHome(input, init);
   });
-  const auth = await authenticateSelectedAccountServiceWithGeneratedKey({ service: await discoverService() });
-  if (auth.kind !== 'authenticated') throw new Error('Expected generated Account Service sign-up');
+  const recoverySecret = new Uint8Array(randomBytes(32));
   try {
+    const service = await discoverService();
+    // Model an existing Account created before sign-up enrolled recipients.
+    await authGetTokenAtEndpoint({
+      endpointUrl: homeUrl, serverId: homeId, serverIdentityId: homeId,
+      credentialTarget: 'account_directory', secret: recoverySecret,
+      verifiedServerFeaturesSnapshot: service.snapshot,
+    });
+    const auth = await authenticateSelectedAccountServiceWithKey({ service, secret: recoverySecret });
+    if (auth.kind !== 'authenticated') throw new Error('Expected Account Service sign-in');
     const input = {
       ...auth,
       intent: { kind: 'link' as const, homeServerIdentityId: descriptor.homeServerIdentityId },
@@ -1435,6 +1452,6 @@ it('retries a failed first recipient enrollment before writing trust to a differ
       { homeServerIdentityId: descriptor.homeServerIdentityId, label: 'Other test Home' },
     ]);
   } finally {
-    auth.recoverySecret.fill(0);
+    recoverySecret.fill(0);
   }
 });
